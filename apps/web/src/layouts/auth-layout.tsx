@@ -92,7 +92,8 @@ export function AuthLayout() {
       </aside>
 
       <main className="flex flex-1 flex-col">
-        <div className="flex items-center justify-between p-4 lg:justify-end">
+        {/* The status bar is drawn over the page once installed on an iPhone. */}
+        <div className="flex items-center justify-between p-4 pt-[max(1rem,env(safe-area-inset-top))] lg:justify-end">
           <BrandMark className="h-6 lg:hidden" />
           <ThemeToggle />
         </div>

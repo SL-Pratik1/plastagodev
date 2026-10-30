@@ -144,7 +144,7 @@ export function DriverJobPhotosPage() {
     <div className="space-y-4">
       <Link
         to={`/driver/jobs/${job.jobId}`}
-        className="focus-ring inline-block rounded text-sm text-muted-foreground underline-offset-4"
+        className="focus-ring -my-3 inline-flex min-h-11 items-center rounded text-sm text-muted-foreground underline-offset-4"
       >
         ← Job #{job.jobNumber}
       </Link>
@@ -152,8 +152,8 @@ export function DriverJobPhotosPage() {
       <header>
         <h1 className="font-display text-lg font-semibold tracking-tight">Photos</h1>
         <p className="text-sm text-muted-foreground">
-          {photos.filter((photo) => photo.uploaded).length} taken. These are what defend the charges, so the standard shots are listed
-          rather than left to memory.
+          {photos.filter((photo) => photo.uploaded).length} taken. These are what defend the
+          charges, so the standard shots are listed rather than left to memory.
         </p>
       </header>
 

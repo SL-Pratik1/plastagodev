@@ -16,6 +16,12 @@ export interface AuthContextValue {
   status: AuthStatus;
   session: Session | null;
   user: AuthenticatedUser | null;
+  /**
+   * True once somebody signed out on purpose, until the next sign-in. Tells
+   * `RequireAuth` not to remember the page they left: one person's last screen
+   * is not the next person's destination.
+   */
+  signedOut: boolean;
 
   /** The in-flight OTP challenge, held so the verify screen has its context. */
   challenge: OtpChallenge | null;

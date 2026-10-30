@@ -22,10 +22,10 @@ const ROOT_ID = 'sortd-support-root';
 /**
  * Where the bubble sits.
  *
- * `above-tab-bar` is the driver phone: the shell's fixed bottom bar is where
- * the driver's thumb lives, and the bubble's default corner is on top of the
- * Report tab. The rule that moves it lives in `styles/index.css`, keyed off
- * the body attribute this component sets.
+ * `above-tab-bar` is the driver and portal phone: the shell's fixed bottom bar
+ * is where the thumb lives, and the bubble's default corner is on top of the
+ * last tab (Report, Dates). The rule that moves it lives in `styles/index.css`,
+ * keyed off the body attribute this component sets.
  */
 export type SupportPlacement = 'default' | 'above-tab-bar';
 
@@ -150,6 +150,12 @@ export function SortdWidget({ placement = 'default' }: { placement?: SupportPlac
     script.dataset.initial = 'chat';
     script.dataset.position = 'bottom-right';
     script.dataset.openOnLoad = 'false';
+    /*
+     * No "Hi! Ask us anything" card on a phone. It opened over the driver's
+     * stops and the customer's dashboard on every new session, until dismissed
+     * — the bubble alone is enough of an invitation at that size.
+     */
+    if (window.matchMedia('(width < 48rem)').matches) script.dataset.greeting = 'off';
     /*
      * The path only. The loader's default is the full `location.href`, query
      * string included, and a query is where a search term or a filter on a

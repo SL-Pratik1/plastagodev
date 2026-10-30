@@ -1,4 +1,10 @@
-import type { AccountType, PageMeta, PortalAccount, PortalSupervisor } from '@plastago/shared';
+import {
+  normaliseMobile,
+  type AccountType,
+  type PageMeta,
+  type PortalAccount,
+  type PortalSupervisor,
+} from '@plastago/shared';
 import mongoose from 'mongoose';
 import { zoneLabelFor } from '../settings/zone-lookup.js';
 import { AccountModel, ContactModel } from '../accounts/account.model.js';
@@ -132,7 +138,9 @@ export const supervisorRepository = {
   }): Promise<{ id: string; accountId: string | null } | null> {
     const clauses: Record<string, unknown>[] = [];
     if (input.email) clauses.push({ email: input.email.toLowerCase() });
-    if (input.mobile) clauses.push({ phoneNumber: input.mobile });
+    // In the form sign-in uses, or "0400 777 666" slips past the person who
+    // already has "0400777666" and a second login is made for them.
+    if (input.mobile) clauses.push({ phoneNumber: normaliseMobile(input.mobile) });
     if (clauses.length === 0) return null;
 
     const row = await UserModel.findOne({ $or: clauses }).lean<RawUser>();
@@ -155,8 +163,9 @@ export const supervisorRepository = {
       name: input.name,
       email: input.email,
       // Better Auth signs in by `phoneNumber`, so this is the field that makes
-      // an SMS invite actually work rather than look sent and never arrive.
-      phoneNumber: input.mobile,
+      // an SMS invite actually work rather than look sent and never arrive —
+      // normalised, because sign-in looks up "0400123999", never "0400 123 999".
+      phoneNumber: input.mobile ? normaliseMobile(input.mobile) : null,
       roles: [SUPERVISOR_ROLE],
       role: SUPERVISOR_ROLE,
       status: 'active',

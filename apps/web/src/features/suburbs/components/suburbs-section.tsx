@@ -571,7 +571,9 @@ function SuburbDialog({
                 setZoneId(event.target.value);
               }}
             >
-              <option value="">Choose a zone…</option>
+              <option value="" disabled>
+                Choose a zone…
+              </option>
               {zones.map((zone) => (
                 <option key={zone.value} value={zone.value}>
                   {zone.archived ? `${zone.label} (retired)` : zone.label}

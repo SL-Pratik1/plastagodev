@@ -33,6 +33,19 @@ import { ContaminationReportModel } from './contamination-report.model.js';
 import { VehicleDefectModel } from './defect.model.js';
 import type { ReconciliationStop } from './tipoff.js';
 
+/** Collected, so its load is in the truck and on the docket. */
+const COLLECTED_STATUSES: ReadonlySet<JobStatus> = new Set<JobStatus>([
+  'completed',
+  'admin-complete',
+]);
+
+/** Still to be collected on this run — not on this docket. */
+const OPEN_STATUSES: ReadonlySet<JobStatus> = new Set<JobStatus>([
+  'assigned',
+  'in-transit',
+  'arrived',
+]);
+
 /**
  * Repository layer — the ONLY file in this domain that touches Mongoose
  * (§6A.3 #5).
@@ -132,7 +145,10 @@ export const driverRepository = {
    * site is on 4G with two bars, and a run sheet that costs twenty round trips
    * is one that never finishes loading.
    */
-  async runSheet(driverId: string, date: string): Promise<{
+  async runSheet(
+    driverId: string,
+    date: string,
+  ): Promise<{
     runs: Array<{
       runId: string;
       runName: string;
@@ -177,7 +193,9 @@ export const driverRepository = {
     return {
       runs: runs.map((run) => {
         const tipOff = tipOffByRun.get(run._id.toHexString());
-        const runStops = stops.filter((stop) => stop.runId?.toHexString() === run._id.toHexString());
+        const runStops = stops.filter(
+          (stop) => stop.runId?.toHexString() === run._id.toHexString(),
+        );
 
         return {
           runId: run._id.toHexString(),
@@ -376,11 +394,44 @@ export const driverRepository = {
     return result.acknowledged;
   },
 
-  /** The stops on one run, in the shape the reconciliation needs. */
+  /** The run another docket with this number was recorded on, if any. */
+  async docketUsedOnOtherRun(
+    docketNumber: string,
+    runId: string,
+  ): Promise<{ runName: string; date: string } | null> {
+    const filter: Record<string, unknown> = { docketNumber };
+    if (mongoose.isValidObjectId(runId)) {
+      filter.runId = { $ne: new mongoose.Types.ObjectId(runId) };
+    }
+    const docket = await RunTipOffModel.findOne(filter)
+      .select({ runId: 1 })
+      .lean<{ runId: mongoose.Types.ObjectId }>();
+    if (!docket) return null;
+
+    const run = await RunModel.findById(docket.runId)
+      .select({ name: 1, date: 1 })
+      .lean<{ name: string; date: string }>();
+    return { runName: run?.name ?? 'another run', date: run?.date ?? 'an earlier day' };
+  },
+
+  /**
+   * The stops on one run, in the shape the reconciliation needs.
+   *
+   * ⚠️ `stops` is only what was COLLECTED. A tip-off splits the docket across
+   * the load actually in the truck; it used to take every job on the run, so a
+   * driver tipping off mid-run put weight on stops not yet visited — and on one
+   * later marked futile, which collected nothing. `openStops` are the ones still
+   * to do, returned so the driver is told this docket leaves them out.
+   */
   async stopsForReconciliation(
     runId: string,
     driverId: string,
-  ): Promise<{ runName: string; date: string; stops: ReconciliationStop[] } | null> {
+  ): Promise<{
+    runName: string;
+    date: string;
+    stops: ReconciliationStop[];
+    openStops: Array<{ jobId: string; jobNumber: number; siteName: string }>;
+  } | null> {
     if (!mongoose.isValidObjectId(runId)) return null;
 
     const run = await RunModel.findOne({
@@ -390,23 +441,32 @@ export const driverRepository = {
 
     if (!run) return null;
 
-    const jobs = await JobModel.find({ runId: new mongoose.Types.ObjectId(runId) })
+    const onRun = await JobModel.find({ runId: new mongoose.Types.ObjectId(runId) })
       .sort({ runSequence: 1 })
       .lean<
         Array<{
           _id: mongoose.Types.ObjectId;
           jobNumber: number;
           siteName: string;
+          status: JobStatus;
           loadType?: LoadType;
           expectedAreaM2: number | null;
           recoveredWeightKg: number | null;
           recoveredWeightBasis: WeightBasis | null;
         }>
       >();
+    const jobs = onRun.filter((job) => COLLECTED_STATUSES.has(job.status));
 
     return {
       runName: run.name,
       date: run.date,
+      openStops: onRun
+        .filter((job) => OPEN_STATUSES.has(job.status))
+        .map((job) => ({
+          jobId: job._id.toHexString(),
+          jobNumber: job.jobNumber,
+          siteName: job.siteName,
+        })),
       stops: jobs.map((job) => ({
         jobId: job._id.toHexString(),
         jobNumber: job.jobNumber,
@@ -932,11 +992,15 @@ export const driverRepository = {
       vehicleId: new mongoose.Types.ObjectId(vehicleId),
     }).lean<{ driverId: mongoose.Types.ObjectId; driverName: string }>();
 
-    return choice ? { driverId: choice.driverId.toHexString(), driverName: choice.driverName } : null;
+    return choice
+      ? { driverId: choice.driverId.toHexString(), driverName: choice.driverName }
+      : null;
   },
 
   /** The fleet vehicle with this plate, or null. */
-  async findVehicleByRego(rego: string): Promise<{ id: string; rego: string; label: string } | null> {
+  async findVehicleByRego(
+    rego: string,
+  ): Promise<{ id: string; rego: string; label: string } | null> {
     const plate = rego.trim().toUpperCase();
     if (plate.length === 0) return null;
 
@@ -959,7 +1023,12 @@ export const driverRepository = {
       .lean<{ _id: mongoose.Types.ObjectId; rego: string; label: string; active: boolean }>();
 
     return vehicle
-      ? { id: vehicle._id.toHexString(), rego: vehicle.rego, label: vehicle.label, active: vehicle.active }
+      ? {
+          id: vehicle._id.toHexString(),
+          rego: vehicle.rego,
+          label: vehicle.label,
+          active: vehicle.active,
+        }
       : null;
   },
 
@@ -978,9 +1047,15 @@ export const driverRepository = {
       VehicleModel.find({ active: true })
         .select({ rego: 1, label: 1, type: 1 })
         .sort({ rego: 1 })
-        .lean<Array<{ _id: mongoose.Types.ObjectId; rego: string; label: string; type: VehicleType }>>(),
+        .lean<
+          Array<{ _id: mongoose.Types.ObjectId; rego: string; label: string; type: VehicleType }>
+        >(),
       VehicleChoiceModel.find({ date }).lean<
-        Array<{ vehicleId: mongoose.Types.ObjectId; driverId: mongoose.Types.ObjectId; driverName: string }>
+        Array<{
+          vehicleId: mongoose.Types.ObjectId;
+          driverId: mongoose.Types.ObjectId;
+          driverName: string;
+        }>
       >(),
     ]);
 
@@ -1225,9 +1300,7 @@ async function decorate(jobs: RawJobForDriver[]): Promise<DriverStopRow[]> {
     accounts.map((account) => [account._id.toHexString(), account.captureMode]),
   );
   const photosByJob = new Map(photoCounts.map((row) => [row._id.toHexString(), row.count]));
-  const sraByJob = new Map(
-    assessments.map((row) => [row.jobId.toHexString(), row.completedAt]),
-  );
+  const sraByJob = new Map(assessments.map((row) => [row.jobId.toHexString(), row.completedAt]));
 
   return jobs.map((job) => ({
     ...job,
@@ -1245,8 +1318,7 @@ async function decorate(jobs: RawJobForDriver[]): Promise<DriverStopRow[]> {
      * — Matt: *"There will never be a crane on site."* The booked freight item
      * says bagged or hand load now (bags asked for means bagged).
      */
-    loadType:
-      job.loadType ?? (job.freightItem === 'plasterboard-bagged' ? 'bagged' : 'hand-load'),
+    loadType: job.loadType ?? (job.freightItem === 'plasterboard-bagged' ? 'bagged' : 'hand-load'),
     photoCount: photosByJob.get(job._id.toHexString()) ?? 0,
     riskAssessmentDoneAt: sraByJob.get(job._id.toHexString()) ?? null,
   }));

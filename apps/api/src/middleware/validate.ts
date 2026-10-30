@@ -63,6 +63,16 @@ export function validate<const S extends ValidationSchemas>(schemas: S): Request
       }
     }
 
+    /*
+     * Only the PATH was wrong — a malformed id in the address. Nothing can live
+     * at that address, so it is "not found", not "check the highlighted fields":
+     * a broken link has no fields to highlight, and that is what screens said.
+     */
+    if (issues.length > 0 && issues.every((issue) => issue.path.startsWith('params.'))) {
+      next(AppError.notFound('Nothing was found at that address — check the link'));
+      return;
+    }
+
     if (issues.length > 0) {
       next(AppError.validation('Request validation failed', issues));
       return;

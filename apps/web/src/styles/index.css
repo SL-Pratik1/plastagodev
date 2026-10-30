@@ -15,6 +15,64 @@ body,
 }
 
 /*
+ * The logo's two cuts (`components/brand/brand-mark.tsx`), one per theme, in
+ * the same three states the colour tokens follow: `.dark`, `.light`, or
+ * neither to follow the phone. Tailwind's `dark:` only sees `.dark`, which is
+ * how a phone set to dark kept the dark-green logo on a dark header.
+ */
+[data-brand-cut='light'],
+.dark [data-brand-cut='dark'] {
+  display: none;
+}
+
+.dark [data-brand-cut='light'] {
+  display: block;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not(.light) [data-brand-cut='dark'] {
+    display: none;
+  }
+
+  :root:not(.light) [data-brand-cut='light'] {
+    display: block;
+  }
+}
+
+/*
+ * Toasts above the phone tab bar, not on it. The driver app and the portal
+ * both pin a tab bar to the bottom below `md`, and the toast stack sat over it
+ * for four seconds after every save — hiding the Run, Book and Pickups tabs.
+ */
+@media (width < 48rem) {
+  body:has(#driver-main) [data-toast-viewport],
+  body:has(#portal-main) [data-toast-viewport] {
+    padding-bottom: calc(3.5rem + 1px + 1rem + env(safe-area-inset-bottom));
+  }
+}
+
+/*
+ * No bubble while a screen says so — the driver's job screen. Its full-width
+ * action buttons ("Arrived on site", "Photos") run edge to edge, and the bubble
+ * sat over their right-hand end; that screen has its own "Message the office".
+ * An open panel stays, so hiding never strands a conversation.
+ */
+body[data-support-bubble='hidden'] #sortd-support-root:not([data-open='true']) {
+  display: none;
+}
+
+/*
+ * The portal's Book / Save bars stick to the bottom only on a phone, with the
+ * main button on the right where the bubble is. On a wider screen they sit in
+ * the page and the bubble stays.
+ */
+@media (width < 48rem) {
+  body[data-support-bubble='phone'] #sortd-support-root:not([data-open='true']) {
+    display: none;
+  }
+}
+
+/*
  * The support bubble on the driver's phone (see `components/support/sortd-widget.tsx`).
  *
  * Below `md` the driver shell has a fixed tab bar — 56px of glove-sized targets
@@ -38,7 +96,8 @@ body,
     max-height: calc(100dvh - 10rem - env(safe-area-inset-bottom));
   }
 
-  body[data-support-placement='above-tab-bar'] #driver-main {
+  body[data-support-placement='above-tab-bar'] #driver-main,
+  body[data-support-placement='above-tab-bar'] #portal-main {
     padding-bottom: calc(9rem + env(safe-area-inset-bottom));
   }
 }

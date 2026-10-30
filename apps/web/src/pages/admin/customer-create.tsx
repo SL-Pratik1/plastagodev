@@ -97,8 +97,7 @@ const CustomerFormSchema = AccountDraftSchema.extend({
     ctx.addIssue({
       code: 'custom',
       path: ['primaryZoneId'],
-      message:
-        'Choose the primary zone. The service charge and the per-m² rate both vary by zone.',
+      message: 'Choose the primary zone. The service charge and the per-m² rate both vary by zone.',
     });
   }
 
@@ -330,7 +329,9 @@ export function AdminCustomerCreatePage() {
             >
               {(aria) => (
                 <Select {...aria} {...register('primaryZoneId')} disabled={zones.length === 0}>
-                  <option value="">Choose a zone…</option>
+                  <option value="" disabled>
+                    Choose a zone…
+                  </option>
                   {zones.map((zone) => (
                     <option key={zone.value} value={zone.value}>
                       {zone.label}
@@ -358,7 +359,9 @@ export function AdminCustomerCreatePage() {
             >
               {(aria) => (
                 <Select {...aria} {...register('accountType')}>
-                  <option value="">Choose builder or contractor…</option>
+                  <option value="" disabled>
+                    Choose builder or contractor…
+                  </option>
                   {ACCOUNT_TYPES.map((type) => (
                     <option key={type} value={type}>
                       {ACCOUNT_TYPE_LABELS[type]}
@@ -414,7 +417,9 @@ export function AdminCustomerCreatePage() {
             >
               {(aria) => (
                 <Select {...aria} {...register('rateCardId')}>
-                  <option value="">Choose a rate card…</option>
+                  <option value="" disabled>
+                    Choose a rate card…
+                  </option>
                   {/*
                     Loaded, not hardcoded. Rate cards are records an
                     administrator creates on the Pricing tab, so a card added
@@ -566,10 +571,10 @@ export function AdminCustomerCreatePage() {
               <span>
                 <span className="block text-sm font-medium">Email them the onboarding link</span>
                 <span className="block text-xs text-muted-foreground">
-                  On first sign-in they complete their company details and the director’s
-                  guarantee, and sign the terms and conditions. Leave this off for a customer
-                  already covered by a signed contract. Needs an accounts contact email above —
-                  there is nowhere else to send it.
+                  On first sign-in they complete their company details and the director’s guarantee,
+                  and sign the terms and conditions. Leave this off for a customer already covered
+                  by a signed contract. Needs an accounts contact email above — there is nowhere
+                  else to send it.
                 </span>
               </span>
             </label>

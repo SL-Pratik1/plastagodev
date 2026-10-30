@@ -46,13 +46,7 @@ import {
 } from '@/features/portal/queries';
 import { todayInSydney } from '@/lib/business-day';
 import { describeError } from '@/lib/error-message';
-import {
-  formatArea,
-  formatDate,
-  formatDateTime,
-  formatMoney,
-  formatWeight,
-} from '@/lib/format';
+import { formatArea, formatDate, formatDateTime, formatMoney, formatWeight } from '@/lib/format';
 import { useNow } from '@/lib/use-now';
 
 /**
@@ -108,7 +102,7 @@ function BackLink() {
   return (
     <Link
       to="/portal/jobs"
-      className="focus-ring inline-block rounded text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+      className="focus-ring -my-3 inline-flex min-h-11 items-center rounded text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
     >
       ← All pickups
     </Link>
@@ -192,6 +186,13 @@ function PickupDetail({
                 <PencilIcon aria-hidden />
                 Edit
               </Link>
+            ) : !isClosed && job.openChangeRequestAt ? (
+              // Said up front: the form used to open, take the whole request,
+              // and only then answer "you already have one open".
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-xs text-muted-foreground">
+                <CalendarIcon aria-hidden className="size-3.5" />
+                Change requested {formatDate(job.openChangeRequestAt)} — the office is on it
+              </span>
             ) : !isClosed ? (
               <Button
                 variant="outline"
@@ -233,20 +234,24 @@ function PickupDetail({
       </header>
 
       {/* ── The one prompt worth interrupting for ───────────────────────── */}
-      {!isClosed && job.readinessCertifiedAt === null && (
-        <Alert variant="warning" title="Please confirm this pickup is ready">
-          <p>
-            We send a truck on the strength of this confirmation. If the driver arrives and the
-            board is not stacked, not reachable, or mixed with other waste, a $120 futile fee
-            applies.
-          </p>
-          <Button size="sm" disabled={certify.isPending} onClick={() => void confirmReady()}>
-            {certify.isPending && <Spinner label="Saving" />}
-            <CheckCircle2Icon aria-hidden />
-            Yes — ready, accessible and clean
-          </Button>
-        </Alert>
-      )}
+      {/* Not once the driver is on the way: by then the question is moot. */}
+      {!isClosed &&
+        job.readinessCertifiedAt === null &&
+        job.status !== 'in-transit' &&
+        job.status !== 'arrived' && (
+          <Alert variant="warning" title="Please confirm this pickup is ready">
+            <p>
+              We send a truck on the strength of this confirmation. If the driver arrives and the
+              board is not stacked, not reachable, or mixed with other waste, a $120 futile fee
+              applies.
+            </p>
+            <Button size="sm" disabled={certify.isPending} onClick={() => void confirmReady()}>
+              {certify.isPending && <Spinner label="Saving" />}
+              <CheckCircle2Icon aria-hidden />
+              Yes — ready, accessible and clean
+            </Button>
+          </Alert>
+        )}
 
       {job.status === 'futile' && (
         <Alert variant="destructive" title="We could not collect this pickup">

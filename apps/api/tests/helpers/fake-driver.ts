@@ -172,7 +172,8 @@ export function createFakeDriverRepository(driverId: string) {
 
   /** The fleet the picker offers, and who chose which vehicle on which day. */
   const fleet = new Map<string, { id: string; rego: string; label: string; active: boolean }>();
-  const choices: Array<{ date: string; vehicleId: string; driverId: string; driverName: string }> = [];
+  const choices: Array<{ date: string; vehicleId: string; driverId: string; driverName: string }> =
+    [];
 
   const toRow = (stop: StoredStop): DriverStopRow =>
     ({
@@ -318,7 +319,12 @@ export function createFakeDriverRepository(driverId: string) {
     /** A vehicle on the fleet; returns its id. */
     addVehicle(vehicle: { rego: string; label?: string; active?: boolean }) {
       const id = objectId(vehicle.rego).toHexString();
-      fleet.set(id, { id, rego: vehicle.rego, label: vehicle.label ?? vehicle.rego, active: vehicle.active ?? true });
+      fleet.set(id, {
+        id,
+        rego: vehicle.rego,
+        label: vehicle.label ?? vehicle.rego,
+        active: vehicle.active ?? true,
+      });
       return id;
     },
     /** As if `driverId` had chosen that vehicle for `date`. */
@@ -342,12 +348,16 @@ export function createFakeDriverRepository(driverId: string) {
       findVehicleChoice(driverId: string, date: string) {
         const choice = choices.find((row) => row.driverId === driverId && row.date === date);
         const vehicle = choice ? fleet.get(choice.vehicleId) : undefined;
-        return Promise.resolve(vehicle ? { id: vehicle.id, rego: vehicle.rego, label: vehicle.label } : null);
+        return Promise.resolve(
+          vehicle ? { id: vehicle.id, rego: vehicle.rego, label: vehicle.label } : null,
+        );
       },
 
       vehicleChosenBy(vehicleId: string, date: string) {
         const choice = choices.find((row) => row.vehicleId === vehicleId && row.date === date);
-        return Promise.resolve(choice ? { driverId: choice.driverId, driverName: choice.driverName } : null);
+        return Promise.resolve(
+          choice ? { driverId: choice.driverId, driverName: choice.driverName } : null,
+        );
       },
 
       // Same id as the pairing above gives that plate, so both paths agree.
@@ -372,7 +382,9 @@ export function createFakeDriverRepository(driverId: string) {
             .filter((vehicle) => vehicle.active)
             .sort((a, b) => a.rego.localeCompare(b.rego))
             .map((vehicle) => {
-              const choice = choices.find((row) => row.vehicleId === vehicle.id && row.date === date);
+              const choice = choices.find(
+                (row) => row.vehicleId === vehicle.id && row.date === date,
+              );
               return {
                 id: vehicle.id,
                 rego: vehicle.rego,
@@ -386,13 +398,23 @@ export function createFakeDriverRepository(driverId: string) {
       },
 
       // Like the real one: the (date, vehicle) unique index refuses a second driver.
-      chooseVehicle(input: { date: string; vehicleId: string; driverId: string; driverName: string }) {
+      chooseVehicle(input: {
+        date: string;
+        vehicleId: string;
+        driverId: string;
+        driverName: string;
+      }) {
         const holder = choices.find(
-          (row) => row.date === input.date && row.vehicleId === input.vehicleId && row.driverId !== input.driverId,
+          (row) =>
+            row.date === input.date &&
+            row.vehicleId === input.vehicleId &&
+            row.driverId !== input.driverId,
         );
         if (holder) return Promise.resolve({ ok: false as const, takenBy: holder.driverName });
 
-        const mine = choices.find((row) => row.date === input.date && row.driverId === input.driverId);
+        const mine = choices.find(
+          (row) => row.date === input.date && row.driverId === input.driverId,
+        );
         if (mine) mine.vehicleId = input.vehicleId;
         else choices.push({ ...input });
         return Promise.resolve({ ok: true as const });
@@ -499,23 +521,41 @@ export function createFakeDriverRepository(driverId: string) {
         return Promise.resolve(true);
       },
 
+      docketUsedOnOtherRun(docketNumber: string, runId: string) {
+        const other = tipOffs.find(
+          (row) => row.docketReference === docketNumber && row.runId !== runId,
+        );
+        if (!other) return Promise.resolve(null);
+        const run = runs.get(other.runId);
+        return Promise.resolve({ runName: run?.name ?? 'another run', date: run?.date ?? '' });
+      },
+
       stopsForReconciliation(runId: string, caller: string) {
         const run = runs.get(runId);
         if (!run || run.driverId !== caller) return Promise.resolve(null);
 
+        // As the real query: only COLLECTED stops share the docket; the
+        // still-open ones are listed for the driver and take nothing.
+        const onRun = [...stops.values()].filter((stop) => stop.runId === runId);
         return Promise.resolve({
           runName: run.name,
           date: run.date,
-          stops: [...stops.values()]
-            .filter((stop) => stop.runId === runId)
+          openStops: onRun
+            .filter((stop) => ['assigned', 'in-transit', 'arrived'].includes(stop.status))
+            .map((stop) => ({
+              jobId: stop.id,
+              jobNumber: stop.jobNumber,
+              siteName: stop.siteName,
+            })),
+          stops: onRun
+            .filter((stop) => stop.status === 'completed' || stop.status === 'admin-complete')
             .map((stop) => ({
               jobId: stop.id,
               jobNumber: stop.jobNumber,
               siteName: stop.siteName,
               loadType: stop.loadType,
               expectedAreaM2: stop.expectedAreaM2,
-              craneScaleKg:
-                stop.recoveredWeightBasis === 'actual' ? stop.recoveredWeightKg : null,
+              craneScaleKg: stop.recoveredWeightBasis === 'actual' ? stop.recoveredWeightKg : null,
             })),
         });
       },
@@ -762,7 +802,9 @@ export function createFakeDriverRepository(driverId: string) {
         };
         const existing = preStarts.findIndex(
           (check) =>
-            check.driverId === input.driverId && check.date === input.date && check.vehicleId === input.vehicleId,
+            check.driverId === input.driverId &&
+            check.date === input.date &&
+            check.vehicleId === input.vehicleId,
         );
         if (existing >= 0) preStarts[existing] = row;
         else preStarts.push(row);
@@ -776,11 +818,7 @@ export function createFakeDriverRepository(driverId: string) {
         return Promise.resolve(check ? { completedAt: check.completedAt } : null);
       },
 
-      saveRiskAssessment(input: {
-        jobId: string;
-        completedAt: Date;
-        safeToProceed: boolean;
-      }) {
+      saveRiskAssessment(input: { jobId: string; completedAt: Date; safeToProceed: boolean }) {
         assessments.set(input.jobId, {
           completedAt: input.completedAt,
           safeToProceed: input.safeToProceed,

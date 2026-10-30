@@ -10,12 +10,7 @@ import type {
 import mongoose from 'mongoose';
 import { zoneLabelFor } from '../settings/zone-lookup.js';
 import { fromDecimal128 } from '../../lib/money.js';
-import {
-  JobCommentModel,
-  JobEventModel,
-  JobModel,
-  JobPhotoModel,
-} from '../jobs/job.model.js';
+import { JobCommentModel, JobEventModel, JobModel, JobPhotoModel } from '../jobs/job.model.js';
 import { toJobPhotoViews } from '../jobs/job-photo.view.js';
 import { InvoiceModel } from '../invoices/invoice.model.js';
 import { RunModel } from '../dispatch/run.model.js';
@@ -190,18 +185,15 @@ export const portalRepository = {
     if (query.readiness) {
       const certifiedJobIds = await certifiedIds(scope);
       filter.status = { $in: PENDING_READINESS_STATUSES };
-      filter._id = query.readiness === 'certified'
-        ? { $in: certifiedJobIds }
-        : { $nin: certifiedJobIds };
+      filter._id =
+        query.readiness === 'certified' ? { $in: certifiedJobIds } : { $nin: certifiedJobIds };
     }
 
     const sortKey = query.sort?.replace(/^-/, '') ?? '';
     const direction: 1 | -1 = query.sort?.startsWith('-') ? -1 : 1;
     const sortField = SORTABLE[sortKey];
 
-    const sort: Record<string, 1 | -1> = sortField
-      ? { [sortField]: direction }
-      : { jobNumber: -1 };
+    const sort: Record<string, 1 | -1> = sortField ? { [sortField]: direction } : { jobNumber: -1 };
 
     const [rows, total] = await Promise.all([
       JobModel.find(filter)
@@ -264,6 +256,10 @@ export const portalRepository = {
       JobCommentModel.find({ jobId: row._id, visibility: 'customer' }).sort({ at: 1 }).lean(),
       latestCertifications([row._id]),
     ]);
+    const openRequest = await ChangeRequestModel.findOne({ jobId: row._id, state: 'open' })
+      .sort({ requestedAt: -1 })
+      .select({ requestedAt: 1 })
+      .lean<{ requestedAt: Date }>();
 
     const photoCounts = new Map([[row._id.toHexString(), photos.length]]);
     const plannedDates = await runDates([row]);
@@ -291,19 +287,17 @@ export const portalRepository = {
        * Until then this returned `url: null` and the portal drew grey tiles.
        */
       photos: await toJobPhotoViews(photos),
-      steps: events.map(
-        (event): PortalJobStep => ({
-          id: event._id.toHexString(),
-          label: event.label,
-          at: event.at.toISOString(),
-          /*
-           * ⚠️ The office actor is deliberately NOT named to the customer.
-           * "Rescheduled by Priya Raman" invites a call asking for Priya; the
-           * customer's relationship is with PlastaGo, not with a person.
-           */
-          by: null,
-        }),
-      ),
+      steps: customerSteps(events).map((event): PortalJobStep => ({
+        id: event._id.toHexString(),
+        label: event.label,
+        at: event.at.toISOString(),
+        /*
+         * ⚠️ The office actor is deliberately NOT named to the customer.
+         * "Rescheduled by Priya Raman" invites a call asking for Priya; the
+         * customer's relationship is with PlastaGo, not with a person.
+         */
+        by: null,
+      })),
       /*
        * Both sides of the customer thread: the office's posts and the
        * customer's replies. `fromCustomer` was hard-coded false here, which was
@@ -319,6 +313,7 @@ export const portalRepository = {
       })),
       // Issued by the reporting domain (M9.5); null until then.
       certificateReference: null,
+      openChangeRequestAt: openRequest ? openRequest.requestedAt.toISOString() : null,
     };
   },
 
@@ -387,9 +382,7 @@ export const portalRepository = {
   },
 
   /** M5.10 — outstanding money. Administrators only; the service gates it. */
-  async outstandingInvoices(
-    accountId: string,
-  ): Promise<{ count: number; totalIncGst: string }> {
+  async outstandingInvoices(accountId: string): Promise<{ count: number; totalIncGst: string }> {
     const rows = await InvoiceModel.aggregate<{ count: number; total: mongoose.Types.Decimal128 }>([
       {
         $match: {
@@ -552,6 +545,24 @@ export const portalRepository = {
 
 /* ── Mapping ─────────────────────────────────────────────────────────────── */
 
+/**
+ * The driver's own bookkeeping, not progress a customer follows. "Weights
+ * captured" landed once per Save — three in a row when the driver corrected a
+ * figure — and "Extra bags" is a charge still waiting on the office.
+ */
+const DRIVER_ONLY_STEPS: ReadonlySet<string> = new Set(['Weights captured', 'Extra bags']);
+
+/**
+ * The timeline as the customer sees it: driver-only steps left out, and the
+ * same step twice in a row shown once.
+ */
+function customerSteps<T extends { label: string }>(events: readonly T[]): T[] {
+  return events.filter(
+    (event, index) =>
+      !DRIVER_ONLY_STEPS.has(event.label) && event.label !== events[index - 1]?.label,
+  );
+}
+
 function isEditable(status: JobStatus, runId: mongoose.Types.ObjectId | null): boolean {
   // The client's own rule: freely editable until it reaches a run sheet.
   return EDITABLE_STATUSES.includes(status) && runId === null;
@@ -602,7 +613,6 @@ function toListItem(
 }
 
 /* ── Shared reads ────────────────────────────────────────────────────────── */
-
 
 /**
  * Run id → planned date, for the runs these jobs are on. One query for a page.
@@ -731,19 +741,16 @@ export async function listInvoices(
   if (query.q) {
     const term = escapeRegex(query.q);
     const like = { $regex: term, $options: 'i' };
-    const digits = Number(query.q.replace(/\D/g, ""));
+    const digits = Number(query.q.replace(/\D/g, ''));
 
-    const matchingJobs = await JobModel.find(
-      { siteName: like },
-      { _id: 1 },
-    ).lean<Array<{ _id: mongoose.Types.ObjectId }>>();
+    const matchingJobs = await JobModel.find({ siteName: like }, { _id: 1 }).lean<
+      Array<{ _id: mongoose.Types.ObjectId }>
+    >();
 
     filter.$or = [
       { poNumber: like },
       ...(Number.isFinite(digits) && digits > 0 ? [{ invoiceNumber: digits }] : []),
-      ...(matchingJobs.length > 0
-        ? [{ jobId: { $in: matchingJobs.map((job) => job._id) } }]
-        : []),
+      ...(matchingJobs.length > 0 ? [{ jobId: { $in: matchingJobs.map((job) => job._id) } }] : []),
     ];
   }
 
@@ -767,24 +774,22 @@ export async function listInvoices(
   const siteByJob = new Map(jobs.map((job) => [job._id.toHexString(), job.siteName]));
 
   return {
-    data: rows.map(
-      (row): PortalInvoice => ({
-        id: row._id.toHexString(),
-        invoiceNumber: row.invoiceNumber,
-        kind: row.kind,
-        status: row.status as PortalInvoice['status'],
-        jobId: row.jobId ? row.jobId.toHexString() : null,
-        jobNumber: row.jobNumber,
-        siteName: row.jobId ? (siteByJob.get(row.jobId.toHexString()) ?? null) : null,
-        poNumber: row.poNumber,
-        issuedOn: row.issuedOn,
-        dueOn: row.dueOn,
-        subtotalExGst: fromDecimal128(row.subtotalExGst),
-        gst: fromDecimal128(row.gst),
-        totalIncGst: fromDecimal128(row.totalIncGst),
-        paidAt: row.paidAt ? row.paidAt.toISOString() : null,
-      }),
-    ),
+    data: rows.map((row): PortalInvoice => ({
+      id: row._id.toHexString(),
+      invoiceNumber: row.invoiceNumber,
+      kind: row.kind,
+      status: row.status as PortalInvoice['status'],
+      jobId: row.jobId ? row.jobId.toHexString() : null,
+      jobNumber: row.jobNumber,
+      siteName: row.jobId ? (siteByJob.get(row.jobId.toHexString()) ?? null) : null,
+      poNumber: row.poNumber,
+      issuedOn: row.issuedOn,
+      dueOn: row.dueOn,
+      subtotalExGst: fromDecimal128(row.subtotalExGst),
+      gst: fromDecimal128(row.gst),
+      totalIncGst: fromDecimal128(row.totalIncGst),
+      paidAt: row.paidAt ? row.paidAt.toISOString() : null,
+    })),
     meta: {
       page: query.page,
       pageSize: query.pageSize,

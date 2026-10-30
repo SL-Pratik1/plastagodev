@@ -1,4 +1,6 @@
 import { TermsSigningSchema } from '@plastago/shared';
+import { useAuth } from '@/features/auth/auth-context';
+import { AdministratorOnly } from '@/features/portal/administrator-only';
 import {
   Alert,
   Badge,
@@ -42,6 +44,15 @@ import { useServices } from '@/services/services-context';
  * records the time, the IP and the browser — nothing about that is asked here.
  */
 export function PortalOnboardingPage() {
+  // A site supervisor can open this screen but cannot act on it — see
+  // `AdministratorOnly`. Checked before any of the screen's data is asked for.
+  const { can } = useAuth();
+  if (!can('portal:account'))
+    return <AdministratorOnly what="The company details, guarantee and terms" />;
+  return <OnboardingScreen />;
+}
+
+function OnboardingScreen() {
   const toast = useToast();
   const navigate = useNavigate();
   const openTab = useDocumentTab();
@@ -94,7 +105,10 @@ export function PortalOnboardingPage() {
             ? 'Your account does not need to sign the terms online.'
             : `Your account signed version ${String(data.signedVersion)} of the terms.`}
         </Alert>
-        <Link to="/portal" className="text-sm font-medium text-primary underline underline-offset-4">
+        <Link
+          to="/portal"
+          className="text-sm font-medium text-primary underline underline-offset-4"
+        >
           Go to the portal
         </Link>
       </div>
@@ -276,9 +290,7 @@ export function PortalOnboardingPage() {
               <Label htmlFor="onb-has-read" className="font-normal">
                 I have read and agree to the terms and conditions
               </Label>
-              {!opened && (
-                <p className="text-xs text-muted-foreground">Open the terms first.</p>
-              )}
+              {!opened && <p className="text-xs text-muted-foreground">Open the terms first.</p>}
               {errors.hasReadTerms !== undefined && (
                 <p role="alert" className="text-xs font-medium text-destructive">
                   {errors.hasReadTerms}

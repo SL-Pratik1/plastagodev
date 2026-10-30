@@ -150,7 +150,7 @@ function ReportClosed({
     <div className="space-y-4">
       <Link
         to={`/driver/jobs/${jobId}`}
-        className="focus-ring inline-block rounded text-sm text-muted-foreground underline-offset-4"
+        className="focus-ring -my-3 inline-flex min-h-11 items-center rounded text-sm text-muted-foreground underline-offset-4"
       >
         ← Job #{jobNumber}
       </Link>
@@ -327,7 +327,7 @@ function ContaminationForm({
     <div className="space-y-4">
       <Link
         to={`/driver/jobs/${job.jobId}`}
-        className="focus-ring inline-block rounded text-sm text-muted-foreground underline-offset-4"
+        className="focus-ring -my-3 inline-flex min-h-11 items-center rounded text-sm text-muted-foreground underline-offset-4"
       >
         ← Job #{job.jobNumber}
       </Link>

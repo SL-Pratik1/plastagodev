@@ -30,8 +30,10 @@ import { useAuth, useCurrentUser } from '@/features/auth/auth-context';
 import { switchLabel, useRoleSwitch } from '@/features/auth/use-role-switch';
 import { SessionExpiry } from '@/features/auth/session-expiry';
 import { SortdWidget } from '@/components/support/sortd-widget';
+import { OfflineBanner } from '@/components/offline/offline-banner';
 import { runKeys } from '@/features/driver/queries';
 import { flushOutbox, onOutboxSynced, startOutboxSync } from '@/offline/outbox';
+import { clearReadSnapshots, setSnapshotOwner } from '@/offline/snapshots';
 import { useOutboxSummary } from '@/offline/use-offline-state';
 
 /**
@@ -82,6 +84,9 @@ const TABS: readonly Tab[] = [
 
 export function DriverShell() {
   const driver = useCurrentUser();
+  // Before any page under the shell reads: their offline copies are filed
+  // under this driver (`offline/snapshots.ts`).
+  setSnapshotOwner(driver.id);
   const { signOut } = useAuth();
   const { switchTo, switching } = useRoleSwitch();
   const location = useLocation();
@@ -161,14 +166,22 @@ export function DriverShell() {
   const confirmSignOut = async () => {
     setSigningOut(true);
     try {
-      // Leave the guarded tree BEFORE the session goes, exactly as the other two
-      // shells do: the moment `RequireAuth` sees an authenticated route without a
-      // session it stashes the current path as a `from` for whoever signs in
-      // next — and one driver's last job is not the next driver's destination.
-      await navigate('/auth/sign-in', { replace: true, state: null });
+      // The SERVER first, then the screen, exactly as the other two shells do:
+      // leaving the page first let the sign-out request be cancelled and the
+      // app reopen still signed in. With no signal it fails here and the driver
+      // is told, rather than shown a sign-in screen over a live session.
       await signOut();
+      // The saved copies of this driver's run go with them; the next driver
+      // on a shared phone must not see them offline.
+      await clearReadSnapshots();
       setSignOutOpen(false);
+      await navigate('/auth/sign-in', { replace: true, state: null });
       toast.success('You’ve been signed out');
+    } catch {
+      toast.error(
+        'Could not sign you out',
+        'You are still signed in. Sign out again once you have signal.',
+      );
     } finally {
       setSigningOut(false);
     }
@@ -234,7 +247,7 @@ export function DriverShell() {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center gap-2 border-b border-border bg-background/95 px-3 backdrop-blur sm:px-4 md:h-16">
+        <header className="sticky top-0 z-30 flex h-[calc(3.5rem+env(safe-area-inset-top))] shrink-0 items-center gap-2 border-b border-border bg-background/95 px-3 pt-[env(safe-area-inset-top)] backdrop-blur sm:px-4 md:h-[calc(4rem+env(safe-area-inset-top))]">
           {/*
             The driver's identity is the phone header's whole left side, because
             there is no rail carrying it there. At `md` the rail takes over and
@@ -381,6 +394,8 @@ export function DriverShell() {
             </div>
           </div>
         )}
+
+        <OfflineBanner surface="driver" waiting={unsent} />
 
         <main
           id="driver-main"

@@ -18,6 +18,7 @@ import type { DataTableColumn, FilterDefinition } from '@/components/data-table/
 import { useListQuery } from '@/components/data-table/use-list-query';
 import { StatCard } from '@/components/stat-card';
 import {
+  usePortalAccount,
   usePortalInvoicePdf,
   usePortalInvoices,
   usePortalScope,
@@ -36,7 +37,8 @@ import { formatDate, formatInvoiceNumber, formatMoney } from '@/lib/format';
  * screen the moment it loads.
  *
  * ── No payment button, and that is correct ────────────────────────────────
- * Stripe (I4) was dropped by the client: payment is 7-day EFT against a PO.
+ * Stripe (I4) was dropped by the client: payment is EFT against a PO, on the
+ * account's own terms.
  * A "Pay now" button would be a feature nobody asked for and a reconciliation
  * problem for a business that banks against remittance advice.
  */
@@ -81,86 +83,88 @@ const STATIC_FILTERS: readonly FilterDefinition[] = [
 
 function columns(prefix: string): readonly DataTableColumn<PortalInvoice>[] {
   return [
-  {
-    id: 'invoiceNumber',
-    header: 'Invoice',
-    sortKey: 'invoiceNumber',
-    priority: 'primary',
-    cell: (row) => (
-      <span className="block">
-        <span className="font-mono font-medium">
-          {formatInvoiceNumber(row.invoiceNumber, prefix)}
-        </span>
-        <span className="block text-xs text-muted-foreground">
-          {row.kind === 'base' ? 'Pickup' : 'Additional charges'}
-        </span>
-      </span>
-    ),
-  },
-  {
-    id: 'status',
-    header: 'Status',
-    priority: 'secondary',
-    cell: (row) => <Badge variant={STATUS_VARIANT[row.status]}>{STATUS_LABELS[row.status]}</Badge>,
-  },
-  {
-    id: 'siteName',
-    header: 'Site',
-    priority: 'detail',
-    cell: (row) => (
-      <span className="block">
-        <span className="block truncate">{row.siteName ?? '—'}</span>
-        {row.jobId !== null && (
-          <Link
-            to={`/portal/jobs/${row.jobId}`}
-            className="focus-ring rounded font-mono text-xs text-primary underline-offset-4 hover:underline"
-          >
-            pickup #{row.jobNumber}
-          </Link>
-        )}
-      </span>
-    ),
-  },
-  {
-    id: 'poNumber',
-    header: 'Your PO',
-    priority: 'detail',
-    cell: (row) =>
-      row.poNumber ? (
-        <span className="font-mono text-xs">{row.poNumber}</span>
-      ) : (
-        <Badge variant="outline">None</Badge>
-      ),
-  },
-  {
-    id: 'poNumber',
-    header: 'PO / job reference',
-    priority: 'detail',
-    cell: (row) => row.poNumber ?? <span className="text-muted-foreground">—</span>,
-  },
-  {
-    id: 'issuedOn',
-    header: 'Issued / due',
-    sortKey: 'issuedOn',
-    priority: 'detail',
-    cell: (row) => (
-      <span className="block">
-        <span className="tabular-nums">{formatDate(row.issuedOn, 'Not yet issued')}</span>
-        {row.dueOn !== null && (
-          <span className="block text-xs text-muted-foreground tabular-nums">
-            due {formatDate(row.dueOn)}
+    {
+      id: 'invoiceNumber',
+      header: 'Invoice',
+      sortKey: 'invoiceNumber',
+      priority: 'primary',
+      cell: (row) => (
+        <span className="block">
+          <span className="font-mono font-medium">
+            {formatInvoiceNumber(row.invoiceNumber, prefix)}
           </span>
-        )}
-      </span>
-    ),
-  },
-  {
-    id: 'totalIncGst',
-    header: 'Total inc GST',
-    sortKey: 'totalIncGst',
-    numeric: true,
-    priority: 'secondary',
-    cell: (row) => formatMoney(row.totalIncGst),
+          <span className="block text-xs text-muted-foreground">
+            {row.kind === 'base' ? 'Pickup' : 'Additional charges'}
+          </span>
+        </span>
+      ),
+    },
+    {
+      id: 'status',
+      header: 'Status',
+      priority: 'secondary',
+      cell: (row) => (
+        <Badge variant={STATUS_VARIANT[row.status]}>{STATUS_LABELS[row.status]}</Badge>
+      ),
+    },
+    {
+      id: 'siteName',
+      header: 'Site',
+      priority: 'detail',
+      cell: (row) => (
+        <span className="block">
+          <span className="block truncate">{row.siteName ?? '—'}</span>
+          {row.jobId !== null && (
+            <Link
+              to={`/portal/jobs/${row.jobId}`}
+              className="focus-ring -my-2.5 inline-flex min-h-9 items-center rounded font-mono text-xs text-primary underline-offset-4 hover:underline"
+            >
+              pickup #{row.jobNumber}
+            </Link>
+          )}
+        </span>
+      ),
+    },
+    {
+      id: 'poNumber',
+      header: 'Your PO',
+      priority: 'detail',
+      cell: (row) =>
+        row.poNumber ? (
+          <span className="font-mono text-xs">{row.poNumber}</span>
+        ) : (
+          <Badge variant="outline">None</Badge>
+        ),
+    },
+    {
+      id: 'poNumber',
+      header: 'PO / job reference',
+      priority: 'detail',
+      cell: (row) => row.poNumber ?? <span className="text-muted-foreground">—</span>,
+    },
+    {
+      id: 'issuedOn',
+      header: 'Issued / due',
+      sortKey: 'issuedOn',
+      priority: 'detail',
+      cell: (row) => (
+        <span className="block">
+          <span className="tabular-nums">{formatDate(row.issuedOn, 'Not yet issued')}</span>
+          {row.dueOn !== null && (
+            <span className="block text-xs text-muted-foreground tabular-nums">
+              due {formatDate(row.dueOn)}
+            </span>
+          )}
+        </span>
+      ),
+    },
+    {
+      id: 'totalIncGst',
+      header: 'Total inc GST',
+      sortKey: 'totalIncGst',
+      numeric: true,
+      priority: 'secondary',
+      cell: (row) => formatMoney(row.totalIncGst),
     },
   ];
 }
@@ -170,6 +174,7 @@ export function PortalInvoicesPage() {
   const controller = useListQuery({ filterKeys: FILTER_KEYS, defaultPageSize: 20 });
   const { data, error, isPending, isFetching, refetch } = usePortalInvoices(controller.query);
   const requestPdf = usePortalInvoicePdf();
+  const account = usePortalAccount();
   const downloads = useInvoiceDownloads();
   // Carried on the scope: the portal cannot read office settings, but the
   // customer has to quote the same number back when they pay.
@@ -229,15 +234,19 @@ export function PortalInvoicesPage() {
         <StatCard
           label="Overdue"
           value={formatMoney((cents(overdue) / 100).toFixed(2))}
-          hint="Past 7-day terms"
+          hint="Past their due date"
           tone={overdue.length > 0 ? 'alert' : 'default'}
           isPending={isPending}
         />
+        {/*
+          The account's own terms. This said "7 days" to every customer, while
+          their invoices fell due on 14, 30 or 45 — whichever was agreed.
+        */}
         <StatCard
           label="Payment terms"
-          value="7 days"
+          value={account.data === undefined ? '—' : `${String(account.data.paymentTermsDays)} days`}
           hint="EFT against your purchase order"
-          isPending={isPending}
+          isPending={account.isPending}
         />
       </div>
 

@@ -1,8 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  reconcileTipOff,
-  type ReconciliationStop,
-} from '../src/domains/driver/tipoff.js';
+import { reconcileTipOff, type ReconciliationStop } from '../src/domains/driver/tipoff.js';
 
 /**
  * Tip-off reconciliation (M4.4).
@@ -342,13 +339,30 @@ describe('edges', () => {
     expect(result.lines[0]?.shareOfRemainder).toBe(1);
   });
 
-  it('handles an empty run without dividing by zero', () => {
+  it('handles an empty run without dividing by zero — and refuses it', () => {
     const result = reconcileTipOff({ ...RUN, totalKg: 0, stops: [] });
 
     expect(result.remainderKg).toBe(0);
     expect(result.handLoadAreaM2).toBe(0);
     expect(result.lines).toEqual([]);
-    expect(result.looksWrong).toBe(false);
+    // Nothing collected means no job the docket's weight could belong to.
+    expect(result.looksWrong).toBe(true);
+    expect(result.warning).toMatch(/nothing on this run has been collected/i);
+  });
+
+  it('lists the open stops and gives them no share', () => {
+    const result = reconcileTipOff({
+      ...RUN,
+      totalKg: 900,
+      stops: [stop({ jobNumber: 1, expectedAreaM2: 600 })],
+      openStops: [{ jobId: 'b'.repeat(24), jobNumber: 2, siteName: 'Lot 2 Test St' }],
+    });
+
+    expect(result.lines).toHaveLength(1);
+    expect(result.lines[0]?.imputedKg).toBe(900);
+    expect(result.openStops).toEqual([
+      { jobId: 'b'.repeat(24), jobNumber: 2, siteName: 'Lot 2 Test St' },
+    ]);
   });
 
   it('carries the run identity through, since a docket belongs to a run', () => {

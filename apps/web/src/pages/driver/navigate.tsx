@@ -112,7 +112,7 @@ export function DriverNavigatePage() {
       */}
       <Link
         to={`/driver/jobs/${job.jobId}`}
-        className="focus-ring inline-block rounded text-sm text-muted-foreground underline-offset-4"
+        className="focus-ring -my-3 inline-flex min-h-11 items-center rounded text-sm text-muted-foreground underline-offset-4"
       >
         ← Back to the job
       </Link>
@@ -140,9 +140,7 @@ export function DriverNavigatePage() {
       {embedUrl !== null ? (
         <div className="overflow-hidden rounded-xl border border-border">
           <iframe
-            title={
-              position === null ? `Map of ${job.siteName}` : `Directions to ${job.siteName}`
-            }
+            title={position === null ? `Map of ${job.siteName}` : `Directions to ${job.siteName}`}
             src={embedUrl}
             loading="lazy"
             referrerPolicy="no-referrer-when-downgrade"

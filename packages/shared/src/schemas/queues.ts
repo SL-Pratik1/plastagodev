@@ -22,6 +22,7 @@ import {
   ChargeCodeSchema,
   ExceptionReasonSchema,
   JobPhotoSchema,
+  JobStatusSchema,
   OfficeCancelReasonSchema,
 } from './jobs.js';
 
@@ -136,8 +137,15 @@ export const ChangeRequestItemSchema = z
     accountName: NonEmptyStringSchema,
     siteName: NonEmptyStringSchema,
     suburb: NonEmptyStringSchema,
-    /** Where the job is now — what the office can still do depends on it. */
-    status: z.enum(['booked', 'assigned', 'in-transit', 'arrived']),
+    /**
+     * Where the job is now — what the office can still do depends on it.
+     *
+     * ⚠️ ANY status, not just the four a request can be raised from. A driver
+     * finishing the job does not close the request, and when this listed only
+     * the open statuses one completed job failed the whole queue's validation:
+     * the office saw "Try again" and no requests at all.
+     */
+    status: JobStatusSchema,
     /** The run it is already on, which is why the customer could not self-serve. */
     driverName: z.string().nullable(),
     readyDate: IsoDateSchema,

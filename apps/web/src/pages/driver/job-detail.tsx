@@ -28,6 +28,7 @@ import {
   CameraIcon,
   CheckCircle2Icon,
   CircleSlashIcon,
+  ClipboardCheckIcon,
   ClockIcon,
   FileTextIcon,
   MapPinIcon,
@@ -42,7 +43,7 @@ import {
   TruckIcon,
   ZapIcon,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { ActionButton } from '@/components/driver/action-button';
 import { jobPhotos, missingRequiredPhotos } from '@/components/driver/photo-rules';
@@ -50,13 +51,17 @@ import {
   useCompleteJob,
   useDriverJob,
   useDriverLists,
+  useRunSheet,
   useSendDriverMessage,
   useUnarrive,
   useUpdateStatus,
 } from '@/features/driver/queries';
+import { todayInSydney } from '@/lib/business-day';
+import { serviceErrorCode } from '@/services/service-error';
 import { currentPosition } from '@/lib/geolocation';
 import { cachedDriverLists } from '@/offline/driver-lists-cache';
-import { formatBookedArea } from '@/components/driver/area';
+import { formatBags, formatBookedArea } from '@/components/driver/area';
+import { useHideSupportBubble } from '@/components/support/use-hide-support-bubble';
 
 /**
  * One job (M4.1) and its status actions (M4.2).
@@ -79,10 +84,18 @@ export function DriverJobDetailPage() {
   const { data: job, error, isPending, refetch } = useDriverJob(jobId);
 
   if (error) {
+    // "Out of coverage" only when that is what happened — a job that is gone
+    // or not yours said it too, and sent drivers looking for signal.
+    const code = serviceErrorCode(error);
+    const noSignal = code === 'OFFLINE' || code === 'TIMEOUT';
     return (
       <ErrorState
-        title="Could not open this job"
-        description="You may be out of coverage. Go back to your run and try again."
+        title={noSignal ? 'Could not open this job' : 'This job is not on your run'}
+        description={
+          noSignal
+            ? 'You may be out of coverage. Go back to your run and try again.'
+            : 'It may have been moved to another driver or cancelled. Go back to your run sheet.'
+        }
         onRetry={() => void refetch()}
       />
     );
@@ -119,7 +132,12 @@ function JobScreen({ job }: { job: DriverJob }) {
   const toast = useToast();
   const navigate = useNavigate();
 
+  // The support bubble sat over the right-hand end of the full-width action
+  // buttons below; this screen has its own "Message the office".
+  useHideSupportBubble();
+
   const updateStatus = useUpdateStatus();
+  const advancing = useRef(false);
   const completeJob = useCompleteJob();
   const unarrive = useUnarrive();
   const [unarriveOpen, setUnarriveOpen] = useState(false);
@@ -131,6 +149,11 @@ function JobScreen({ job }: { job: DriverJob }) {
   const [messageBody, setMessageBody] = useState('');
 
   const transition = nextTransition(job);
+  // Today's sheet carries the pre-start state (with one done offline laid over
+  // it). Not yet loaded is NOT "missing" — a driver is never blocked by a read
+  // that has not arrived.
+  const { data: today } = useRunSheet(todayInSydney());
+  const preStartMissing = today !== undefined && today.preStartCompletedAt === null;
   const finished = ['completed', 'admin-complete'].includes(job.status);
   const failed = job.status === 'futile' || job.status === 'cancelled';
 
@@ -157,6 +180,14 @@ function JobScreen({ job }: { job: DriverJob }) {
   ].filter((item): item is string => item !== null);
 
   const advance = async (to: DriverTransition) => {
+    /*
+     * One tap, one status. The button only greys out once the save starts, and
+     * the location fix before it can take 2.5 s — a double tap in that gap
+     * queued the same "Start driving" twice and showed two toasts.
+     */
+    if (advancing.current) return;
+    advancing.current = true;
+
     // Position is best-effort and never blocks: a driver in a basement car park
     // still has to be able to move the job on (M4.2).
     const position = await currentPosition();
@@ -171,7 +202,10 @@ function JobScreen({ job }: { job: DriverJob }) {
       // sequence precisely, and the form appearing on its own is the mechanism.
       if (to === 'arrived' && job.riskAssessmentRequired) {
         // The customer's own name — this used to say "Domaine" on every job.
-        toast.info('Site risk assessment required', `${job.accountName} require it before you start.`);
+        toast.info(
+          'Site risk assessment required',
+          `${job.accountName} require it before you start.`,
+        );
         await navigate(`/driver/jobs/${job.jobId}/risk-assessment`);
         return;
       }
@@ -186,6 +220,8 @@ function JobScreen({ job }: { job: DriverJob }) {
       toast.success(to === 'arrived' ? 'On site — clock started' : DRIVER_TRANSITION_LABELS[to]);
     } catch {
       toast.error('Could not save that', 'Try again — nothing was lost.');
+    } finally {
+      advancing.current = false;
     }
   };
 
@@ -252,7 +288,7 @@ function JobScreen({ job }: { job: DriverJob }) {
     <div className="space-y-4">
       <Link
         to="/driver"
-        className="focus-ring inline-block rounded text-sm text-muted-foreground underline-offset-4"
+        className="focus-ring -my-3 inline-flex min-h-11 items-center rounded text-sm text-muted-foreground underline-offset-4"
       >
         ← Run sheet
       </Link>
@@ -332,13 +368,13 @@ function JobScreen({ job }: { job: DriverJob }) {
               <dt className="text-xs text-muted-foreground">Load</dt>
               <dd className="font-medium">
                 {job.loadType === 'bagged'
-                  ? `${String(job.collectedBagCount ?? job.bagCount)} bags`
+                  ? formatBags(job.collectedBagCount, job.bagCount)
                   : 'Hand load'}
               </dd>
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">Customer</dt>
-              <dd className="truncate font-medium">{job.accountName}</dd>
+              <dd className="font-medium break-words">{job.accountName}</dd>
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">Builder</dt>
@@ -433,18 +469,44 @@ function JobScreen({ job }: { job: DriverJob }) {
       {/* ── The single next action ────────────────────────────────────── */}
       {!finished && !failed && (
         <div className="space-y-2">
-          {transition !== null && transition !== 'completed' && (
-            <ActionButton
-              label={DRIVER_TRANSITION_LABELS[transition]}
-              hint={
-                transition === 'arrived'
-                  ? 'Starts the on-site clock and, where needed, the risk form'
-                  : undefined
-              }
-              icon={transition === 'arrived' ? MapPinIcon : TruckIcon}
-              pending={updateStatus.isPending}
-              onClick={() => void advance(transition)}
-            />
+          {transition === 'in-transit' && preStartMissing ? (
+            /*
+             * M4.8a — the pre-start blocks the run. It was only a banner on the
+             * run sheet, so a driver could start driving without one. Blocked
+             * here in the web app only: the server stays permissive because the
+             * Flutter driver app shares it (decided 29 Oct).
+             */
+            <>
+              <ActionButton
+                label={DRIVER_TRANSITION_LABELS[transition]}
+                hint="Do today's pre-start check first — it is a legal requirement"
+                icon={TruckIcon}
+                disabled
+                onClick={() => undefined}
+              />
+              <Link
+                to="/driver/pre-start"
+                className={`${buttonVariants({ size: 'lg' })} min-h-14 w-full text-base`}
+              >
+                <ClipboardCheckIcon aria-hidden />
+                Do the pre-start check
+              </Link>
+            </>
+          ) : (
+            transition !== null &&
+            transition !== 'completed' && (
+              <ActionButton
+                label={DRIVER_TRANSITION_LABELS[transition]}
+                hint={
+                  transition === 'arrived'
+                    ? 'Starts the on-site clock and, where needed, the risk form'
+                    : undefined
+                }
+                icon={transition === 'arrived' ? MapPinIcon : TruckIcon}
+                pending={updateStatus.isPending}
+                onClick={() => void advance(transition)}
+              />
+            )
           )}
 
           {job.status === 'arrived' && (

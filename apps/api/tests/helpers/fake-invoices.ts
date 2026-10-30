@@ -1,9 +1,4 @@
-import type {
-  InvoiceKind,
-  InvoiceListItem,
-  InvoiceStatus,
-  XeroSyncState,
-} from '@plastago/shared';
+import type { InvoiceKind, InvoiceListItem, InvoiceStatus, XeroSyncState } from '@plastago/shared';
 import type {
   CreateInvoiceInput,
   InvoiceScope,
@@ -40,6 +35,8 @@ export interface StoredInvoice extends InvoiceListItem {
   xeroMessage: string | null;
   /** M7.6 — set once a PDF has been drawn. Null means one has never been. */
   pdfKey: string | null;
+  /** When "Resend invoice" last emailed it — see `claimResend`. */
+  lastResentAt?: Date | null;
 }
 
 export function createFakeInvoiceRepository() {
@@ -229,6 +226,29 @@ export function createFakeInvoiceRepository() {
         return Promise.resolve(changed);
       },
 
+      claimResend(id: string, scope: InvoiceScope, now: Date, windowMs: number) {
+        const invoice = invoices.get(id);
+        if (!invoice) return Promise.resolve(false);
+        if (scope.accountId !== null && invoice.accountId !== scope.accountId) {
+          return Promise.resolve(false);
+        }
+        const last = invoice.lastResentAt ?? null;
+        if (last !== null && now.getTime() - last.getTime() < windowMs) {
+          return Promise.resolve(false);
+        }
+        invoice.lastResentAt = now;
+        return Promise.resolve(true);
+      },
+
+      ensureIssueDates(id: string, issuedOn: string, dueOn: string) {
+        const invoice = invoices.get(id);
+        if (invoice && invoice.issuedOn === null) {
+          invoice.issuedOn = issuedOn;
+          invoice.dueOn = dueOn;
+        }
+        return Promise.resolve();
+      },
+
       recordPo(id: string, poNumber: string, scope: InvoiceScope) {
         const invoice = invoices.get(id);
         if (!invoice) return Promise.resolve({ matched: false, jobId: null });
@@ -237,6 +257,8 @@ export function createFakeInvoiceRepository() {
         }
 
         invoice.poNumber = poNumber;
+        // An unsent invoice's stored PDF was drawn without the PO.
+        if (UNSENT.includes(invoice.status)) invoice.pdfKey = null;
         // Recording a PO on a SENT invoice must not un-send it.
         if (invoice.status === 'awaiting-po') invoice.status = 'draft';
 

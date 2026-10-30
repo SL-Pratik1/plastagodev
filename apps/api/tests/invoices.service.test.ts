@@ -184,8 +184,7 @@ const unrenderable = new Set<string>();
 
 vi.mock('../src/domains/invoices/invoice-render.service.js', () => ({
   invoiceRenderService: {
-    context: () =>
-      Promise.resolve({ branding: {}, invoiceNumberPrefix: 'PGA-', logo: null }),
+    context: () => Promise.resolve({ branding: {}, invoiceNumberPrefix: 'PGA-', logo: null }),
     render: (invoice: { id: string }) => {
       if (unrenderable.has(invoice.id)) {
         return Promise.reject(new Error('No invoice template is configured'));
@@ -1053,7 +1052,10 @@ describe('invoicing on completion (21 Oct)', () => {
   });
 
   it('holds back a job missing a required photo, and tells the office what is missing', async () => {
-    evidence = { uploadedSlots: ['front-of-site', 'pile-after', 'site-closed'], weightsRecorded: true };
+    evidence = {
+      uploadedSlots: ['front-of-site', 'pile-after', 'site-closed'],
+      weightsRecorded: true,
+    };
 
     const result = await invoiceService.invoiceCompletedJob(JOB.id);
 
@@ -1081,7 +1083,9 @@ describe('invoicing on completion (21 Oct)', () => {
     await invoiceService.invoiceCompletedJob(JOB.id);
 
     expect(invoices.all[0]?.status).toBe('sent');
-    expect(officeBells[0]?.title).toBe('Invoice PGA-' + String(invoices.all[0]?.invoiceNumber) + ' was not emailed');
+    expect(officeBells[0]?.title).toBe(
+      'Invoice PGA-' + String(invoices.all[0]?.invoiceNumber) + ' was not emailed',
+    );
     expect(officeBells[0]?.body).toContain('mailbox unavailable');
     expect(officeBells[0]?.href).toBe(`/admin/invoices/${String(invoices.all[0]?.id)}`);
   });
@@ -1149,6 +1153,17 @@ describe('resending an invoice (21 Oct)', () => {
     await expect(invoiceService.resend(sent.id, CUSTOMER)).rejects.toMatchObject({ status: 403 });
   });
 
+  it('emails once on a double click — the second press inside a minute is refused', async () => {
+    const sent = invoices.seed({ status: 'sent' });
+
+    await invoiceService.resend(sent.id, OFFICE);
+    await expect(invoiceService.resend(sent.id, OFFICE)).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining('a moment ago'),
+    });
+    expect(sentMessages).toHaveLength(1);
+  });
+
   it('says so when the customer has nobody to send it to', async () => {
     const sent = invoices.seed({ status: 'sent' });
     const contacts = ACCOUNT.contacts;
@@ -1162,6 +1177,30 @@ describe('resending an invoice (21 Oct)', () => {
     } finally {
       ACCOUNT.contacts = contacts;
     }
+  });
+});
+
+describe('the business details a tax invoice must show (29 Oct)', () => {
+  it('will not send while the ABN is missing, and says where to add it', async () => {
+    const draft = invoices.seed({ status: 'draft' });
+    (await settings.repository.get()).invoicing.companyAbn = '';
+
+    await expect(invoiceService.send([draft.id], OFFICE)).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining('Your business'),
+    });
+    expect(invoices.all.find((invoice) => invoice.id === draft.id)?.status).toBe('draft');
+    expect(sentMessages).toHaveLength(0);
+  });
+
+  it('dates an undated invoice as it goes out', async () => {
+    const draft = invoices.seed({ status: 'draft', issuedOn: null, dueOn: null });
+
+    await invoiceService.send([draft.id], OFFICE);
+
+    const sent = invoices.all.find((invoice) => invoice.id === draft.id);
+    expect(sent?.issuedOn).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(sent?.dueOn).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 });
 

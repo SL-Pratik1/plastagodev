@@ -15,6 +15,7 @@ import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { useCaptureWeights, useDriverJob } from '@/features/driver/queries';
 import { currentPosition } from '@/lib/geolocation';
+import { isEffectivelyOffline } from '@/offline/transport';
 import { formatBookedArea } from '@/components/driver/area';
 
 /**
@@ -198,7 +199,13 @@ function WeightsForm({ job }: { job: NonNullable<ReturnType<typeof useDriverJob>
           craneScaleKg: null,
         },
       });
-      toast.success('Saved on this phone', 'It goes to the office when you have signal.');
+      // Only mention the phone when there is no signal — online it is already
+      // on its way, and "when you have signal" read as a fault.
+      if (isEffectivelyOffline()) {
+        toast.success('Saved on this phone', 'It goes to the office when you have signal.');
+      } else {
+        toast.success('Saved', 'Sent to the office.');
+      }
       await navigate(`/driver/jobs/${job.jobId}`);
     } catch {
       toast.error('Could not save that', 'Try again — nothing was lost.');
@@ -209,7 +216,7 @@ function WeightsForm({ job }: { job: NonNullable<ReturnType<typeof useDriverJob>
     <div className="space-y-4">
       <Link
         to={`/driver/jobs/${job.jobId}`}
-        className="focus-ring inline-block rounded text-sm text-muted-foreground underline-offset-4"
+        className="focus-ring -my-3 inline-flex min-h-11 items-center rounded text-sm text-muted-foreground underline-offset-4"
       >
         ← Job #{job.jobNumber}
       </Link>

@@ -498,7 +498,8 @@ export const CAPABILITY_GROUPS: ReadonlyArray<{
   },
   {
     title: 'Customer portal screens',
-    note: 'M1.5 word for word: a site supervisor books and views their own site’s jobs but cannot see pricing, other sites, or another builder’s work.',
+    // M1.5 word for word — the spec reference stays here, never on screen.
+    note: 'A site supervisor books and views their own site’s jobs but cannot see pricing, other sites, or another builder’s work.',
     capabilities: [
       { capability: 'portal:book', label: 'Book a pickup' },
       { capability: 'portal:invoices', label: 'Invoices' },

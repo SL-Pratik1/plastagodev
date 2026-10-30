@@ -258,13 +258,57 @@ export function DataTable<TRow>({
         </Table>
       </TableContainer>
 
-      {/* Phone: the same columns, restacked by priority. */}
+      {/*
+        Phone: the same columns, restacked by priority — and the same selection.
+        The cards had no tick boxes, so every bulk action was desktop-only: a
+        customer on a phone could not download a single invoice PDF.
+      */}
       <ul className="divide-y divide-border md:hidden">
-        {rows.map((row) => (
-          <li key={getRowId(row)}>
-            <RowCard row={row} columns={columns} href={rowHref?.(row)} />
+        {selectable && eligibleIds.length > 0 && (
+          <li className="flex items-center gap-3 px-4 py-3 text-sm">
+            <Checkbox
+              checked={allSelected}
+              indeterminate={!allSelected && someSelected}
+              onChange={toggleAll}
+              aria-label={allSelected ? 'Clear selection' : 'Select all rows on this page'}
+            />
+            <span className="text-muted-foreground">
+              {allSelected ? 'All on this page selected' : 'Select all on this page'}
+            </span>
           </li>
-        ))}
+        )}
+        {rows.map((row) => {
+          const id = getRowId(row);
+          if (!selectable) {
+            return (
+              <li key={id}>
+                <RowCard row={row} columns={columns} href={rowHref?.(row)} />
+              </li>
+            );
+          }
+          const isSelectable = selectableRow?.(row) ?? true;
+          return (
+            <li
+              key={id}
+              className={cn('flex items-start gap-1 pl-4', selected.has(id) && 'bg-accent/40')}
+            >
+              {/* A 44px target around the box: this is a thumb, not a cursor. */}
+              <label className="-ml-2 flex size-11 shrink-0 items-center justify-center">
+                <Checkbox
+                  checked={selected.has(id)}
+                  disabled={!isSelectable}
+                  onChange={() => {
+                    toggleRow(id);
+                  }}
+                  aria-label={`Select row ${id}`}
+                />
+              </label>
+              <div className="min-w-0 flex-1">
+                <RowCard row={row} columns={columns} href={rowHref?.(row)} />
+              </div>
+            </li>
+          );
+        })}
       </ul>
     </div>
   );

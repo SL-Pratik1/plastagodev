@@ -16,7 +16,7 @@ import {
   useToast,
 } from '@plastago/ui';
 import { FileTextIcon, MailIcon, RefreshCwIcon, SendIcon } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { DetailList } from '@/components/detail-list';
 import { InvoiceStatusBadge } from '@/components/domain-badges';
@@ -64,6 +64,7 @@ export function AdminInvoiceDetailPage() {
   const recordPo = useRecordPo();
   const retryXero = useRetryXero();
   const resendInvoice = useResendInvoice();
+  const resending = useRef(false);
   const requestPdf = useRequestInvoicePdf();
   const downloads = useInvoiceDownloads();
 
@@ -123,6 +124,10 @@ export function AdminInvoiceDetailPage() {
    * an error naming who missed out, never as a clean success.
    */
   const resend = async () => {
+    // A double click lands before the button re-renders disabled; the second
+    // press is dropped here, and the server refuses it anyway.
+    if (resending.current) return;
+    resending.current = true;
     try {
       const result = await resendInvoice.mutateAsync(invoice.id);
       const number = formatInvoiceNumber(invoice.invoiceNumber, prefix);
@@ -131,13 +136,17 @@ export function AdminInvoiceDetailPage() {
         toast.success(`Invoice ${number} emailed again`, `Sent to ${result.sentTo.join(', ')}.`);
       } else {
         toast.error(
-          result.sentTo.length === 0 ? `Invoice ${number} was not emailed` : `Invoice ${number} only partly emailed`,
+          result.sentTo.length === 0
+            ? `Invoice ${number} was not emailed`
+            : `Invoice ${number} only partly emailed`,
           result.failed.map((failure) => `${failure.to}: ${failure.reason}`).join(' · '),
         );
       }
     } catch (caught) {
       const described = describeError(caught);
       toast.error(described.title, described.detail);
+    } finally {
+      resending.current = false;
     }
   };
 
@@ -250,7 +259,11 @@ export function AdminInvoiceDetailPage() {
       {latestEmail !== undefined && latestEmail.outcome !== 'sent' && (
         <Alert
           variant="destructive"
-          title={latestEmail.outcome === 'skipped' ? 'Not emailed — nobody to send it to' : 'Email failed'}
+          title={
+            latestEmail.outcome === 'skipped'
+              ? 'Not emailed — nobody to send it to'
+              : 'Email failed'
+          }
         >
           <p>
             {latestEmail.outcome === 'skipped'
@@ -445,7 +458,8 @@ export function AdminInvoiceDetailPage() {
                         </span>
                       ) : email.outcome === 'skipped' ? (
                         <span className="text-destructive">
-                          Not emailed on {formatDateTime(email.at)} — {email.detail ?? 'no email address'}
+                          Not emailed on {formatDateTime(email.at)} —{' '}
+                          {email.detail ?? 'no email address'}
                         </span>
                       ) : (
                         <span className="text-destructive">

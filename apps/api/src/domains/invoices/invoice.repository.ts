@@ -155,6 +155,7 @@ interface InvoiceFilter {
   issuedOn?: { $gte?: string; $lte?: string };
   poNumber?: { $nin: Array<string | null> };
   $text?: { $search: string };
+  $or?: Array<Record<string, unknown>>;
 }
 
 export const invoiceRepository = {
@@ -201,6 +202,46 @@ export const invoiceRepository = {
     };
   },
 
+  /**
+   * Claim the right to resend: true for the first caller, false when it was
+   * resent inside `windowMs`. One atomic update, so a double click or two
+   * people pressing at once cannot both win — the customer got the same
+   * invoice twice, a millisecond apart, before this existed.
+   */
+  async claimResend(
+    id: string,
+    scope: InvoiceScope,
+    now: Date,
+    windowMs: number,
+  ): Promise<boolean> {
+    if (!mongoose.isValidObjectId(id)) return false;
+
+    const filter: InvoiceFilter = {
+      _id: new mongoose.Types.ObjectId(id),
+      $or: [{ lastResentAt: null }, { lastResentAt: { $lt: new Date(now.getTime() - windowMs) } }],
+    };
+    applyScope(filter, scope);
+
+    const result = await InvoiceModel.updateOne(filter, { $set: { lastResentAt: now } });
+    return result.modifiedCount === 1;
+  },
+
+  /**
+   * Give an invoice its issue and due dates if it has none.
+   *
+   * Every invoice raised in this system is dated when it is raised; this is for
+   * the ones that were not — imported from the old platform, or seeded — so one
+   * never goes out with blank ISSUED and DUE boxes. Only writes while still
+   * blank: a dated invoice keeps its dates.
+   */
+  async ensureIssueDates(id: string, issuedOn: string, dueOn: string): Promise<void> {
+    if (!mongoose.isValidObjectId(id)) return;
+    await InvoiceModel.updateOne(
+      { _id: new mongoose.Types.ObjectId(id), issuedOn: null },
+      { $set: { issuedOn, dueOn } },
+    );
+  },
+
   /** One invoice with its lines. Null when it does not exist or is out of scope. */
   async findById(id: string, scope: InvoiceScope): Promise<Invoice | null> {
     if (!mongoose.isValidObjectId(id)) return null;
@@ -215,16 +256,14 @@ export const invoiceRepository = {
 
     return {
       ...toListItem(row),
-      lines: lines.map(
-        (line): InvoiceLine => ({
-          id: line._id.toHexString(),
-          description: line.description,
-          quantity: line.quantity,
-          unitRate: fromDecimal128(line.unitRate),
-          amount: fromDecimal128(line.amount),
-          raisedBy: line.raisedBy ?? null,
-        }),
-      ),
+      lines: lines.map((line): InvoiceLine => ({
+        id: line._id.toHexString(),
+        description: line.description,
+        quantity: line.quantity,
+        unitRate: fromDecimal128(line.unitRate),
+        amount: fromDecimal128(line.amount),
+        raisedBy: line.raisedBy ?? null,
+      })),
       templateName: row.templateName,
       // Coalesced for the reason on the raw shape above: absent means "no PDF
       // yet", which the contract expresses as null.
@@ -568,6 +607,16 @@ export const invoiceRepository = {
              */
             status: {
               $cond: [{ $eq: ['$status', 'awaiting-po'] }, 'draft', '$status'],
+            },
+            /*
+             * An unsent invoice's stored PDF was drawn without this PO, and
+             * would have gone out without it — the number the builder's AP
+             * system matches on. Cleared so it is drawn again with the PO. A
+             * SENT invoice keeps its PDF: that is the document the customer holds.
+             */
+            pdfKey: { $cond: [{ $in: ['$status', UNSENT_STATUSES] }, null, '$pdfKey'] },
+            pdfRenderedAt: {
+              $cond: [{ $in: ['$status', UNSENT_STATUSES] }, null, '$pdfRenderedAt'],
             },
           },
         },

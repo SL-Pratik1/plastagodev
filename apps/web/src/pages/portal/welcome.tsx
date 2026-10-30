@@ -1,4 +1,6 @@
 import { AccountOnboardingSchema, type AccountOnboarding } from '@plastago/shared';
+import { useAuth } from '@/features/auth/auth-context';
+import { AdministratorOnly } from '@/features/portal/administrator-only';
 import {
   Alert,
   Button,
@@ -48,6 +50,14 @@ import { formatDateTime, normaliseAbnInput } from '@/lib/format';
  * customer who has moved office is the one person who knows their new address.
  */
 export function PortalWelcomePage() {
+  // A site supervisor can open this screen but cannot act on it — see
+  // `AdministratorOnly`. Checked before any of the screen's data is asked for.
+  const { can } = useAuth();
+  if (!can('portal:account')) return <AdministratorOnly what="Your company details" />;
+  return <WelcomeScreen />;
+}
+
+function WelcomeScreen() {
   const invite = useOnboardingInvite();
   const complete = useCompleteOnboarding();
   const scope = usePortalScope();

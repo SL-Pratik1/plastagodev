@@ -1,4 +1,4 @@
-import { BRAND_IDS, ROLES, USER_STATUSES } from '@plastago/shared';
+import { BRAND_IDS, ROLES, USER_STATUSES, normaliseMobile } from '@plastago/shared';
 import { Schema, model, type InferSchemaType } from 'mongoose';
 import { BRANDS_COLLECTION } from '../brands/brand.model.js';
 
@@ -42,7 +42,19 @@ const userSchema = new Schema(
      * contract says `mobile`, so the repository maps one to the other on the
      * way out — a rename at the boundary, not a second copy of the number.
      */
-    phoneNumber: { type: String, default: null, trim: true },
+    phoneNumber: {
+      type: String,
+      default: null,
+      trim: true,
+      /*
+       * ⚠️ Always stored the way sign-in looks it up ("0412345678"). Two invite
+       * forms once wrote the number as typed, and "0412 555 666" could never be
+       * signed in to. The repositories normalise too; this catches any write
+       * path added later that forgets.
+       */
+      set: (value: unknown) =>
+        typeof value === 'string' && value.trim() !== '' ? normaliseMobile(value) : value,
+    },
     phoneNumberVerified: { type: Boolean, default: false },
 
     // ── Our fields ──────────────────────────────────────────────────────────

@@ -11,12 +11,7 @@ import {
   cn,
   useToast,
 } from '@plastago/ui';
-import {
-  CheckCircle2Icon,
-  FileTextIcon,
-  QrCodeIcon,
-  ShieldAlertIcon,
-} from 'lucide-react';
+import { CheckCircle2Icon, FileTextIcon, QrCodeIcon, ShieldAlertIcon } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { useDriverJob, useDriverLists, useSubmitRiskAssessment } from '@/features/driver/queries';
@@ -183,7 +178,7 @@ function RiskForm({ job }: { job: NonNullable<ReturnType<typeof useDriverJob>['d
     <div className="space-y-4">
       <Link
         to={`/driver/jobs/${job.jobId}`}
-        className="focus-ring inline-block rounded text-sm text-muted-foreground underline-offset-4"
+        className="focus-ring -my-3 inline-flex min-h-11 items-center rounded text-sm text-muted-foreground underline-offset-4"
       >
         ← Job #{job.jobNumber}
       </Link>
@@ -352,9 +347,8 @@ function RiskForm({ job }: { job: NonNullable<ReturnType<typeof useDriverJob>['d
         </p>
         <p className="mt-1.5">
           It is filed against job #{job.jobNumber} and the office can see it
-          {online ? ' straight away' : ' as soon as you have signal'}. If{' '}
-          {job.accountName} need a copy for their own records, ring the office — we do not send it
-          to them automatically yet.
+          {online ? ' straight away' : ' as soon as you have signal'}. If {job.accountName} need a
+          copy for their own records, ring the office — we do not send it to them automatically yet.
         </p>
       </div>
 

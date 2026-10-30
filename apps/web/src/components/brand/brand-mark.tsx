@@ -1,7 +1,11 @@
 import { cn } from '@plastago/ui';
 
 export interface BrandMarkProps {
-  /** `light` is the white cut, for the dark sidebar and dark backgrounds. */
+  /**
+   * `light` is the white cut, for the dark sidebar and dark backgrounds — always
+   * white. `dark` (the default) is the green logo on light backgrounds, which
+   * switches to the white cut in dark mode, where green on near-black vanished.
+   */
   tone?: 'dark' | 'light';
   /** `mark` is the recycling glyph alone — for collapsed rails and avatars. */
   variant?: 'wordmark' | 'mark';
@@ -38,16 +42,11 @@ export function BrandMark({
   decorative = false,
   className,
 }: BrandMarkProps) {
-  const file =
-    variant === 'mark'
-      ? tone === 'light'
-        ? 'plastago-mark-light.png'
-        : 'plastago-mark.png'
-      : tone === 'light'
-        ? 'plastago-wordmark-light.png'
-        : 'plastago-wordmark.png';
+  const dark = variant === 'mark' ? 'plastago-mark.png' : 'plastago-wordmark.png';
+  const light = variant === 'mark' ? 'plastago-mark-light.png' : 'plastago-wordmark-light.png';
+  const size = variant === 'mark' ? 'h-8' : 'h-7';
 
-  return (
+  const image = (file: string, imageClass: string, cut?: 'dark' | 'light') => (
     <img
       src={`/brand/${file}`}
       alt={decorative ? '' : 'PlastaGo'}
@@ -56,7 +55,27 @@ export function BrandMark({
       // must not be lazy — a logo that pops in reads as a slow app.
       loading="eager"
       decoding="async"
-      className={cn('w-auto select-none', variant === 'mark' ? 'h-8' : 'h-7', className)}
+      className={imageClass}
+      data-brand-cut={cut}
     />
+  );
+
+  if (tone === 'light') return image(light, cn('w-auto select-none', size, className));
+
+  /*
+   * Both cuts, one shown per theme. The caller's classes — height, and any
+   * `md:hidden` — go on the wrapper so they act on whichever is showing; only
+   * one image is ever displayed, so a screen reader hears "PlastaGo" once.
+   *
+   * ⚠️ Not `dark:` utilities: those key off the `.dark` class, which is absent
+   * when the theme follows the phone, so a phone set to dark kept the dark-green
+   * logo on a dark header. The `[data-brand-cut]` rules in `styles/index.css`
+   * follow all three theme states, as the colour tokens do.
+   */
+  return (
+    <span className={cn('inline-flex shrink-0 select-none', size, className)}>
+      {image(dark, 'h-full w-auto', 'dark')}
+      {image(light, 'h-full w-auto', 'light')}
+    </span>
   );
 }

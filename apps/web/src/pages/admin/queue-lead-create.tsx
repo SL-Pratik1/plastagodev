@@ -32,6 +32,7 @@ import { PageHeader } from '@/components/page-header';
 import { useLeadAttach, useLeadCreate } from '@/features/queues/queries';
 import { describeError } from '@/lib/error-message';
 import { formatFileSize } from '@/lib/format';
+import { clearDrafts, useFormDraft } from '@/lib/use-draft';
 import { isServiceError } from '@/services/service-error';
 
 /**
@@ -76,8 +77,16 @@ import { isServiceError } from '@/services/service-error';
  * conversion, in one place, where it can be read.
  */
 const FormSchema = z.object({
-  companyName: z.string().trim().min(1, 'Enter the company name').max(120, 'Keep the company name under 120 characters'),
-  contactName: z.string().trim().min(1, 'Enter who you spoke to').max(80, 'Keep the contact name under 80 characters'),
+  companyName: z
+    .string()
+    .trim()
+    .min(1, 'Enter the company name')
+    .max(120, 'Keep the company name under 120 characters'),
+  contactName: z
+    .string()
+    .trim()
+    .min(1, 'Enter who you spoke to')
+    .max(80, 'Keep the contact name under 80 characters'),
   email: z.email('Enter a valid email address').max(160, 'Keep the email under 160 characters'),
   mobile: z.string().trim().max(20, 'A mobile number is at most 20 characters'),
   source: z.enum(LEAD_SOURCES),
@@ -199,12 +208,7 @@ export function AdminQueueLeadCreatePage() {
     setStaged((held) => held.filter((each) => each !== file));
   };
 
-  const {
-    register,
-    handleSubmit,
-    setError,
-    formState: { errors, isSubmitting },
-  } = useForm<FormValues>({
+  const form = useForm<FormValues>({
     resolver: zodResolver(FormSchema),
     defaultValues: {
       companyName: '',
@@ -226,6 +230,14 @@ export function AdminQueueLeadCreatePage() {
     },
     mode: 'onTouched',
   });
+  const {
+    register,
+    handleSubmit,
+    setError,
+    formState: { errors, isSubmitting },
+  } = form;
+  // What was typed survives a refresh until the lead is saved — see `use-draft`.
+  useFormDraft(form, 'office-lead');
 
   const onSubmit = async (values: FormValues) => {
     try {
@@ -262,6 +274,7 @@ export function AdminQueueLeadCreatePage() {
 
       // Straight to the detail screen rather than back to the grid: the call is
       // usually not over, and the next thing wanted is the note thread.
+      clearDrafts('office-lead');
       await navigate(`/admin/queues/leads/${lead.id}`);
     } catch (caught) {
       if (isServiceError(caught) && Object.keys(caught.fieldErrors).length > 0) {

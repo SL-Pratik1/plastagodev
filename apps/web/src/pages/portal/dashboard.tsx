@@ -168,7 +168,7 @@ export function PortalDashboardPage() {
       {(data?.atRiskJobs ?? 0) > 0 && (
         <Alert variant="info" title="Pickups nearing their target date">
           <p>
-            {data?.atRiskJobs} pickup{data?.atRiskJobs === 1 ? '' : 's'} are at or past five
+            {data?.atRiskJobs} pickup{data?.atRiskJobs === 1 ? ' is' : 's are'} at or past five
             business days from the ready date you gave us. We will be in touch — or call the office
             on 1300 395 438 if it has become urgent.
           </p>

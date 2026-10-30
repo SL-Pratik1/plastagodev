@@ -27,6 +27,7 @@ import { describeError } from '@/lib/error-message';
 import { formatDate } from '@/lib/format';
 import { isServiceError } from '@/services/service-error';
 import { useNow } from '@/lib/use-now';
+import { useHideSupportBubble } from '@/components/support/use-hide-support-bubble';
 
 /**
  * Edit a pickup (M5.4 · F38, W97).
@@ -44,6 +45,14 @@ import { useNow } from '@/lib/use-now';
  * `editable` flag is re-read here and the form refuses rather than submitting
  * into a conflict.
  */
+/** Done with — nothing about it can be changed, by edit or by request. */
+const FINISHED_STATUSES: ReadonlySet<PortalJob['status']> = new Set<PortalJob['status']>([
+  'completed',
+  'admin-complete',
+  'futile',
+  'cancelled',
+]);
+
 const FormSchema = z.object({
   readyDate: z.string().min(1, 'Tell us the date the board will be ready'),
   /*
@@ -102,6 +111,8 @@ export function PortalJobEditPage() {
 function EditForm({ job }: { job: PortalJob }) {
   const toast = useToast();
   const navigate = useNavigate();
+  // The sticky "Save" bar sits where the support bubble does on a phone.
+  useHideSupportBubble('phone');
   const now = useNow(300_000);
   const scope = usePortalScope();
   const edit = usePortalEditJob();
@@ -137,10 +148,18 @@ function EditForm({ job }: { job: PortalJob }) {
         <h1 className="font-display text-xl font-semibold tracking-tight">
           Pickup #{job.jobNumber}
         </h1>
-        <Alert variant="info" title="This pickup can no longer be edited here">
-          It is scheduled with a driver now. Open the pickup and use{' '}
-          <strong>Request a change</strong> — the office will confirm what is possible.
-        </Alert>
+        {/* The reason that is true for THIS pickup — a finished one said "scheduled". */}
+        {FINISHED_STATUSES.has(job.status) ? (
+          <Alert variant="info" title="This pickup is finished">
+            It can no longer be changed. If something about it is wrong, call the office on 1300 395
+            438.
+          </Alert>
+        ) : (
+          <Alert variant="info" title="This pickup can no longer be edited here">
+            It is scheduled with a driver now. Open the pickup and use{' '}
+            <strong>Request a change</strong> — the office will confirm what is possible.
+          </Alert>
+        )}
         <Link
           to={`/portal/jobs/${job.id}`}
           className="text-sm text-primary underline underline-offset-4"
@@ -169,8 +188,7 @@ function EditForm({ job }: { job: PortalJob }) {
         id: job.id,
         input: {
           readyDate: values.readyDate,
-          expectedAreaM2:
-            Number(values.expectedAreaM2) > 0 ? Number(values.expectedAreaM2) : null,
+          expectedAreaM2: Number(values.expectedAreaM2) > 0 ? Number(values.expectedAreaM2) : null,
           bagCount: Number(values.bagCount),
           serviceLevel: values.serviceLevel,
 
@@ -186,12 +204,14 @@ function EditForm({ job }: { job: PortalJob }) {
       );
       await navigate(`/portal/jobs/${job.id}`);
     } catch (caught) {
-      if (isServiceError(caught) && caught.fieldErrors) {
-        for (const [field, message] of Object.entries(caught.fieldErrors)) {
-          if (field in values) setError(field as keyof FormValues, { message });
-        }
-        return;
-      }
+      // `fieldErrors` is always an object, empty when the failure is not about
+      // a field — so ask whether one landed, not whether it exists. Asking the
+      // latter swallowed every other failure: no signal, a conflict, a 500.
+      const landed = isServiceError(caught)
+        ? Object.entries(caught.fieldErrors).filter(([field]) => field in values)
+        : [];
+      for (const [field, message] of landed) setError(field as keyof FormValues, { message });
+      if (landed.length > 0) return;
       const described = describeError(caught);
       toast.error(described.title, described.detail);
     }
@@ -231,9 +251,7 @@ function EditForm({ job }: { job: PortalJob }) {
                 error={errors.readyDate?.message}
                 hint="Moving this restarts the five-business-day collection window."
               >
-                {(control) => (
-                  <DatePicker {...control} min={today} {...register('readyDate')} />
-                )}
+                {(control) => <DatePicker {...control} min={today} {...register('readyDate')} />}
               </Field>
 
               <Field

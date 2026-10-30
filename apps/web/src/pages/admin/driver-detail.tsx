@@ -149,9 +149,9 @@ export function AdminDriverDetailPage() {
               job-duration models — saying so on the screen is part of the
               requirement, not a disclaimer.
             */}
-            <Alert variant="neutral" title="Operational insight, not performance management">
-              With two drivers these figures are a costing and planning input, drawn from what the
-              jobs themselves recorded.
+            <Alert variant="neutral" title="For planning, not for rating drivers">
+              These figures come from what the jobs themselves recorded. Use them for costing and
+              planning runs.
             </Alert>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">

@@ -4,6 +4,8 @@ import {
   FREIGHT_ITEMS,
   hasAtMostTwoDecimals,
   pickupName,
+  SiteContactEmailSchema,
+  SiteContactMobileSchema,
   type JobDraft,
   type Place,
   type PricePreview,
@@ -85,8 +87,10 @@ const FormSchema = z.object({
   inductionRequired: z.boolean(),
   craneAvailable: z.boolean(),
   siteContactName: z.string().trim().max(80, 'Keep the contact name under 80 characters'),
-  siteContactMobile: z.string().trim().max(20, 'A mobile number is at most 20 characters'),
-  siteContactEmail: z.string().trim().max(160, 'Keep the email under 160 characters'),
+  // The same rules the server and the portal apply — this form once saved
+  // "12345" and "not-an-email" as the contact a driver rings from site.
+  siteContactMobile: SiteContactMobileSchema,
+  siteContactEmail: SiteContactEmailSchema,
   poNumber: z.string().trim().max(60, 'A PO or job reference is at most 60 characters'),
   /**
    * M2.12 — the confirmed purchase order this pickup fulfils.
@@ -423,7 +427,9 @@ export function AdminJobCreatePage() {
                 >
                   {(aria) => (
                     <Select {...aria} {...register('accountId')}>
-                      <option value="">Choose an account…</option>
+                      <option value="" disabled>
+                        Choose an account…
+                      </option>
                       {(accounts.data ?? []).map((option) => (
                         <option key={option.value} value={option.value}>
                           {option.label}
@@ -883,9 +889,7 @@ export function AdminJobCreatePage() {
                       orderWithoutArea={chosenOrder !== null && chosenOrder.expectedAreaM2 === null}
                     />
 
-                    <p className="text-xs text-muted-foreground">
-                      {preview.data.zoneLabel} zone
-                    </p>
+                    <p className="text-xs text-muted-foreground">{preview.data.zoneLabel} zone</p>
 
                     <ul className="space-y-2 border-y border-border py-3 text-sm">
                       {preview.data.lines.map((line) => (
@@ -938,8 +942,8 @@ export function AdminJobCreatePage() {
                     */}
                     {overOrderBy !== null && chosenOrder?.amountExGst && (
                       <Alert variant="warning" title="This is more than the purchase order">
-                        The estimate is {formatMoney(overOrderBy)} over PO {chosenOrder.poNumber}{' '}
-                        ({formatMoney(chosenOrder.amountExGst)} ex GST). The builder may refuse an
+                        The estimate is {formatMoney(overOrderBy)} over PO {chosenOrder.poNumber} (
+                        {formatMoney(chosenOrder.amountExGst)} ex GST). The builder may refuse an
                         invoice above their order — check the rate card or ask them to amend it.
                       </Alert>
                     )}
@@ -998,7 +1002,14 @@ function PricingNote({
   const whose = (
     <>
       The rate card for {customerName}
-      {card === customerName ? '' : <> (<em>{card}</em>)</>}
+      {card === customerName ? (
+        ''
+      ) : (
+        <>
+          {' '}
+          (<em>{card}</em>)
+        </>
+      )}
     </>
   );
   const bin = preview.lines.find((line) => line.code === 'hook-bin');
@@ -1018,9 +1029,9 @@ function PricingNote({
   if (fixed) {
     return (
       <Alert variant="info" title="Fixed price">
-        {whose} has a fixed weight charge of{' '}
-        <strong>{formatMoney(fixed.unitRate)}</strong> in <strong>{zone}</strong>. The m² does not
-        change the price, so it is optional — kept for the record only.
+        {whose} has a fixed weight charge of <strong>{formatMoney(fixed.unitRate)}</strong> in{' '}
+        <strong>{zone}</strong>. The m² does not change the price, so it is optional — kept for the
+        record only.
       </Alert>
     );
   }
@@ -1028,17 +1039,16 @@ function PricingNote({
   if (preview.areaPriced && orderWithoutArea) {
     return (
       <Alert variant="warning" title="Waiting for the m²">
-        This purchase order has no m², so the m² charge is missing from this estimate. Once you
-        know it, use <strong>Set m²</strong> on the job — its invoice waits for it.
+        This purchase order has no m², so the m² charge is missing from this estimate. Once you know
+        it, use <strong>Set m²</strong> on the job — its invoice waits for it.
       </Alert>
     );
   }
 
   return (
     <Alert variant="info" title="Priced per m²">
-      {whose} charges{' '}
-      {perM2 ? <strong>${perM2.unitRate} per m²</strong> : 'per m²'} in <strong>{zone}</strong>.
-      Enter the exact m² — the invoice is worked out from it.
+      {whose} charges {perM2 ? <strong>${perM2.unitRate} per m²</strong> : 'per m²'} in{' '}
+      <strong>{zone}</strong>. Enter the exact m² — the invoice is worked out from it.
     </Alert>
   );
 }

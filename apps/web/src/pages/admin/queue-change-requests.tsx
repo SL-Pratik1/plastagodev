@@ -1,4 +1,4 @@
-import type { ChangeRequestItem } from '@plastago/shared';
+import { JOB_STATUS_LABELS, type ChangeRequestItem, type JobStatus } from '@plastago/shared';
 import {
   Badge,
   Button,
@@ -52,6 +52,14 @@ import { formatDate, formatDateTime } from '@/lib/format';
  * been waiting longest for an answer they were promised.
  */
 const FILTER_KEYS = ['account', 'kind', 'age'] as const;
+
+/** A request on one of these can no longer change anything; it only needs an answer. */
+const FINISHED_STATUSES: ReadonlySet<JobStatus> = new Set<JobStatus>([
+  'completed',
+  'admin-complete',
+  'futile',
+  'cancelled',
+]);
 
 const STATIC_FILTERS: readonly FilterDefinition[] = [
   {
@@ -193,9 +201,11 @@ export function AdminQueueChangeRequestsPage() {
       priority: 'secondary',
       cell: (row) => (
         <span className="block">
-          <span className="block text-sm capitalize">{row.status.replace('-', ' ')}</span>
+          <span className="block text-sm">{JOB_STATUS_LABELS[row.status]}</span>
           <span className="block text-xs text-muted-foreground">
-            {row.driverName ?? 'No driver yet'} · ready {formatDate(row.readyDate)}
+            {FINISHED_STATUSES.has(row.status)
+              ? 'Finished since they asked — decline it with a note'
+              : `${row.driverName ?? 'No driver yet'} · ready ${formatDate(row.readyDate)}`}
           </span>
         </span>
       ),
@@ -328,7 +338,10 @@ export function AdminQueueChangeRequestsPage() {
         <div className="space-y-4">
           {deciding && (
             <p className="flex items-start gap-2 rounded-lg bg-secondary/60 p-3 text-sm">
-              <CalendarSyncIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+              <CalendarSyncIcon
+                aria-hidden
+                className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+              />
               <span>
                 <span className="block font-medium">{describeKind(deciding)}</span>
                 <span className="block text-xs text-muted-foreground">

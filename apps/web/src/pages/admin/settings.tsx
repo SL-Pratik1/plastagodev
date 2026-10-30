@@ -490,11 +490,11 @@ function RolesSection() {
             </table>
           </div>
 
-          <Alert variant="neutral" title="Mirrors their existing security groups">
-            The seven roles match the groups they already use, so nothing has to be re-learned. This
-            table is a reference, not a control — the rows are fixed in the build so that a change
-            to what a role may reach is reviewed rather than clicked. To change what one person can
-            reach, change their role on{' '}
+          <Alert variant="neutral" title="The seven roles">
+            The roles match the security groups the office already uses. This table is a reference,
+            not a control — the rows are fixed in the build so that a change to what a role may
+            reach is reviewed rather than clicked. To change what one person can reach, change their
+            role on{' '}
             <Link
               to="/admin/users"
               className="focus-ring rounded text-primary underline underline-offset-4"
@@ -2616,7 +2616,9 @@ function NewServiceDialog({
                 setLabel(CHARGE_CODE_LABELS[event.target.value as ChargeCode] ?? '');
               }}
             >
-              <option value="">Choose a charge…</option>
+              <option value="" disabled>
+                Choose a charge…
+              </option>
               {unconfigured.map((chargeCode) => (
                 <option key={chargeCode} value={chargeCode}>
                   {chargeCode} — {CHARGE_CODE_LABELS[chargeCode]}

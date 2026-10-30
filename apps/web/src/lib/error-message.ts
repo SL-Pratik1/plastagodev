@@ -57,7 +57,7 @@ const GENERIC: Record<ServiceErrorCode, ErrorPresentation> = {
   },
   FORBIDDEN: {
     title: 'Your role does not allow that',
-    detail: 'Ask a super admin if you need access to this.',
+    detail: 'Ask your administrator if you need access to this.',
     retryable: false,
   },
   NOT_FOUND: {

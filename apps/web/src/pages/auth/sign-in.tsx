@@ -63,6 +63,12 @@ export function SignInPage() {
   // value.
   const identifier = useWatch({ control, name: 'identifier' });
   const channel = identifier.trim() ? channelForIdentifier(identifier) : null;
+  /*
+   * ⚠️ The number pad only once what is typed is digits. Keying the keyboard
+   * off `channel` meant "p" — no "@" yet, so "sms" — swapped an office user
+   * onto the phone pad after one letter of their email address.
+   */
+  const typingNumber = /^[\d\s()+-]+$/.test(identifier.trim());
 
   const onSubmit = async (values: FormValues) => {
     try {
@@ -121,12 +127,13 @@ export function SignInPage() {
                     // telling the password manager it is an email makes it offer
                     // the wrong autofill to a supervisor entering a mobile.
                     autoComplete="username"
-                    inputMode={channel === 'sms' ? 'tel' : 'email'}
+                    inputMode={typingNumber ? 'tel' : 'email'}
                     autoCapitalize="off"
                     autoCorrect="off"
                     spellCheck={false}
                     enterKeyHint="send"
-                    placeholder="you@company.com.au or 0412 345 678"
+                    // Short enough not to be cut off at iPhone width.
+                    placeholder="Email or 0412 345 678"
                     // Taller than the app's 36px default. This is the single
                     // field on the screen and the first thing anyone touches on
                     // a phone, where 36px is below the comfortable tap target.

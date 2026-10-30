@@ -315,9 +315,7 @@ function PoReviewDetail({ extraction }: { extraction: PoExtraction }) {
   // As read off the page. It started blank on every order, so the suburb that
   // sets the zone — and the zone sets the price — was retyped by hand each time.
   const [suburb, setSuburb] = useState(extraction.extractedSuburb ?? '');
-  const [supervisorName, setSupervisorName] = useState(
-    extraction.extractedSupervisorName ?? '',
-  );
+  const [supervisorName, setSupervisorName] = useState(extraction.extractedSupervisorName ?? '');
   const [supervisorMobile, setSupervisorMobile] = useState(
     extraction.extractedSupervisorMobile ?? '',
   );
@@ -444,7 +442,6 @@ function PoReviewDetail({ extraction }: { extraction: PoExtraction }) {
     }
   };
 
-
   return (
     <div className="space-y-6">
       <PageHeader
@@ -503,8 +500,8 @@ function PoReviewDetail({ extraction }: { extraction: PoExtraction }) {
 
       {!decided && (
         <Alert variant="info" title="Check every figure against the document">
-          Nothing here is confirmed until you say so. Read the order beside these fields and
-          correct anything that does not match — what you change is what gets saved.
+          Nothing here is confirmed until you say so. Read the order beside these fields and correct
+          anything that does not match — what you change is what gets saved.
         </Alert>
       )}
 
@@ -518,9 +515,7 @@ function PoReviewDetail({ extraction }: { extraction: PoExtraction }) {
         already comfortable at half width and is more comfortable narrower. An
         even split was sized for the form.
       */}
-      <div
-        className={`grid grid-cols-1 items-start gap-6 ${wide ? '' : 'lg:grid-cols-[3fr_2fr]'}`}
-      >
+      <div className={`grid grid-cols-1 items-start gap-6 ${wide ? '' : 'lg:grid-cols-[3fr_2fr]'}`}>
         {/*
           Sticky above `lg`, so the document stays put while the reviewer works
           down the form. Without it the page scrolls as one: by the time you
@@ -623,11 +618,7 @@ function PoReviewDetail({ extraction }: { extraction: PoExtraction }) {
                 )}
               </Field>
 
-              <Field
-                id="po-suburb"
-                label="Suburb"
-                hint="Sets the zone, and the zone is the price."
-              >
+              <Field id="po-suburb" label="Suburb" hint="Sets the zone, and the zone is the price.">
                 {(control) => (
                   <Input
                     {...control}
@@ -760,7 +751,9 @@ function PoReviewDetail({ extraction }: { extraction: PoExtraction }) {
                       setErrors(({ accountId: _drop, jobId: _job, ...rest }) => rest);
                     }}
                   >
-                    <option value="">Choose an account…</option>
+                    <option value="" disabled>
+                      Choose an account…
+                    </option>
                     {/*
                       Best matches first, then EVERY other account.
 
@@ -845,16 +838,13 @@ function PoReviewDetail({ extraction }: { extraction: PoExtraction }) {
                 This showed on every order before anything was picked — "on this
                 account" about no account at all.
               */}
-              {!decided &&
-                accountId !== '' &&
-                !openJobs.isPending &&
-                jobOptions.length === 0 && (
-                  <Alert variant="info" title="No jobs waiting on this account">
-                    Nothing booked on this account is missing a purchase order, which is normal —
-                    orders usually arrive before the work. It will be held against the account
-                    until a call-up books it.
-                  </Alert>
-                )}
+              {!decided && accountId !== '' && !openJobs.isPending && jobOptions.length === 0 && (
+                <Alert variant="info" title="No jobs waiting on this account">
+                  Nothing booked on this account is missing a purchase order, which is normal —
+                  orders usually arrive before the work. It will be held against the account until a
+                  call-up books it.
+                </Alert>
+              )}
 
               <DetailList
                 columns={2}

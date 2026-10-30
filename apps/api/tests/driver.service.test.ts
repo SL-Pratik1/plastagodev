@@ -1026,7 +1026,12 @@ describe('charges raised from the phone', () => {
 
     await driverService.markFutile(
       stop.id,
-      { ...envelope(), reason: 'site-not-ready', note: 'Board still on the walls', photoIds: ['p1'] },
+      {
+        ...envelope(),
+        reason: 'site-not-ready',
+        note: 'Board still on the walls',
+        photoIds: ['p1'],
+      },
       CALLER,
     );
 
@@ -1606,8 +1611,8 @@ describe('pre-start (M4.8a)', () => {
 
 describe('tip-off (M4.4)', () => {
   it('previews without writing anything', async () => {
-    const a = driver.addStop({ jobNumber: 61301, expectedAreaM2: 1000 });
-    driver.addStop({ jobNumber: 61302, expectedAreaM2: 500 });
+    const a = driver.addStop({ jobNumber: 61301, expectedAreaM2: 1000, status: 'completed' });
+    driver.addStop({ jobNumber: 61302, expectedAreaM2: 500, status: 'completed' });
 
     const preview = await driverService.previewTipOff('run1', 3000, CALLER);
 
@@ -1617,8 +1622,8 @@ describe('tip-off (M4.4)', () => {
   });
 
   it('commits the docket and writes the imputed weights', async () => {
-    driver.addStop({ jobNumber: 61301, expectedAreaM2: 1000 });
-    driver.addStop({ jobNumber: 61302, expectedAreaM2: 500 });
+    driver.addStop({ jobNumber: 61301, expectedAreaM2: 1000, status: 'completed' });
+    driver.addStop({ jobNumber: 61302, expectedAreaM2: 500, status: 'completed' });
 
     await driverService.recordTipOff(
       {
@@ -1634,7 +1639,9 @@ describe('tip-off (M4.4)', () => {
 
     expect(driver.tipOffs).toHaveLength(1);
     expect(driver.imputed).toHaveLength(2);
-    expect(driver.imputed.map((line) => line.imputedKg).sort((a, b) => a - b)).toEqual([1000, 2000]);
+    expect(driver.imputed.map((line) => line.imputedKg).sort((a, b) => a - b)).toEqual([
+      1000, 2000,
+    ]);
   });
 
   /*
@@ -1645,12 +1652,13 @@ describe('tip-off (M4.4)', () => {
   it('refuses a docket the crane weights exceed', async () => {
     driver.addStop({
       jobNumber: 61301,
+      status: 'completed',
       loadType: 'bagged',
       craneAvailable: true,
       recoveredWeightKg: 900,
       recoveredWeightBasis: 'actual',
     });
-    driver.addStop({ jobNumber: 61302, expectedAreaM2: 500 });
+    driver.addStop({ jobNumber: 61302, expectedAreaM2: 500, status: 'completed' });
 
     await expect(
       driverService.recordTipOff(
@@ -1670,7 +1678,7 @@ describe('tip-off (M4.4)', () => {
   });
 
   it('is idempotent — a replayed docket does not double up', async () => {
-    driver.addStop({ jobNumber: 61301, expectedAreaM2: 1000 });
+    driver.addStop({ jobNumber: 61301, expectedAreaM2: 1000, status: 'completed' });
     const entry = {
       ...envelope(),
       runId: 'run1',
@@ -1690,6 +1698,43 @@ describe('tip-off (M4.4)', () => {
     await expect(driverService.previewTipOff('nobody-run', 1000, CALLER)).rejects.toMatchObject({
       status: 404,
     });
+  });
+
+  /*
+   * A mid-run tip-off (29 Oct): the docket covers only what is in the truck. A
+   * stop still to visit — or one that turned out futile — takes no weight; the
+   * open one is listed so the driver knows the docket leaves it out.
+   */
+  it('splits only across collected stops and lists the open ones', async () => {
+    const done = driver.addStop({ jobNumber: 61301, expectedAreaM2: 600, status: 'completed' });
+    const open = driver.addStop({ jobNumber: 61302, expectedAreaM2: 400, status: 'arrived' });
+    const futile = driver.addStop({ jobNumber: 61303, expectedAreaM2: 300, status: 'futile' });
+
+    const preview = await driverService.previewTipOff('run1', 1200, CALLER);
+
+    expect(preview.lines.map((line) => line.jobId)).toEqual([done.id]);
+    expect(preview.lines[0]?.imputedKg).toBe(1200);
+    expect(preview.openStops?.map((stop) => stop.jobId)).toEqual([open.id]);
+    expect(preview.lines.some((line) => line.jobId === futile.id)).toBe(false);
+  });
+
+  it('refuses a tip-off when nothing on the run is collected yet', async () => {
+    driver.addStop({ jobNumber: 61301, expectedAreaM2: 600, status: 'arrived' });
+
+    await expect(
+      driverService.recordTipOff(
+        {
+          ...envelope(),
+          runId: 'run1',
+          date: '2026-09-10',
+          totalKg: 900,
+          docketReference: 'WB-9001',
+          docketPhotoId: null,
+        },
+        CALLER,
+      ),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(driver.imputed).toHaveLength(0);
   });
 });
 
@@ -2084,7 +2129,12 @@ describe("today's vehicle (Matt, 21 Oct)", () => {
 
     await driverService.submitPreStart(check, ME);
     // Linked by the vehicle's id; the plate is kept only to show.
-    expect(driver.preStarts[0]).toMatchObject({ vehicleId: first, vehicleRego: 'AA11AA', date: DAY, items: 1 });
+    expect(driver.preStarts[0]).toMatchObject({
+      vehicleId: first,
+      vehicleRego: 'AA11AA',
+      date: DAY,
+      items: 1,
+    });
     expect((await driverService.runSheet(DAY, ME)).preStartCompletedAt).not.toBeNull();
 
     // Mid-day change of truck: the morning check does not cover the new one.
@@ -2119,7 +2169,7 @@ describe("today's vehicle (Matt, 21 Oct)", () => {
   });
 
   it('records the vehicle on the tip-off', async () => {
-    driver.addStop({ jobNumber: 61301, expectedAreaM2: 1000 });
+    driver.addStop({ jobNumber: 61301, expectedAreaM2: 1000, status: 'completed' });
     const truck = driver.addVehicle({ rego: 'XY99ZZ' });
     driver.choose(DAY, truck, DRIVER, 'Troy Holm');
 
@@ -2139,7 +2189,7 @@ describe("today's vehicle (Matt, 21 Oct)", () => {
   });
 
   it('never refuses a tip-off for want of a vehicle', async () => {
-    driver.addStop({ jobNumber: 61301, expectedAreaM2: 1000 });
+    driver.addStop({ jobNumber: 61301, expectedAreaM2: 1000, status: 'completed' });
     driver.assignVehicle(null);
 
     await driverService.recordTipOff(

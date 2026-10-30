@@ -1,9 +1,10 @@
 import { ToastProvider } from '@plastago/ui';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { type ReactNode, useState } from 'react';
 import { ThemeProvider } from '@/components/theme/theme-provider';
 import { AuthProvider } from '@/features/auth/auth-provider';
 import { describeError } from '@/lib/error-message';
+import { reportIfSessionEnded } from '@/lib/session-events';
 import { ServicesProvider } from '@/services/services-provider';
 import type { Services } from '@/services/types';
 
@@ -38,6 +39,9 @@ export function AppProviders({ services, children }: AppProvidersProps) {
   const [queryClient] = useState(
     () =>
       new QueryClient({
+        // A 401 anywhere opens the "sign in again" dialog — see `session-events`.
+        queryCache: new QueryCache({ onError: reportIfSessionEnded }),
+        mutationCache: new MutationCache({ onError: reportIfSessionEnded }),
         defaultOptions: {
           queries: {
             staleTime: 30_000,
@@ -62,6 +66,15 @@ export function AppProviders({ services, children }: AppProvidersProps) {
           },
           mutations: {
             retry: false,
+            /*
+             * ⚠️ Try the save even when the browser says it is offline, so it
+             * FAILS at once with "No connection — nothing was saved". TanStack's
+             * default pauses a mutation offline instead: the Book button span
+             * forever with no message, then quietly sent the booking whenever
+             * signal came back — minutes later, after the customer had given
+             * up or booked again. The driver app sets this per mutation already.
+             */
+            networkMode: 'always',
           },
         },
       }),

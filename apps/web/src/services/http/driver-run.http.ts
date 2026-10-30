@@ -1,14 +1,19 @@
 import type { ApiClient } from '@plastago/api-client';
 import {
   API_PREFIX,
+  CompletionSchema,
   ContaminationReportSchema,
   DriverJobSchema,
   DriverVehicleChoiceSchema,
   DriverListsSchema,
   DriverVehicleOptionsSchema,
   FutileReportSchema,
+  PreStartSubmissionSchema,
   RunSheetDaySchema,
+  SiteRiskAssessmentSchema,
+  StatusUpdateSchema,
   TipOffReconciliationSchema,
+  WeightCaptureSchema,
   type ChooseVehicle,
   type Completion,
   type ContaminationReport,
@@ -27,6 +32,7 @@ import {
 import * as z from 'zod';
 import { cacheDriverLists } from '@/offline/driver-lists-cache';
 import { enqueue, queuedOperations } from '@/offline/outbox';
+import { readThrough } from '@/offline/snapshots';
 import { ServiceError, StorageUploadError } from '../service-error.js';
 import type { DriverRunService } from '../driver-run.types.js';
 import { viaService } from './to-service-error.js';
@@ -45,8 +51,10 @@ import { viaService } from './to-service-error.js';
  * were, the offline case would rot from disuse and only fail in a paddock with
  * no reception, which is the one place nobody can debug it.
  *
- * Reads are direct: a run sheet the phone has never seen cannot be invented, and
- * the driver app caches what it has already fetched.
+ * Reads go to the server first and fall back to the last good answer saved on
+ * the phone (`offline/snapshots.ts`): a run sheet the phone has never seen
+ * cannot be invented, but one it has seen must survive the app being closed in
+ * a dead spot.
  */
 
 /**
@@ -68,6 +76,25 @@ interface QueuedForJob {
   sentPhotoIds: Set<string>;
   /** Photos waiting to be removed. */
   removedPhotoIds: Set<string>;
+  /**
+   * The furthest a queued tap moves the job — Start driving, Arrived, Complete.
+   *
+   * Without it a driver with no signal tapped "Start driving" and the screen
+   * still offered "Start driving": the next step never appeared, so nothing
+   * else on the job could be done until the queue drained.
+   */
+  progress: { status: 'in-transit' | 'arrived' | 'completed'; at: string } | null;
+  /** Arrival undone on the phone; the job is leaving this driver's run. */
+  unarrived: boolean;
+  weights: WeightCapture | null;
+  riskAssessmentAt: string | null;
+}
+
+/** Everything still on the phone, as the reads need to see it. */
+interface QueuedWork {
+  byJob: Map<string, QueuedForJob>;
+  /** A pre-start finished on the phone and not yet received. */
+  preStart: { date: string; at: string } | null;
 }
 
 /** `/api/v1/driver/jobs/<id>/<action>` — the job actions the queue can hold. */
@@ -76,25 +103,96 @@ const JOB_ACTION_PATH = /\/driver\/jobs\/([0-9a-f]{24})\/([a-z-]+)/i;
 /** `/api/v1/driver/jobs/<id>/photos/<photoId>[/uploaded]` — a photo's confirmation or removal. */
 const PHOTO_PATH = /\/driver\/jobs\/[0-9a-f]{24}\/photos\/([0-9a-f]{24})(\/uploaded)?$/i;
 
+/** Actions that are not under a job's path: their job, if any, is in the body. */
+const RISK_ASSESSMENT_PATH = /\/driver\/risk-assessment$/;
+const PRE_START_PATH = /\/driver\/pre-start$/;
+
 /** The statuses a futile report can still move a job out of. */
 const FUTILE_FROM: ReadonlySet<string> = new Set(['assigned', 'in-transit', 'arrived']);
 
-async function queuedByJob(): Promise<Map<string, QueuedForJob>> {
-  const byJob = new Map<string, QueuedForJob>();
+/** The statuses an unarrive can still move a job out of. */
+const UNARRIVE_FROM: ReadonlySet<string> = new Set(['in-transit', 'arrived']);
 
-  for (const operation of await queuedOperations()) {
+/**
+ * How far along a job is. A queued tap only ever moves a job FORWARD — if the
+ * office has since completed or cancelled it, the server's answer stands.
+ */
+const PROGRESS_RANK: Readonly<Record<string, number>> = {
+  booked: 0,
+  assigned: 1,
+  'in-transit': 2,
+  arrived: 3,
+  completed: 4,
+  'admin-complete': 4,
+  futile: 4,
+  cancelled: 5,
+};
+
+function emptyQueued(): QueuedForJob {
+  return {
+    futile: null,
+    contamination: null,
+    sentPhotoIds: new Set<string>(),
+    removedPhotoIds: new Set<string>(),
+    progress: null,
+    unarrived: false,
+    weights: null,
+    riskAssessmentAt: null,
+  };
+}
+
+async function queuedWork(): Promise<QueuedWork> {
+  const byJob = new Map<string, QueuedForJob>();
+  let preStart: QueuedWork['preStart'] = null;
+  const entryFor = (jobId: string): QueuedForJob => {
+    const existing = byJob.get(jobId);
+    if (existing) return existing;
+    const created = emptyQueued();
+    byJob.set(jobId, created);
+    return created;
+  };
+
+  // Oldest first, so a later tap overrides an earlier one exactly as the server
+  // will apply them when the queue drains.
+  const operations = [...(await queuedOperations())].sort((a, b) => a.id - b.id);
+
+  for (const operation of operations) {
+    if (PRE_START_PATH.test(operation.path)) {
+      const parsed = PreStartSubmissionSchema.safeParse(operation.body);
+      if (parsed.success) preStart = { date: parsed.data.date, at: parsed.data.occurredAt };
+      continue;
+    }
+    if (RISK_ASSESSMENT_PATH.test(operation.path)) {
+      const parsed = SiteRiskAssessmentSchema.safeParse(operation.body);
+      if (parsed.success) entryFor(parsed.data.jobId).riskAssessmentAt = parsed.data.occurredAt;
+      continue;
+    }
+
     const match = JOB_ACTION_PATH.exec(operation.path);
     const jobId = match?.[1];
     const action = match?.[2];
     if (!jobId || !action) continue;
+    const entry = entryFor(jobId);
 
-    const entry = byJob.get(jobId) ?? {
-      futile: null,
-      contamination: null,
-      sentPhotoIds: new Set<string>(),
-      removedPhotoIds: new Set<string>(),
-    };
-
+    if (action === 'status') {
+      const parsed = StatusUpdateSchema.safeParse(operation.body);
+      if (parsed.success) {
+        entry.progress = { status: parsed.data.transition, at: parsed.data.occurredAt };
+        entry.unarrived = false;
+      }
+    }
+    if (action === 'complete') {
+      const parsed = CompletionSchema.safeParse(operation.body);
+      if (parsed.success) entry.progress = { status: 'completed', at: parsed.data.occurredAt };
+    }
+    if (action === 'unarrive') {
+      entry.unarrived = true;
+      entry.progress = null;
+    }
+    if (action === 'weights') {
+      const parsed = WeightCaptureSchema.safeParse(operation.body);
+      if (parsed.success) entry.weights = parsed.data;
+    }
     if (action === 'futile') {
       const parsed = FutileReportSchema.safeParse(operation.body);
       if (parsed.success) entry.futile = parsed.data;
@@ -108,20 +206,27 @@ async function queuedByJob(): Promise<Map<string, QueuedForJob>> {
     if (photo?.[1] && !photo[2] && operation.method === 'DELETE') {
       entry.removedPhotoIds.add(photo[1]);
     }
-
-    byJob.set(jobId, entry);
   }
 
-  return byJob;
+  return { byJob, preStart };
 }
 
-/**
- * A stop as it will read once its queued actions land.
- *
- * ⚠️ `futile` only over a status it can move out of. A job the office has
- * cancelled meanwhile will refuse the report, and painting it futile would
- * hide the cancellation from the one person who must not collect it.
- */
+/** The status a stop will have once its queued taps land. */
+function queuedStatus(current: RunStop['status'], queued: QueuedForJob): RunStop['status'] {
+  let status = current;
+  if (queued.unarrived && UNARRIVE_FROM.has(status)) status = 'booked';
+  const progress = queued.progress;
+  if (progress && (PROGRESS_RANK[progress.status] ?? 0) > (PROGRESS_RANK[status] ?? 0)) {
+    status = progress.status;
+  }
+  // ⚠️ Futile only over a status it can move out of. A job the office has
+  // cancelled meanwhile will refuse the report, and painting it futile would
+  // hide the cancellation from the one person who must not collect it.
+  if (queued.futile && FUTILE_FROM.has(status)) status = 'futile';
+  return status;
+}
+
+/** A stop as it will read once its queued actions land. */
 function withQueuedStop<T extends RunStop>(stop: T, queued: QueuedForJob | undefined): T {
   if (!queued) return stop;
 
@@ -129,7 +234,11 @@ function withQueuedStop<T extends RunStop>(stop: T, queued: QueuedForJob | undef
     ...stop,
     // What the field was always meant to say; the server can only ever send false.
     hasQueuedActions: true,
-    ...(queued.futile && FUTILE_FROM.has(stop.status) ? { status: 'futile' as const } : {}),
+    status: queuedStatus(stop.status, queued),
+    riskAssessmentDoneAt: stop.riskAssessmentDoneAt ?? queued.riskAssessmentAt,
+    ...(queued.weights
+      ? { collectedBagCount: queued.weights.bagCount, loadType: queued.weights.loadType }
+      : {}),
   };
 }
 
@@ -138,11 +247,24 @@ function withQueued(job: DriverJob, queued: QueuedForJob | undefined): DriverJob
 
   const stop = withQueuedStop(job, queued);
   const futileNow = stop.status === 'futile' && job.status !== 'futile' && queued.futile;
+  const arrivedNow = stop.status === 'arrived' && job.status !== 'arrived';
+  const completedNow = stop.status === 'completed' && job.status !== 'completed';
   const report = queued.contamination;
+  const weights = queued.weights;
 
   return {
     ...stop,
     ...(futileNow ? { completedAt: queued.futile?.occurredAt ?? job.completedAt } : {}),
+    ...(arrivedNow ? { arrivedAt: job.arrivedAt ?? queued.progress?.at ?? null } : {}),
+    ...(completedNow ? { completedAt: queued.progress?.at ?? job.completedAt } : {}),
+    ...(queued.unarrived && stop.status === 'booked' ? { arrivedAt: null } : {}),
+    ...(weights
+      ? {
+          weightsRecordedAt: weights.occurredAt,
+          craneScaleKg: weights.craneScaleKg,
+          bagWeights: weights.bagWeights ?? job.bagWeights,
+        }
+      : {}),
     /*
      * A photo whose bytes are in storage counts as sent while its confirmation
      * waits in the queue — the phone saw the upload succeed. One waiting to be
@@ -150,9 +272,7 @@ function withQueued(job: DriverJob, queued: QueuedForJob | undefined): DriverJob
      */
     photos: job.photos
       .filter((photo) => !queued.removedPhotoIds.has(photo.id))
-      .map((photo) =>
-        queued.sentPhotoIds.has(photo.id) ? { ...photo, uploaded: true } : photo,
-      ),
+      .map((photo) => (queued.sentPhotoIds.has(photo.id) ? { ...photo, uploaded: true } : photo)),
     contamination:
       job.contamination ??
       (report && job.status !== 'cancelled' && job.status !== 'futile'
@@ -214,31 +334,42 @@ export function createHttpDriverRunService(api: ApiClient): DriverRunService {
      */
     runSheet: async (date: string) => {
       const [day, queued] = await Promise.all([
-        viaService(() =>
-          api.request(`${base}/run-sheet`, {
-            searchParams: { date },
-            schema: RunSheetDaySchema,
-          }),
+        readThrough(`run-sheet:${date}`, () =>
+          viaService(() =>
+            api.request(`${base}/run-sheet`, {
+              searchParams: { date },
+              schema: RunSheetDaySchema,
+            }),
+          ),
         ),
-        queuedByJob(),
+        queuedWork(),
       ]);
 
-      if (queued.size === 0) return day;
+      // A pre-start finished with no signal unblocks the run straight away.
+      const preStartCompletedAt =
+        day.preStartCompletedAt ?? (queued.preStart?.date === date ? queued.preStart.at : null);
 
-      const overlay = (stop: RunStop) => withQueuedStop(stop, queued.get(stop.jobId));
+      if (queued.byJob.size === 0) return { ...day, preStartCompletedAt };
+
+      // An unarrived job has left this driver's run; it goes back to the office.
+      const stays = (stop: RunStop) => queued.byJob.get(stop.jobId)?.unarrived !== true;
+      const overlay = (stop: RunStop) => withQueuedStop(stop, queued.byJob.get(stop.jobId));
       return {
         ...day,
-        stops: day.stops.map(overlay),
-        runs: day.runs.map((run) => ({ ...run, stops: run.stops.map(overlay) })),
+        preStartCompletedAt,
+        stops: day.stops.filter(stays).map(overlay),
+        runs: day.runs.map((run) => ({ ...run, stops: run.stops.filter(stays).map(overlay) })),
       };
     },
 
     job: async (jobId: string) => {
       const [job, queued] = await Promise.all([
-        viaService(() => api.request(`${base}/jobs/${jobId}`, { schema: DriverJobSchema })),
-        queuedByJob(),
+        readThrough(`job:${jobId}`, () =>
+          viaService(() => api.request(`${base}/jobs/${jobId}`, { schema: DriverJobSchema })),
+        ),
+        queuedWork(),
       ]);
-      return withQueued(job, queued.get(jobId));
+      return withQueued(job, queued.byJob.get(jobId));
     },
 
     /*
@@ -283,15 +414,13 @@ export function createHttpDriverRunService(api: ApiClient): DriverRunService {
 
     /* ── M4.2 · status ────────────────────────────────────────────────────── */
 
-    updateStatus: (jobId: string, input: StatusUpdate) =>
-      queue(`/jobs/${jobId}/status`, input),
+    updateStatus: (jobId: string, input: StatusUpdate) => queue(`/jobs/${jobId}/status`, input),
 
     complete: (jobId: string, input: Completion) => queue(`/jobs/${jobId}/complete`, input),
 
     /* ── M4.3 · m² and kg are two different quantities ────────────────────── */
 
-    captureWeights: (jobId: string, input: WeightCapture) =>
-      queue(`/jobs/${jobId}/weights`, input),
+    captureWeights: (jobId: string, input: WeightCapture) => queue(`/jobs/${jobId}/weights`, input),
 
     /* ── M4.5 · photos ────────────────────────────────────────────────────── */
 

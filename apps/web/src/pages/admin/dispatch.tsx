@@ -509,7 +509,11 @@ function UnallocatedColumn({
                           onAddToRun(run.id, run.name, job);
                         }}
                       >
-                        {run.name} · {formatDate(run.date)} ({run.stops.length})
+                        {/*
+                          Two drivers' first Sydney runs are both "Sydney
+                          run 1", so the driver is what tells them apart.
+                        */}
+                        {`${run.name} · ${run.driverName ?? 'No driver yet'} · ${formatDate(run.date)} (${String(run.stops.length)})`}
                         {!acceptsStops(run) && (
                           <span className="text-muted-foreground">
                             {' '}

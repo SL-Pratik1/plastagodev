@@ -9,8 +9,11 @@ import {
 import { describeError } from '@/lib/error-message';
 import { formatTime } from '@/lib/format';
 
-/** At most this many at once; the rest are in the bell. */
-const MAX_SHOWN = 3;
+/**
+ * One at a time — the newest; the rest are counted and live in the bell. Three
+ * stacked cards covered the side menu and most of a phone screen.
+ */
+const MAX_SHOWN = 1;
 
 const DISMISSED_KEY = 'plastago.driver-message-popup.dismissed';
 
@@ -71,7 +74,9 @@ export function DriverMessagePopup() {
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-4 left-4 z-40 flex w-[min(22rem,calc(100vw-2rem))] flex-col gap-2"
+      // `lg:left-[17rem]` clears the console's side menu (16rem) — at the old
+      // `left-4` the card sat on top of Alerts, Customers and Invoices.
+      className="fixed bottom-4 left-4 z-40 flex w-[min(22rem,calc(100vw-2rem))] flex-col gap-2 lg:left-[17rem]"
     >
       {unseen.slice(0, MAX_SHOWN).map((item) => (
         <div key={item.id} className="rounded-lg border bg-card p-3 text-card-foreground shadow-lg">

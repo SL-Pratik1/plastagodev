@@ -16,6 +16,7 @@ import type {
   WeightCapture,
 } from '@plastago/shared';
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useEffect } from 'react';
 import { cachedDriverLists } from '@/offline/driver-lists-cache';
 import { useServices } from '@/services/services-context';
 
@@ -84,13 +85,46 @@ export const runKeys = {
   lists: () => ['run', 'lists'] as const,
 };
 
+/** A stop the driver has nothing left to do on. */
+const FINISHED_STATUSES: ReadonlySet<string> = new Set([
+  'completed',
+  'admin-complete',
+  'futile',
+  'cancelled',
+]);
+
 export function useRunSheet(date: string) {
   const { driverRun: run } = useServices();
-  return useQuery({
+  const queryClient = useQueryClient();
+  const query = useQuery({
     queryKey: runKeys.sheet(date),
     queryFn: () => run.runSheet(date),
     ...DRIVER_QUERY_OPTIONS,
   });
+
+  /*
+   * Read every open job ahead of time, while there is signal, so each one is on
+   * the phone — and in its offline snapshot — before the truck reaches a dead
+   * spot. Without this, a job the driver had not opened in coverage could not
+   * be opened at all once the signal went.
+   */
+  const openJobIds =
+    query.data?.stops
+      .filter((stop) => !FINISHED_STATUSES.has(stop.status))
+      .map((stop) => stop.jobId)
+      .join(',') ?? '';
+  useEffect(() => {
+    if (openJobIds === '' || !navigator.onLine) return;
+    for (const jobId of openJobIds.split(',')) {
+      void queryClient.prefetchQuery({
+        queryKey: runKeys.job(jobId),
+        queryFn: () => run.job(jobId),
+        ...DRIVER_QUERY_OPTIONS,
+      });
+    }
+  }, [openJobIds, queryClient, run]);
+
+  return query;
 }
 
 /**
@@ -338,7 +372,10 @@ export function useUnarrive() {
           ? {
               ...current,
               stops: offSheet(current.stops),
-              runs: current.runs.map((sheetRun) => ({ ...sheetRun, stops: offSheet(sheetRun.stops) })),
+              runs: current.runs.map((sheetRun) => ({
+                ...sheetRun,
+                stops: offSheet(sheetRun.stops),
+              })),
             }
           : current,
       );

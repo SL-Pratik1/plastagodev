@@ -157,7 +157,6 @@ export function AdminQueueFutilePage() {
   const zones = useZoneOptions().data ?? [];
   const driverLists = useDriverLists().data;
 
-
   const [reviewingId, setReviewingId] = useState<string | null>(null);
 
   const filters: readonly FilterDefinition[] = [
@@ -592,7 +591,9 @@ function FutileDecisionDialog({ id, onClose, onDecided }: FutileDecisionDialogPr
                         setFieldError(null);
                       }}
                     >
-                      <option value="">Choose a reason…</option>
+                      <option value="" disabled>
+                        Choose a reason…
+                      </option>
                       {EXCEPTION_REASONS.map((reason) => (
                         <option key={reason} value={reason}>
                           {EXCEPTION_REASON_LABELS[reason]}

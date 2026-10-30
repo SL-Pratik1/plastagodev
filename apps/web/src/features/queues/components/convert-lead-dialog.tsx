@@ -319,7 +319,8 @@ export function ConvertLeadDialog({
     // The same rule the API applies: a certificate is weighed, and it is emailed.
     const certificateEmail = form.certificateEmail.trim();
     if (form.receivesCertificates && form.captureMode !== 'area-and-weight') {
-      next.captureMode = 'Certificates need m² and kg — choose m² + kg, or untick Receives certificates.';
+      next.captureMode =
+        'Certificates need m² and kg — choose m² + kg, or untick Receives certificates.';
     }
     if (form.receivesCertificates && certificateEmail === '') {
       next.certificateEmail = 'Add the email certificates go to, or untick Receives certificates.';
@@ -598,7 +599,9 @@ export function ConvertLeadDialog({
                   set('accountType', event.target.value as AccountType);
                 }}
               >
-                <option value="">Choose builder or contractor…</option>
+                <option value="" disabled>
+                  Choose builder or contractor…
+                </option>
                 {ACCOUNT_TYPES.map((type) => (
                   <option key={type} value={type}>
                     {ACCOUNT_TYPE_LABELS[type]}
@@ -653,7 +656,9 @@ export function ConvertLeadDialog({
                   set('rateCardId', event.target.value);
                 }}
               >
-                <option value="">Choose a rate card…</option>
+                <option value="" disabled>
+                  Choose a rate card…
+                </option>
                 {/*
                   Loaded (M6.1). Conversion is where a lead's rates are agreed,
                   so it has to offer the card that was negotiated — including
@@ -748,7 +753,9 @@ export function ConvertLeadDialog({
                     set('primaryZoneId', event.target.value);
                   }}
                 >
-                  <option value="">Choose a zone…</option>
+                  <option value="" disabled>
+                    Choose a zone…
+                  </option>
                   {zones.map((zone) => (
                     <option key={zone.value} value={zone.value}>
                       {zone.label}
@@ -883,8 +890,8 @@ export function ConvertLeadDialog({
             <p className="text-xs text-muted-foreground">
               {form.accountsContactName.trim() || lead.contactName} gets their customer code and a
               sign-in link, at {form.accountsContactEmail.trim() || lead.email}. On first sign-in
-              they complete their details and the director’s guarantee, and sign the terms. Leave
-              it off for a customer already covered by a signed contract.
+              they complete their details and the director’s guarantee, and sign the terms. Leave it
+              off for a customer already covered by a signed contract.
             </p>
           </div>
         </div>

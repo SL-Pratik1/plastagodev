@@ -230,12 +230,12 @@ export function VerifyOtpPage() {
             </Button>
           )}
 
-          <div className="flex flex-col gap-3 border-t border-border pt-4 text-sm sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-col gap-1 border-t border-border pt-2 text-sm sm:flex-row sm:items-center sm:justify-between">
             <button
               type="button"
               onClick={() => void resend()}
               disabled={resending || resendIn > 0}
-              className="focus-ring rounded text-left font-medium text-primary underline-offset-4 hover:underline disabled:cursor-not-allowed disabled:text-muted-foreground disabled:no-underline"
+              className="focus-ring min-h-11 rounded text-left font-medium text-primary underline-offset-4 hover:underline disabled:cursor-not-allowed disabled:text-muted-foreground disabled:no-underline"
             >
               {resending
                 ? 'Sending…'
@@ -247,7 +247,7 @@ export function VerifyOtpPage() {
             <button
               type="button"
               onClick={startOver}
-              className="focus-ring flex items-center gap-1.5 rounded text-left text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+              className="focus-ring flex min-h-11 items-center gap-1.5 rounded text-left text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
             >
               <ArrowLeftIcon aria-hidden className="size-3.5" />
               Use a different {challenge.channel === 'sms' ? 'number' : 'email'}

@@ -219,7 +219,9 @@ export function AdminDashboardPage() {
             <StatCard
               label="Invoiced"
               value={formatMoney(data?.invoicedThisMonthExGst)}
-              hint={`ex GST · ${String(data?.overdueInvoiceCount ?? 0)} past 7-day terms`}
+              // Each invoice falls due on its own account's terms (14, 30, 45…),
+              // so "overdue", not a fixed "7-day" that was true of no account.
+              hint={`ex GST · ${String(data?.overdueInvoiceCount ?? 0)} overdue`}
               icon={BanknoteIcon}
               tone={(data?.overdueInvoiceCount ?? 0) > 0 ? 'attention' : 'default'}
               isPending={isPending}

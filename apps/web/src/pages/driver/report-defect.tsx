@@ -8,6 +8,7 @@ import { photoUploadFailure } from '@/features/driver/photo-upload-error';
 import { useReportDefect, useRunSheet, useUploadDefectPhoto } from '@/features/driver/queries';
 import { todayInSydney } from '@/lib/geolocation';
 import { currentPosition } from '@/lib/geolocation';
+import { clearDrafts, useDraftState } from '@/lib/use-draft';
 
 /**
  * Vehicle defect (M4.9 · F43, W33).
@@ -41,9 +42,13 @@ export function DriverReportDefectPage() {
   const report = useReportDefect();
   const uploadPhoto = useUploadDefectPhoto();
 
-  const [severity, setSeverity] = useState<DefectSeverity | null>(null);
-  const [summary, setSummary] = useState('');
-  const [detail, setDetail] = useState('');
+  // Kept across a refresh until it is sent — see `use-draft`.
+  const [severity, setSeverity] = useDraftState<DefectSeverity | null>(
+    'driver-defect:severity',
+    null,
+  );
+  const [summary, setSummary] = useDraftState('driver-defect:summary', '');
+  const [detail, setDetail] = useDraftState('driver-defect:detail', '');
   const [photos, setPhotos] = useState<DefectPhoto[]>([]);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
@@ -148,6 +153,7 @@ export function DriverReportDefectPage() {
           ? 'Ring the office as well — do not keep driving.'
           : 'It lands against the vehicle record for the office.',
       );
+      clearDrafts('driver-defect:');
       await navigate('/driver');
     } catch {
       toast.error('Could not save that', 'Try again — nothing was lost.');
@@ -167,9 +173,9 @@ export function DriverReportDefectPage() {
         </header>
 
         <Alert variant="destructive" title="Choose your vehicle first">
-          A defect is recorded against the vehicle you are driving today. Choose it on the
-          pre-start screen — and if it is unsafe to drive, ring the office now rather than waiting
-          for this screen.
+          A defect is recorded against the vehicle you are driving today. Choose it on the pre-start
+          screen — and if it is unsafe to drive, ring the office now rather than waiting for this
+          screen.
         </Alert>
 
         <Link

@@ -9,3 +9,14 @@
 export function formatBookedArea(squareMetres: number): string {
   return squareMetres > 0 ? `${squareMetres.toLocaleString('en-AU')} m²` : 'm² not given';
 }
+
+/**
+ * The bags on a bagged job, the same way: once the driver has counted them,
+ * that count (0 included — it was counted); before that, the booked number,
+ * where 0 means nobody gave one. "0 bags" on a bagged job read as an error.
+ */
+export function formatBags(collected: number | null, booked: number): string {
+  const count = collected ?? (booked > 0 ? booked : null);
+  if (count === null) return 'bags not given';
+  return `${String(count)} bag${count === 1 ? '' : 's'}`;
+}

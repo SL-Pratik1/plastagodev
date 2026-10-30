@@ -220,36 +220,42 @@ export function PortalReportsPage() {
                   No completed pickups in this period. Try widening the dates.
                 </p>
               ) : (
-                <TableContainer>
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Site</TableHead>
-                        <TableHead numeric>Pickups</TableHead>
-                        <TableHead numeric>m²</TableHead>
-                        {capturesWeight && <TableHead numeric>Recovered</TableHead>}
-                        <TableHead numeric>Bags</TableHead>
-                        <TableHead numeric>Charges ex GST</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {report.data.rows.map((row) => (
-                        <TableRow key={row.key}>
-                          <TableCell>{row.label}</TableCell>
-                          <TableCell numeric>{row.jobs}</TableCell>
-                          <TableCell numeric>{row.areaM2.toLocaleString('en-AU')}</TableCell>
-                          {capturesWeight && (
-                            <TableCell numeric>
-                              {row.weightKg === null ? '—' : formatWeight(row.weightKg)}
-                            </TableCell>
-                          )}
-                          <TableCell numeric>{row.bags}</TableCell>
-                          <TableCell numeric>{formatMoney(row.chargesExGst)}</TableCell>
+                <>
+                  {/* The last columns run off a phone screen with nothing to say so. */}
+                  <p className="px-4 pb-2 text-xs text-muted-foreground md:hidden">
+                    Swipe the table sideways to see every column.
+                  </p>
+                  <TableContainer>
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Site</TableHead>
+                          <TableHead numeric>Pickups</TableHead>
+                          <TableHead numeric>m²</TableHead>
+                          {capturesWeight && <TableHead numeric>Recovered</TableHead>}
+                          <TableHead numeric>Bags</TableHead>
+                          <TableHead numeric>Charges ex GST</TableHead>
                         </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </TableContainer>
+                      </TableHeader>
+                      <TableBody>
+                        {report.data.rows.map((row) => (
+                          <TableRow key={row.key}>
+                            <TableCell>{row.label}</TableCell>
+                            <TableCell numeric>{row.jobs}</TableCell>
+                            <TableCell numeric>{row.areaM2.toLocaleString('en-AU')}</TableCell>
+                            {capturesWeight && (
+                              <TableCell numeric>
+                                {row.weightKg === null ? '—' : formatWeight(row.weightKg)}
+                              </TableCell>
+                            )}
+                            <TableCell numeric>{row.bags}</TableCell>
+                            <TableCell numeric>{formatMoney(row.chargesExGst)}</TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </TableContainer>
+                </>
               )}
             </CardContent>
           </Card>

@@ -1,6 +1,7 @@
 import { Alert, Button, Dialog, useToast } from '@plastago/ui';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
+import { onSessionEnded } from '@/lib/session-events';
 import { formatCountdown, useCountdown } from '@/lib/use-countdown';
 import { useAuth } from './auth-context';
 
@@ -41,9 +42,24 @@ export function SessionExpiry() {
   const [dismissedFor, setDismissedFor] = useState<string | null>(null);
   const secondsLeft = useCountdown(session?.expiresAt);
 
+  /*
+   * Ended by the SERVER as well as by the clock — signed out elsewhere, cookies
+   * cleared, a server restart. Keyed by the session it happened to, so a fresh
+   * sign-in starts clean, exactly like `dismissedFor`.
+   */
+  const issuedAt = session?.issuedAt ?? null;
+  const [endedFor, setEndedFor] = useState<string | null>(null);
+  useEffect(
+    () =>
+      onSessionEnded(() => {
+        setEndedFor(issuedAt);
+      }),
+    [issuedAt],
+  );
+
   if (!session) return null;
 
-  const expired = secondsLeft <= 0;
+  const expired = secondsLeft <= 0 || endedFor === session.issuedAt;
   const dismissed = dismissedFor === session.issuedAt;
   const warning = !expired && !dismissed && secondsLeft <= WARN_WITHIN_SECONDS;
 

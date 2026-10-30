@@ -1,9 +1,17 @@
 import type { OtpChallenge, Role, Session } from '@plastago/shared';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ServiceError } from '@/services/service-error';
+import { CURRENT_SURFACE } from '@/config/surfaces';
+import { isNoSignal, savedSession, saveSession } from '@/offline/snapshots';
+import { ServiceError, serviceErrorCode } from '@/services/service-error';
 import { useServices } from '@/services/services-context';
 import { AuthContext, type AuthContextValue, type AuthStatus } from './auth-context';
 import { can, type Capability } from './permissions';
+
+/**
+ * Only the driver app works with no signal, so only it keeps the session on
+ * the device. The portal and console behave exactly as before.
+ */
+const KEEPS_SESSION_OFFLINE = CURRENT_SURFACE === 'driver';
 
 /**
  * Session state for every surface in this app.
@@ -26,6 +34,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [challenge, setChallenge] = useState<OtpChallenge | null>(null);
   const [identifier, setIdentifier] = useState<string | null>(null);
+  const [signedOut, setSignedOut] = useState(false);
 
   /*
    * Session bootstrap.
@@ -47,16 +56,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .getSession()
       .then((result) => {
         if (cancelled) return;
+        if (KEEPS_SESSION_OFFLINE) void saveSession(result);
         setSession(result);
         setStatus(result ? 'authenticated' : 'anonymous');
       })
-      .catch(() => {
+      .catch(async (error: unknown) => {
         // A failed session probe means "not signed in" as far as the UI is
         // concerned. Surfacing an error here would block the sign-in screen —
         // the one page that could actually fix the situation.
+        // The exception is a driver with no signal: their phone remembers who
+        // they are, so the run saved on it stays usable (`offline/snapshots.ts`).
+        const kept = KEEPS_SESSION_OFFLINE && isNoSignal(error) ? await savedSession() : null;
         if (cancelled) return;
-        setSession(null);
-        setStatus('anonymous');
+        setSession(kept);
+        setStatus(kept ? 'authenticated' : 'anonymous');
       });
 
     return () => {
@@ -90,8 +103,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       const issued = await auth.verifyCode({ challengeId: challenge.challengeId, code });
+      if (KEEPS_SESSION_OFFLINE) await saveSession(issued);
       setSession(issued);
       setStatus('authenticated');
+      setSignedOut(false);
       setChallenge(null);
       setIdentifier(null);
       return issued;
@@ -109,7 +124,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
      * API or Sortd is not a reason to keep somebody signed in.
      */
     await support.revoke().catch(() => undefined);
-    await auth.signOut();
+    // ⚠️ Throws when the server cannot be reached, and nothing below runs: the
+    // caller must say so and leave the person signed in. Clearing the screen
+    // anyway is how "You've been signed out" came to sit over a live session.
+    // A 401 is the one failure that is also a success — the session is gone.
+    await auth.signOut().catch((error: unknown) => {
+      if (serviceErrorCode(error) !== 'UNAUTHENTICATED') throw error;
+    });
+    await saveSession(null);
+    setSignedOut(true);
     setSession(null);
     setStatus('anonymous');
     setChallenge(null);
@@ -139,6 +162,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const switchRole = useCallback(
     async (role: Role) => {
       const issued = await auth.setActiveRole(role);
+      if (KEEPS_SESSION_OFFLINE) await saveSession(issued);
       setSession(issued);
       setStatus('authenticated');
     },
@@ -157,6 +181,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       status,
       session,
       user,
+      signedOut,
       challenge,
       identifier,
       requestCode,
@@ -170,6 +195,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [
     status,
     session,
+    signedOut,
     challenge,
     identifier,
     requestCode,

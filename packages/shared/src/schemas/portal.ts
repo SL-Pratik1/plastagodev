@@ -9,7 +9,14 @@ import {
   ObjectIdSchema,
 } from './primitives.js';
 import { AccountTypeSchema, ZoneSchema } from './party.js';
-import { JobPhotoSchema, JobStatusSchema, ServiceLevelSchema, type JobStatus } from './jobs.js';
+import {
+  JobPhotoSchema,
+  JobStatusSchema,
+  ServiceLevelSchema,
+  SiteContactEmailSchema,
+  SiteContactMobileSchema,
+  type JobStatus,
+} from './jobs.js';
 
 /**
  * The customer portal (M5 Part 1).
@@ -259,6 +266,12 @@ export const PortalJobSchema = PortalJobListItemSchema.extend({
   messages: z.array(PortalJobMessageSchema),
   /** Diversion certificate for this job, once issued (M9.5 · F52). */
   certificateReference: z.string().nullable(),
+  /**
+   * When the customer's still-open change request was made, or null. The
+   * screen says "already asked" up front instead of letting them fill in the
+   * form only to be refused. Optional for a client that does not read it.
+   */
+  openChangeRequestAt: IsoDateTimeSchema.nullable().optional(),
 }).meta({ id: 'PortalJob' });
 
 /**
@@ -332,9 +345,9 @@ export const PortalBookingDraftSchema = z
     inductionRequired: z.boolean(),
     craneAvailable: z.boolean(),
     siteContactName: z.string().trim().max(80),
-    siteContactMobile: z.string().trim().max(20),
+    siteContactMobile: SiteContactMobileSchema,
     /** Often the builder's own supervisor, who has no login (Matt, 14:16). */
-    siteContactEmail: z.string().trim().max(160),
+    siteContactEmail: SiteContactEmailSchema,
 
     readyDate: IsoDateSchema,
     /**

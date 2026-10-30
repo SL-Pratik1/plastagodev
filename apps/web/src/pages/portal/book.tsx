@@ -35,6 +35,7 @@ import { Controller, useForm, useWatch } from 'react-hook-form';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import * as z from 'zod';
 import { PlacePicker } from '@/components/place-picker';
+import { useHideSupportBubble } from '@/components/support/use-hide-support-bubble';
 import { usePortalBook, usePortalQuote, usePortalScope } from '@/features/portal/queries';
 import { todayInSydney } from '@/lib/business-day';
 import { describeError } from '@/lib/error-message';
@@ -80,7 +81,11 @@ const FormSchema = z.object({
    * Matt, 21 Oct: *"They're named whatever the address is."*
    */
   lotNumber: z.string().trim().max(30, 'A lot number is at most 30 characters'),
-  addressLine: z.string().trim().min(1, 'Enter the street address').max(160, 'Keep the address under 160 characters'),
+  addressLine: z
+    .string()
+    .trim()
+    .min(1, 'Enter the street address')
+    .max(160, 'Keep the address under 160 characters'),
   placeId: z.string().min(1, 'Choose the suburb from the list'),
   builderName: z.string().trim().max(120, 'Keep the builder name under 120 characters'),
   accessNotes: z.string().trim().max(1000, 'Keep access notes under 1000 characters'),
@@ -147,6 +152,8 @@ type FormValues = z.input<typeof FormSchema>;
 export function PortalBookPage() {
   const toast = useToast();
   const navigate = useNavigate();
+  // The sticky "Book pickup" bar sits where the support bubble does on a phone.
+  useHideSupportBubble('phone');
   const [params] = useSearchParams();
   const now = useNow(300_000);
   const scope = usePortalScope();
@@ -226,8 +233,7 @@ export function PortalBookPage() {
    * it is still asked, as optional, and kept for the record (23 Oct). The
    * server makes the final call on the booking's own date.
    */
-  const fixedPrice =
-    place !== null && (scope.data?.fixedPriceZoneIds ?? []).includes(place.zoneId);
+  const fixedPrice = place !== null && (scope.data?.fixedPriceZoneIds ?? []).includes(place.zoneId);
   const areaRequired = !fixedPrice;
 
   const builtName = pickupName(watched.lotNumber ?? '', watched.addressLine ?? '');
@@ -284,8 +290,6 @@ export function PortalBookPage() {
 
   const quote = usePortalQuote(quoteDraft, canSeePricing);
 
-
-
   const submit = handleSubmit(async (values) => {
     if (poRequired && values.poNumber.trim().length === 0) {
       setError('poNumber', {
@@ -337,12 +341,14 @@ export function PortalBookPage() {
     } catch (caught) {
       // Field-level errors from the service land on the field, so the user does
       // not have to work out which of nine inputs the toast is about.
-      if (isServiceError(caught) && caught.fieldErrors) {
-        for (const [field, message] of Object.entries(caught.fieldErrors)) {
-          if (field in values) setError(field as keyof FormValues, { message });
-        }
-        return;
-      }
+      // `fieldErrors` is always an object, empty when the failure is not about
+      // a field — so ask whether one landed, not whether it exists. Asking the
+      // latter swallowed every other failure: no signal, a conflict, a 500.
+      const landed = isServiceError(caught)
+        ? Object.entries(caught.fieldErrors).filter(([field]) => field in values)
+        : [];
+      for (const [field, message] of landed) setError(field as keyof FormValues, { message });
+      if (landed.length > 0) return;
       const described = describeError(caught);
       toast.error(described.title, described.detail);
     }
@@ -383,7 +389,7 @@ export function PortalBookPage() {
               hint="Who the site belongs to, if it is not your own."
             >
               {(control) => (
-                <Input {...control} placeholder="Rawson Homes" {...register('builderName')} />
+                <Input {...control} placeholder="e.g. Rawson Homes" {...register('builderName')} />
               )}
             </Field>
 
@@ -394,7 +400,9 @@ export function PortalBookPage() {
                 error={errors.lotNumber?.message}
                 hint="If there is one."
               >
-                {(control) => <Input {...control} placeholder="214" {...register('lotNumber')} />}
+                {(control) => (
+                  <Input {...control} placeholder="e.g. 214" {...register('lotNumber')} />
+                )}
               </Field>
 
               <Field
@@ -405,7 +413,11 @@ export function PortalBookPage() {
                 className="sm:col-span-2"
               >
                 {(control) => (
-                  <Input {...control} placeholder="46 Allambie Circuit" {...register('addressLine')} />
+                  <Input
+                    {...control}
+                    placeholder="e.g. 46 Allambie Circuit"
+                    {...register('addressLine')}
+                  />
                 )}
               </Field>
             </div>
@@ -463,9 +475,7 @@ export function PortalBookPage() {
                 error={errors.readyDate?.message}
                 hint="We aim to collect within 5 business days of this date."
               >
-                {(control) => (
-                  <DatePicker {...control} min={today} {...register('readyDate')} />
-                )}
+                {(control) => <DatePicker {...control} min={today} {...register('readyDate')} />}
               </Field>
 
               {/* Required unless the price is fixed — see `areaRequired` above. */}
@@ -487,7 +497,7 @@ export function PortalBookPage() {
                     inputMode="decimal"
                     min={0.01}
                     step={0.01}
-                    placeholder="972.62"
+                    placeholder="e.g. 972.62"
                     // A blank box is "not given", not 0 — it is optional on a fixed price.
                     {...register('expectedAreaM2', {
                       setValueAs: (value: unknown) => (value === '' ? null : value),
@@ -570,14 +580,22 @@ export function PortalBookPage() {
           <CardHeader>
             <CardTitle className="text-base">Site access and contact</CardTitle>
             <p className="text-xs text-muted-foreground">
-              What the driver needs on arrival. All optional — anything left blank simply does
-              not show on their screen.
+              What the driver needs on arrival. All optional — anything left blank simply does not
+              show on their screen.
             </p>
           </CardHeader>
           <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Field id="book-contact-name" label="Site contact" error={errors.siteContactName?.message}>
+            <Field
+              id="book-contact-name"
+              label="Site contact"
+              error={errors.siteContactName?.message}
+            >
               {(control) => (
-                <Input {...control} placeholder="Dave Nguyen" {...register('siteContactName')} />
+                <Input
+                  {...control}
+                  placeholder="e.g. Dave Nguyen"
+                  {...register('siteContactName')}
+                />
               )}
             </Field>
 
@@ -592,13 +610,15 @@ export function PortalBookPage() {
                   {...control}
                   type="tel"
                   inputMode="tel"
-                  placeholder="0412 345 678"
+                  placeholder="e.g. 0412 345 678"
                   {...register('siteContactMobile')}
                   onChange={(event) => {
                     // What a phone number is typed or pasted with, and nothing
                     // else. The +61 form is converted when it is checked and
                     // saved, not cut off here.
-                    event.target.value = event.target.value.replace(/[^\d\s+()-]/g, '').slice(0, 20);
+                    event.target.value = event.target.value
+                      .replace(/[^\d\s+()-]/g, '')
+                      .slice(0, 20);
                     void register('siteContactMobile').onChange(event);
                   }}
                 />
@@ -614,7 +634,7 @@ export function PortalBookPage() {
                 <Input
                   {...control}
                   type="email"
-                  placeholder="dave@example.com.au"
+                  placeholder="e.g. dave@example.com.au"
                   {...register('siteContactEmail')}
                 />
               )}
@@ -627,7 +647,7 @@ export function PortalBookPage() {
               error={errors.gateHours?.message}
             >
               {(control) => (
-                <Input {...control} placeholder="6:30am – 3:30pm" {...register('gateHours')} />
+                <Input {...control} placeholder="e.g. 6:30am – 3:30pm" {...register('gateHours')} />
               )}
             </Field>
 
@@ -698,7 +718,7 @@ export function PortalBookPage() {
                     className="font-mono"
                     autoComplete="off"
                     spellCheck={false}
-                    placeholder="29916613/096 or Lot 1097"
+                    placeholder="e.g. 29916613/096 or Lot 1097"
                     {...register('poNumber')}
                   />
                 )}

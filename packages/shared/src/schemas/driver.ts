@@ -702,6 +702,25 @@ export const TipOffReconciliationSchema = z
         shareOfRemainder: z.number().nonnegative().nullable(),
       }),
     ),
+    /**
+     * Stops on the run not yet collected — still to visit, on the way or on
+     * site. They take NO share: a tip-off only splits across what is actually
+     * in the truck, and a job that has not been collected (or turned out
+     * futile) never carries docket weight. Listed so the driver sees which
+     * stops this docket leaves out.
+     *
+     * Optional so an older client — the Flutter app — that does not send or
+     * read it keeps validating.
+     */
+    openStops: z
+      .array(
+        z.object({
+          jobId: ObjectIdSchema,
+          jobNumber: z.number().int().positive(),
+          siteName: NonEmptyStringSchema,
+        }),
+      )
+      .optional(),
   })
   .meta({ id: 'TipOffReconciliation' });
 

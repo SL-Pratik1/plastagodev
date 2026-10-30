@@ -1,7 +1,4 @@
-import {
-  EVIDENCE_PHOTO_CAPTIONS,
-  EVIDENCE_PHOTO_SLOTS,
-} from '@plastago/shared';
+import { EVIDENCE_PHOTO_CAPTIONS, EVIDENCE_PHOTO_SLOTS } from '@plastago/shared';
 import {
   Alert,
   ErrorState,
@@ -47,7 +44,6 @@ import { currentPosition } from '@/lib/geolocation';
  *    is about to cost the customer money and should know that is what they are
  *    doing.
  */
-
 
 export function DriverJobFutilePage() {
   const { jobId } = useParams();
@@ -129,7 +125,7 @@ function ReportClosed({
     <div className="space-y-4">
       <Link
         to={`/driver/jobs/${jobId}`}
-        className="focus-ring inline-block rounded text-sm text-muted-foreground underline-offset-4"
+        className="focus-ring -my-3 inline-flex min-h-11 items-center rounded text-sm text-muted-foreground underline-offset-4"
       >
         ← Job #{jobNumber}
       </Link>
@@ -284,7 +280,7 @@ function FutileForm({
     <div className="space-y-4">
       <Link
         to={`/driver/jobs/${job.jobId}`}
-        className="focus-ring inline-block rounded text-sm text-muted-foreground underline-offset-4"
+        className="focus-ring -my-3 inline-flex min-h-11 items-center rounded text-sm text-muted-foreground underline-offset-4"
       >
         ← Job #{job.jobNumber}
       </Link>

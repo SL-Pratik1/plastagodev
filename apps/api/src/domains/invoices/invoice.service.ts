@@ -84,6 +84,31 @@ const GST_DIVISOR = 10;
 /** The send-log event every invoice email is recorded under. */
 const INVOICE_EMAIL_EVENT = 'invoice-sent';
 
+/** How long after a resend the same invoice cannot be resent — see `claimResend`. */
+const RESEND_GAP_MS = 60_000;
+
+/**
+ * Why invoices cannot go out yet, or null when they can.
+ *
+ * A tax invoice must name the supplier and show their ABN. With Settings →
+ * Invoicing → Your business left empty, the PDF's FROM box printed blank and
+ * still went to the customer.
+ */
+async function businessDetailsProblem(): Promise<string | null> {
+  const { invoicing } = await settingsRepository.get();
+  const missing = [
+    invoicing.companyName.trim() === '' ? 'company name' : null,
+    invoicing.companyAbn.trim() === '' ? 'ABN' : null,
+  ].filter((item): item is string => item !== null);
+  if (missing.length === 0) return null;
+  return `Add your ${missing.join(' and ')} under Settings → Invoicing → Your business first — a tax invoice must show them.`;
+}
+
+async function assertBusinessDetails(): Promise<void> {
+  const problem = await businessDetailsProblem();
+  if (problem !== null) throw AppError.conflict(problem);
+}
+
 /**
  * Who sends an invoice on completion (21 Oct).
  *
@@ -202,6 +227,27 @@ export const invoiceService = {
       const ready = billed.invoices.filter((invoice) => invoice.status === 'draft');
       if (ready.length === 0) return outcome;
 
+      // Raised, but not sent, while the PDF would print a blank FROM — a tax
+      // invoice with no supplier or ABN. The office is told once, per job.
+      const missingDetails = await businessDetailsProblem();
+      if (missingDetails !== null) {
+        await notificationService.notifyOffice({
+          category: 'invoice',
+          severity: 'action',
+          title: `Job #${String(job.jobNumber)} was invoiced but not sent`,
+          body: `${missingDetails} Then open the invoice and press Send invoice.`,
+          href: '/admin/settings?tab=invoicing&section=business',
+          subjectKey: `auto-invoice-no-business:${jobId}`,
+          jobId,
+          jobNumber: job.jobNumber,
+        });
+        log.warn(
+          { jobId, jobNumber: job.jobNumber },
+          'auto invoice not sent — business details missing',
+        );
+        return outcome;
+      }
+
       const { emails } = await deliverInvoices(
         ready.map((invoice) => invoice.id),
         AUTOMATIC_CALLER,
@@ -263,6 +309,22 @@ export const invoiceService = {
         invoice.status === 'awaiting-po'
           ? 'That invoice is waiting for a purchase order — it has not been sent yet'
           : 'That invoice has not been sent yet — use Send invoice',
+      );
+    }
+
+    await assertBusinessDetails();
+
+    // A double click (or two people at once) emailed the customer twice, a
+    // millisecond apart. The first press wins; the next minute is refused.
+    const claimed = await invoiceRepository.claimResend(
+      id,
+      scopeFor(caller),
+      new Date(),
+      RESEND_GAP_MS,
+    );
+    if (!claimed) {
+      throw AppError.conflict(
+        'That invoice was emailed a moment ago. Wait a minute before sending it again.',
       );
     }
 
@@ -435,6 +497,7 @@ export const invoiceService = {
   async send(ids: readonly string[], caller: Caller): Promise<number> {
     assertFinance(caller);
     if (ids.length === 0) throw AppError.validation('Select at least one invoice');
+    await assertBusinessDetails();
 
     const { changed } = await deliverInvoices(ids, caller);
 
@@ -592,7 +655,10 @@ export const invoiceService = {
    * Safe to press repeatedly: the push upserts on the stored `xeroInvoiceId`,
    * so a retry updates the invoice in Xero rather than raising a second one.
    */
-  async retryXero(id: string, caller: Caller): Promise<{ pushed: boolean; message: string | null }> {
+  async retryXero(
+    id: string,
+    caller: Caller,
+  ): Promise<{ pushed: boolean; message: string | null }> {
     assertFinance(caller);
 
     // Through the caller's own scope, so a retry cannot be aimed at an
@@ -608,10 +674,7 @@ export const invoiceService = {
 
     const result = await xeroService.pushInvoice(id);
 
-    log.info(
-      { invoiceId: id, by: caller.name, pushed: result.pushed },
-      'xero push retried',
-    );
+    log.info({ invoiceId: id, by: caller.name, pushed: result.pushed }, 'xero push retried');
 
     return result;
   },
@@ -1022,7 +1085,13 @@ async function deliverInvoices(
     fromStatuses: ['draft', 'unknown'],
     to: 'sent',
     scope: scopeFor(caller),
-    set: { sentAt },
+    /*
+     * The stored PDF is cleared so the one that goes out is drawn NOW, as the
+     * sent document. A copy drawn while it was a draft — the office pressing
+     * PDF to check it — would otherwise become the document of record, missing
+     * anything that changed since.
+     */
+    set: { sentAt, pdfKey: null, pdfRenderedAt: null },
   });
   if (changed === 0) return { changed, emails };
 
@@ -1043,8 +1112,20 @@ async function deliverInvoices(
    */
   await Promise.all(
     ids.map(async (id) => {
-      const invoice = await invoiceRepository.findById(id, scopeFor(caller));
+      let invoice = await invoiceRepository.findById(id, scopeFor(caller));
       if (!invoice || invoice.status !== 'sent' || invoice.sentAt !== sentAt.toISOString()) return;
+      // An undated invoice (imported, or seeded) is dated as it goes out, so the
+      // customer's copy never has blank ISSUED and DUE boxes.
+      if (invoice.issuedOn === null) {
+        const [account, settings] = await Promise.all([
+          accountRepository.findById(invoice.accountId, { accountId: null }),
+          settingsRepository.get(),
+        ]);
+        const issuedOn = today();
+        const termsDays = account?.paymentTermsDays || settings.invoicing.defaultPaymentTermsDays;
+        await invoiceRepository.ensureIssueDates(id, issuedOn, addDays(issuedOn, termsDays));
+        invoice = (await invoiceRepository.findById(id, scopeFor(caller))) ?? invoice;
+      }
       emails.set(id, await emailInvoice(invoice, { resend: false }));
     }),
   );
@@ -1258,7 +1339,10 @@ async function emailInvoice(invoice: Invoice, options: { resend: boolean }): Pro
         mobile: null,
         notifyByEmail: contact.notifyByEmail,
       },
-      email: (to) => ({ ...buildInvoiceEmail(to, context), ...(attachments ? { attachments } : {}) }),
+      email: (to) => ({
+        ...buildInvoiceEmail(to, context),
+        ...(attachments ? { attachments } : {}),
+      }),
       accountId: invoice.accountId,
       invoiceId: invoice.id,
       jobId: invoice.jobId,

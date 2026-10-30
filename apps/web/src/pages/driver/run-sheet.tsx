@@ -22,7 +22,7 @@ import {
 import { Link } from 'react-router';
 import { todayInSydney } from '@/lib/geolocation';
 import { useRunSheet } from '@/features/driver/queries';
-import { formatBookedArea } from '@/components/driver/area';
+import { formatBags, formatBookedArea } from '@/components/driver/area';
 
 /**
  * Today's run (M4.1 · W35, W31, W38).
@@ -267,7 +267,7 @@ function StopCard({
           {/* Once weighed this is what was collected; before that, what to expect. */}
           <span>
             {stop.loadType === 'bagged'
-              ? `${String(stop.collectedBagCount ?? stop.bagCount)} bags`
+              ? formatBags(stop.collectedBagCount, stop.bagCount)
               : 'hand load'}
           </span>
           {/* M4.8b — some builders will not let the driver start without it. */}

@@ -3205,7 +3205,7 @@ function pushLines(
     const areaCents = job.totalExGstCents - serviceFeeCents;
     lineDocs.push({
       invoiceId,
-      description: `Plasterboard recovery - ${String(job.expectedAreaM2)} m2`,
+      description: `Plasterboard recovery — ${String(job.expectedAreaM2)} m²`,
       quantity: job.expectedAreaM2,
       unitRate: decimal(Math.round(areaCents / job.expectedAreaM2)),
       amount: decimal(areaCents),
@@ -3979,8 +3979,9 @@ async function loadRates(): Promise<RateTable> {
  * called Wollongong "South Coast") is gone.
  */
 async function loadZones(): Promise<void> {
-  const rows = await ZoneModel.find({})
-    .lean<Array<{ _id: mongoose.Types.ObjectId; slug: string; label: string }>>();
+  const rows = await ZoneModel.find({}).lean<
+    Array<{ _id: mongoose.Types.ObjectId; slug: string; label: string }>
+  >();
 
   if (rows.length === 0) {
     throw new Error('no zones — run `npm run seed:settings` before this script');

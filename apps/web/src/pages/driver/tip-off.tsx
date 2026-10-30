@@ -115,6 +115,10 @@ export function DriverTipOffPage() {
   const parsed = Number(totalKg);
   const valid = Number.isFinite(parsed) && parsed > 0;
   const preview = useTipOffPreview(activeRunId, valid ? parsed : 0, valid);
+  // Jobs actually taking a share of the leftover — unweighed AND with an m².
+  const sharing =
+    preview.data?.lines.filter((line) => line.measuredKg === null && line.imputedKg !== null)
+      .length ?? 0;
 
   const alreadyDone = runs.length > 0 && outstanding.length === 0;
 
@@ -151,11 +155,16 @@ export function DriverTipOffPage() {
         docketReference: docket.trim(),
         docketPhotoId,
       });
+      // Only say the run is finished when it is: a mid-run tip-off (the truck
+      // was full) leaves stops still to collect.
+      const stillOpen = preview.data?.openStops?.length ?? 0;
       toast.success(
         'Tip-off recorded',
-        outstanding.length > 1
-          ? `${activeRun?.runName ?? 'That run'} is finished — one more to go.`
-          : 'That is the run finished.',
+        stillOpen > 0
+          ? `${String(stillOpen)} stop${stillOpen === 1 ? '' : 's'} still to collect on ${activeRun?.runName ?? 'this run'}.`
+          : outstanding.length > 1
+            ? `${activeRun?.runName ?? 'That run'} is finished — one more to go.`
+            : 'That is the run finished.',
       );
       await navigate('/driver');
     } catch {
@@ -403,9 +412,13 @@ export function DriverTipOffPage() {
                   </dd>
                 </div>
                 <div className="flex justify-between">
+                  {/*
+                    The jobs that actually share — the unweighed ones WITH an
+                    m². Counting every unweighed job said "3 jobs" beside a
+                    warning that one of them was left out.
+                  */}
                   <dt className="text-muted-foreground">
-                    Shared across {preview.data.handLoadJobCount} unweighed job
-                    {preview.data.handLoadJobCount === 1 ? '' : 's'}, by size
+                    Shared across {sharing} job{sharing === 1 ? '' : 's'}, by size
                   </dt>
                   <dd className="font-display text-base font-semibold tabular-nums">
                     {preview.data.handLoadJobCount === 0
@@ -436,6 +449,18 @@ export function DriverTipOffPage() {
                 </Alert>
               )}
 
+              {(preview.data.openStops?.length ?? 0) > 0 && (
+                <Alert variant="warning" title="Stops still to collect">
+                  This docket only covers what you have collected. These stops are not on it and get
+                  none of its weight:{' '}
+                  {preview.data.openStops
+                    ?.map((stop) => `#${String(stop.jobNumber)} ${stop.siteName}`)
+                    .join(', ')}
+                  . A run has one docket — if you tip off again later, the new docket replaces this
+                  one.
+                </Alert>
+              )}
+
               {preview.data.lines.length > 0 && (
                 <TableContainer>
                   <Table>
@@ -462,13 +487,17 @@ export function DriverTipOffPage() {
                              * "estimated" where it came out of this split.
                              */}
                             <span className="block text-xs">
-                              {line.measuredKg !== null ? 'Actual' : 'Estimated'}
+                              {line.measuredKg !== null
+                                ? 'Actual'
+                                : line.imputedKg === null
+                                  ? 'None'
+                                  : 'Estimated'}
                             </span>
                             <span className="block text-[11px] text-muted-foreground">
                               {line.measuredKg !== null
                                 ? 'Crane scale'
                                 : line.shareOfRemainder === null
-                                  ? 'Share of leftover'
+                                  ? 'No m² — not shared'
                                   : `${String(Math.round(line.shareOfRemainder * 100))}% of leftover`}
                             </span>
                           </TableCell>

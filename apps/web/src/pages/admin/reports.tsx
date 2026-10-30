@@ -313,9 +313,8 @@ export function AdminReportsPage() {
                 />
               </Card>
 
-              <Alert variant="info" title="This report is parity, not an improvement">
-                They produce it today and send it to customers, and at least one customer requires
-                it. It has to exist on day 20.
+              <Alert variant="info" title="Customers rely on this report">
+                It is the volume report sent to customers, and at least one customer requires it.
               </Alert>
             </div>
           ) : null}

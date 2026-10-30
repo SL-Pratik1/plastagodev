@@ -29,6 +29,7 @@ import { InstallButton } from '@/components/pwa/install-button';
 import { SessionExpiry } from '@/features/auth/session-expiry';
 import { SortdWidget } from '@/components/support/sortd-widget';
 import { ThemeToggle } from '@/components/theme/theme-toggle';
+import { OfflineBanner } from '@/components/offline/offline-banner';
 import {
   ALL_BRANDS,
   BRAND_STORAGE_KEY,
@@ -92,16 +93,24 @@ export function AdminShell() {
   const confirmSignOut = async () => {
     setSigningOut(true);
     try {
-      // Leave the guarded tree BEFORE the session goes. The moment `RequireAuth`
-      // sees an authenticated route without a session it stashes the current
-      // path as a `from` for whoever signs in next — and one person's last
-      // screen is not the next person's destination.
-      await navigate('/auth/sign-in', { replace: true, state: null });
+      /*
+       * ⚠️ The SERVER first, then the screen. Leaving the page first meant a
+       * Back press — or iOS cancelling the request as the page changed — could
+       * skip the sign-out entirely, and the console reopened still signed in.
+       * `RequireAuth` no longer remembers the page left behind after a
+       * deliberate sign-out, so there is nothing to protect by leaving early.
+       */
       await signOut();
       setSignOutOpen(false);
+      await navigate('/auth/sign-in', { replace: true, state: null });
       // A toast here earns its place: the page changes to the sign-in screen,
       // which on its own is ambiguous between "signed out" and "session expired".
       toast.success('You’ve been signed out');
+    } catch {
+      toast.error(
+        'Could not sign you out',
+        'You are still signed in. Check your connection and try again.',
+      );
     } finally {
       setSigningOut(false);
     }
@@ -175,7 +184,7 @@ export function AdminShell() {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-16 shrink-0 items-center gap-2 border-b border-border bg-background/95 px-3 backdrop-blur sm:px-5">
+        <header className="sticky top-0 z-30 flex h-[calc(4rem+env(safe-area-inset-top))] shrink-0 items-center gap-2 border-b border-border bg-background/95 px-3 pt-[env(safe-area-inset-top)] backdrop-blur sm:px-5">
           <button
             type="button"
             onClick={() => {
@@ -340,12 +349,14 @@ export function AdminShell() {
           </div>
         </header>
 
+        <OfflineBanner surface="office" />
+
         <main
           id="main-content"
           // `key` on the route makes the main region remount per navigation, so
           // scroll position does not carry from a long grid onto a short page.
           key={location.pathname}
-          className="mx-auto w-full max-w-[100rem] flex-1 px-4 py-6 sm:px-6 lg:py-8"
+          className="mx-auto w-full max-w-[100rem] flex-1 px-4 pt-6 pb-24 sm:px-6 lg:pt-8"
         >
           <Outlet />
         </main>

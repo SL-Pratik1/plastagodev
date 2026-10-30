@@ -19,6 +19,7 @@ import { ThemeToggle } from '@/components/theme/theme-toggle';
 import { visiblePortalNav } from '@/config/portal-navigation';
 import { SessionExpiry } from '@/features/auth/session-expiry';
 import { SortdWidget } from '@/components/support/sortd-widget';
+import { OfflineBanner } from '@/components/offline/offline-banner';
 import { useAuth, useCurrentUser } from '@/features/auth/auth-context';
 import { usePortalScope } from '@/features/portal/queries';
 
@@ -88,14 +89,18 @@ export function PortalLayout() {
   const confirmSignOut = async () => {
     setSigningOut(true);
     try {
-      // Leave the guarded tree BEFORE the session goes. The moment `RequireAuth`
-      // sees an authenticated route without a session it stashes the current
-      // path as a `from` for whoever signs in next — and one person's last
-      // screen is not the next person's destination.
-      await navigate('/auth/sign-in', { replace: true, state: null });
+      // The SERVER first, then the screen — see the console shell. Leaving the
+      // page first let iOS cancel the sign-out request, and a shared tablet on
+      // site reopened still signed in as the last customer.
       await signOut();
       setSignOutOpen(false);
+      await navigate('/auth/sign-in', { replace: true, state: null });
       toast.success('You’ve been signed out');
+    } catch {
+      toast.error(
+        'Could not sign you out',
+        'You are still signed in. Check your connection and try again.',
+      );
     } finally {
       setSigningOut(false);
     }
@@ -161,14 +166,19 @@ export function PortalLayout() {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center gap-2 border-b border-border bg-background/95 px-4 backdrop-blur sm:h-16">
-          <BrandMark className="h-5 md:hidden" />
-
-          <span className="min-w-0 md:hidden">
-            <span className="block truncate text-xs font-medium">
+        <header className="sticky top-0 z-30 flex h-[calc(3.5rem+env(safe-area-inset-top))] shrink-0 items-center gap-2 border-b border-border bg-background/95 px-4 pt-[env(safe-area-inset-top)] backdrop-blur sm:h-[calc(4rem+env(safe-area-inset-top))]">
+          {/*
+            The account name under the logo, not beside it: beside it, the
+            call, bell, theme and account buttons left it about 36px on a phone
+            — "iPla…", then "Claren/Homes" — which told nobody whose account
+            this was. Under the logo it has the logo's width and more.
+          */}
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5 md:hidden">
+            <BrandMark className="h-5 self-start" />
+            <span className="truncate text-xs leading-tight font-medium">
               {scope.data?.accountName ?? ''}
             </span>
-          </span>
+          </div>
 
           <div className="ml-auto flex items-center gap-1">
             {/* On a phone, calling the office is one tap from anywhere. */}
@@ -242,6 +252,8 @@ export function PortalLayout() {
           </div>
         </header>
 
+        <OfflineBanner surface="office" />
+
         <main
           id="portal-main"
           key={location.pathname}
@@ -250,7 +262,11 @@ export function PortalLayout() {
           // tabs and looks like a rendering bug.
           className="mx-auto w-full max-w-6xl flex-1 px-4 pt-5 pb-24 sm:px-6 md:pb-8"
         >
-          {mustSignTerms && !onSigningStep ? <Navigate to="/portal/onboarding" replace /> : <Outlet />}
+          {mustSignTerms && !onSigningStep ? (
+            <Navigate to="/portal/onboarding" replace />
+          ) : (
+            <Outlet />
+          )}
         </main>
       </div>
 
@@ -290,8 +306,11 @@ export function PortalLayout() {
 
       <SessionExpiry />
 
-      {/* Support. Mounted on the shell: everywhere behind sign-in, nowhere before it. */}
-      <SortdWidget />
+      {/*
+        Support. Mounted on the shell: everywhere behind sign-in, nowhere before
+        it. Above the phone tab bar — in its default corner it sat on "Dates".
+      */}
+      <SortdWidget placement="above-tab-bar" />
 
       <ConfirmDialog
         open={signOutOpen}

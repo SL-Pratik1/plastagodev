@@ -59,10 +59,24 @@ export interface SyncMeta {
   value: unknown;
 }
 
+/**
+ * The last answer the server gave for one read — the run sheet for a day, or one
+ * job — kept so the screens still have something to show with no signal.
+ *
+ * React Query's cache is memory only: once the phone kills the app at the
+ * next stop, it is gone, and a driver reopening it in a dead spot had nothing.
+ */
+export interface ReadSnapshot {
+  key: string;
+  value: unknown;
+  savedAt: string;
+}
+
 class DriverDatabase extends Dexie {
   outbox!: EntityTable<OutboxOperation, 'id'>;
   uploads!: EntityTable<PendingUpload, 'id'>;
   meta!: EntityTable<SyncMeta, 'key'>;
+  snapshots!: EntityTable<ReadSnapshot, 'key'>;
 
   constructor() {
     super('plastago-driver');
@@ -73,6 +87,9 @@ class DriverDatabase extends Dexie {
       outbox: '++id, status, createdAt, idempotencyKey',
       uploads: '++id, idempotencyKey, createdAt',
       meta: 'key',
+    });
+    this.version(2).stores({
+      snapshots: 'key',
     });
   }
 }

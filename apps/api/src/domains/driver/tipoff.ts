@@ -52,7 +52,10 @@ export interface ReconciliationInput {
   date: string;
   /** The weighbridge figure the driver just read off the docket. */
   totalKg: number;
+  /** Only the COLLECTED stops — see `stopsForReconciliation`. */
   stops: readonly ReconciliationStop[];
+  /** Stops still to collect: listed for the driver, never given a share. */
+  openStops?: ReadonlyArray<{ jobId: string; jobNumber: number; siteName: string }>;
 }
 
 /**
@@ -86,7 +89,8 @@ const SCALE_TOLERANCE = { minimumKg: 20, fraction: 0.05 } as const;
 
 function withinScaleTolerance(differenceKg: number, totalKg: number): boolean {
   return (
-    Math.abs(differenceKg) <= Math.max(SCALE_TOLERANCE.minimumKg, totalKg * SCALE_TOLERANCE.fraction)
+    Math.abs(differenceKg) <=
+    Math.max(SCALE_TOLERANCE.minimumKg, totalKg * SCALE_TOLERANCE.fraction)
   );
 }
 
@@ -123,7 +127,7 @@ export function reconcileTipOff(input: ReconciliationInput): TipOffReconciliatio
   );
   const handLoadAreaM2 = splittable.reduce((sum, stop) => sum + (stop.expectedAreaM2 ?? 0), 0);
 
-  const { looksWrong, warning } = assess({
+  const assessed = assess({
     totalKg: input.totalKg,
     measuredKg,
     remainderKg,
@@ -131,6 +135,15 @@ export function reconcileTipOff(input: ReconciliationInput): TipOffReconciliatio
     splittableCount: splittable.length,
     handLoadAreaM2,
   });
+  // Nothing collected yet: there is no job this docket's weight could belong to.
+  const { looksWrong, warning } =
+    input.stops.length === 0
+      ? {
+          looksWrong: true,
+          warning:
+            'Nothing on this run has been collected yet. Complete a stop before recording a tip-off.',
+        }
+      : assessed;
 
   /*
    * Shares are computed against the exact remainder and rounded per line, then
@@ -181,6 +194,7 @@ export function reconcileTipOff(input: ReconciliationInput): TipOffReconciliatio
           imputed !== null && remainderKg > 0 ? imputed / remainderKg : imputed !== null ? 0 : null,
       };
     }),
+    openStops: (input.openStops ?? []).map((stop) => ({ ...stop })),
   };
 }
 

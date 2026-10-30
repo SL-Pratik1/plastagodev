@@ -1,12 +1,13 @@
-import type {
-  BrandId,
-  PageMeta,
-  Role,
-  User,
-  UserDevice,
-  UserListItem,
-  UserSignIn,
-  UserStatus,
+import {
+  normaliseMobile,
+  type BrandId,
+  type PageMeta,
+  type Role,
+  type User,
+  type UserDevice,
+  type UserListItem,
+  type UserSignIn,
+  type UserStatus,
 } from '@plastago/shared';
 import mongoose from 'mongoose';
 import { AccountModel } from '../accounts/account.model.js';
@@ -134,7 +135,10 @@ export const userRepository = {
 
     return {
       data: rows.map((row) =>
-        toListItem(row, row.accountId ? (accountNames.get(row.accountId.toHexString()) ?? null) : null),
+        toListItem(
+          row,
+          row.accountId ? (accountNames.get(row.accountId.toHexString()) ?? null) : null,
+        ),
       ),
       meta: {
         page: query.page,
@@ -154,40 +158,37 @@ export const userRepository = {
 
     const [accountNames, devices, signIns] = await Promise.all([
       namesForAccounts([row]),
-      UserDeviceModel.find({ userId: row._id, revokedAt: null })
-        .sort({ lastSeenAt: -1 })
-        .lean(),
+      UserDeviceModel.find({ userId: row._id, revokedAt: null }).sort({ lastSeenAt: -1 }).lean(),
       // Bounded: the detail screen shows a recent history, not an archive. The
       // full audit lives in the collection and is queried when somebody asks.
       UserSignInModel.find({ userId: row._id }).sort({ at: -1 }).limit(20).lean(),
     ]);
 
     return {
-      ...toListItem(row, row.accountId ? (accountNames.get(row.accountId.toHexString()) ?? null) : null),
+      ...toListItem(
+        row,
+        row.accountId ? (accountNames.get(row.accountId.toHexString()) ?? null) : null,
+      ),
       jobTitle: row.jobTitle,
       invitedBy: row.invitedBy,
       notes: row.notes,
-      devices: devices.map(
-        (device): UserDevice => ({
-          id: device._id.toHexString(),
-          label: device.label,
-          platform: device.platform,
-          lastSeenAt: device.lastSeenAt.toISOString(),
-          pendingSyncActions: device.pendingSyncActions,
-          lastSyncAt: device.lastSyncAt ? device.lastSyncAt.toISOString() : null,
-        }),
-      ),
-      recentSignIns: signIns.map(
-        (signIn): UserSignIn => ({
-          id: signIn._id.toHexString(),
-          at: signIn.at.toISOString(),
-          channel: signIn.channel,
-          outcome: signIn.outcome,
-          // Defaulted rather than null: the contract wants a string, and an
-          // unknown device is honestly an empty one.
-          device: signIn.device ?? '',
-        }),
-      ),
+      devices: devices.map((device): UserDevice => ({
+        id: device._id.toHexString(),
+        label: device.label,
+        platform: device.platform,
+        lastSeenAt: device.lastSeenAt.toISOString(),
+        pendingSyncActions: device.pendingSyncActions,
+        lastSyncAt: device.lastSyncAt ? device.lastSyncAt.toISOString() : null,
+      })),
+      recentSignIns: signIns.map((signIn): UserSignIn => ({
+        id: signIn._id.toHexString(),
+        at: signIn.at.toISOString(),
+        channel: signIn.channel,
+        outcome: signIn.outcome,
+        // Defaulted rather than null: the contract wants a string, and an
+        // unknown device is honestly an empty one.
+        device: signIn.device ?? '',
+      })),
     };
   },
 
@@ -204,7 +205,9 @@ export const userRepository = {
   }): Promise<boolean> {
     const clauses: Record<string, unknown>[] = [];
     if (input.email) clauses.push({ email: input.email.toLowerCase() });
-    if (input.mobile) clauses.push({ phoneNumber: input.mobile });
+    // Compared in the form sign-in looks it up in, so "0412 345 678" and
+    // "0412345678" are the same person, not two logins.
+    if (input.mobile) clauses.push({ phoneNumber: normaliseMobile(input.mobile) });
     if (clauses.length === 0) return false;
 
     const filter: Record<string, unknown> = { $or: clauses };
@@ -220,8 +223,10 @@ export const userRepository = {
       name: input.name,
       email: input.email,
       // Better Auth signs in by `phoneNumber`. Written under its name so an SMS
-      // invite actually reaches somebody rather than looking sent.
-      phoneNumber: input.mobile,
+      // invite actually reaches somebody rather than looking sent — and in the
+      // normalised form sign-in looks it up in: saved as typed, "0412 555 666"
+      // could never sign in.
+      phoneNumber: input.mobile ? normaliseMobile(input.mobile) : null,
       role: input.role,
       roles: input.roles,
       /*
@@ -257,7 +262,7 @@ export const userRepository = {
         $set: {
           name: input.name,
           email: input.email,
-          phoneNumber: input.mobile,
+          phoneNumber: input.mobile ? normaliseMobile(input.mobile) : null,
           role: input.role,
           roles: input.roles,
           brandIds: input.brandIds,
@@ -382,8 +387,9 @@ export const userRepository = {
  * empty — but doing it per row would be the same N+1 either way.
  */
 async function namesForAccounts(rows: RawUser[]): Promise<Map<string, string>> {
-  const ids = [...new Set(rows.map((row) => row.accountId).filter(Boolean))] as
-    mongoose.Types.ObjectId[];
+  const ids = [
+    ...new Set(rows.map((row) => row.accountId).filter(Boolean)),
+  ] as mongoose.Types.ObjectId[];
 
   if (ids.length === 0) return new Map();
 

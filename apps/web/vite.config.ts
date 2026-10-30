@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath, URL } from 'node:url';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export type Surface = 'admin' | 'portal' | 'driver';
@@ -98,6 +98,55 @@ function devPorts() {
 }
 
 /**
+ * Recharts and the packages nothing else in the app uses — the `charts` chunk.
+ *
+ * Listed by name on purpose; see the note at `manualChunks`. If the app starts
+ * importing one of these directly, `assertBootChunksPrecached` fails the build
+ * rather than letting the start-up code quietly depend on an unprecached chunk.
+ */
+const CHART_ONLY_PACKAGES =
+  /[\\/]node_modules[\\/](recharts|victory-vendor|d3-[^\\/]+|internmap|decimal\.js-light|eventemitter3|reselect|redux|redux-thunk|immer|@reduxjs[\\/]toolkit|react-redux|es-toolkit)[\\/]/;
+
+/**
+ * Fail the build if starting the app needs a chunk the service worker skips.
+ *
+ * Walks the static imports out from every entry chunk. Anything reached there is
+ * loaded before the first screen paints, so it must be in the precache — an
+ * installed app opened with no signal otherwise shows a blank white page, which
+ * is exactly how this check came to exist.
+ */
+function assertBootChunksPrecached(skipped: readonly string[]): Plugin {
+  return {
+    name: 'plastago:assert-boot-chunks-precached',
+    apply: 'build',
+    generateBundle(_options, bundle) {
+      const chunks = new Map<string, { imports: string[]; isEntry: boolean }>();
+      for (const output of Object.values(bundle)) {
+        if (output.type === 'chunk') chunks.set(output.fileName, output);
+      }
+      const reached = new Set<string>();
+      const visit = (fileName: string) => {
+        if (reached.has(fileName)) return;
+        reached.add(fileName);
+        chunks.get(fileName)?.imports.forEach(visit);
+      };
+      for (const [fileName, chunk] of chunks) if (chunk.isEntry) visit(fileName);
+
+      const offenders = [...reached].filter((file) =>
+        skipped.some((name) => file.startsWith(`assets/${name}-`)),
+      );
+      if (offenders.length > 0) {
+        this.error(
+          `Start-up imports ${offenders.join(', ')}, which the service worker does not ` +
+            'precache — the installed app would open blank with no signal. Move the ' +
+            'shared dependency out of that chunk (see CHART_ONLY_PACKAGES).',
+        );
+      }
+    },
+  };
+}
+
+/**
  * The config for ONE surface.
  *
  * ── Why a factory, and three `vite.<surface>.config.ts` beside it ─────────
@@ -178,7 +227,9 @@ export function createViteConfig(surface: ActiveSurface = 'all') {
   const MANIFESTS = {
     admin: {
       name: 'PlastaGo Console',
-      short_name: 'PlastaGo',
+      // Not "PlastaGo": an office phone with the portal installed too would
+      // show two identical icons.
+      short_name: 'PG Console',
       description: 'Jobs, dispatch, invoicing and reporting for the PlastaGo office.',
       theme_color: '#1b3820',
     },
@@ -203,6 +254,11 @@ export function createViteConfig(surface: ActiveSurface = 'all') {
     },
   }[SURFACE];
 
+  // For `index.html`'s iOS home-screen title — iOS does not read it from the
+  // manifest, and it only shows once added to a home screen. Vite substitutes
+  // `%VITE_*%` there from the same channel as above.
+  process.env.VITE_APP_SHORT_NAME = MANIFESTS.short_name;
+
   /**
    * Chunks the DRIVER never loads.
    *
@@ -217,9 +273,15 @@ export function createViteConfig(surface: ActiveSurface = 'all') {
    * driver's build therefore still CONTAINS the console's chunks; this list is
    * what keeps the service worker from precaching them onto a phone.
    *
-   * Recharts and React Hook Form are the heavy office-only dependencies; not one
-   * of the eleven driver screens imports either. Recharts alone is ~384 kB raw,
-   * which is the entire argument in one number.
+   * Recharts is the heavy office-only dependency; not one of the eleven driver
+   * screens imports it. It is ~384 kB raw, which is the entire argument in one
+   * number.
+   *
+   * ⚠️ NOT `forms`. React Hook Form drives the sign-in screen, which every
+   * surface loads EAGERLY, so the app cannot boot without it. It sat on this
+   * list once and every installed app opened to a white screen with no signal.
+   * `assertBootChunksPrecached` below now fails the build if anything the entry
+   * needs at start-up is on this list.
    *
    * Splitting `lazy-pages.tsx` per surface would let tree-shaking drop them from
    * the build outright and make this list redundant. Worth doing; not done.
@@ -231,12 +293,13 @@ export function createViteConfig(surface: ActiveSurface = 'all') {
    * React Query, and nobody would notice until a driver's install got 45 kB
    * heavier. A `globIgnores` entry matching nothing costs nothing.
    */
-  const OFFICE_ONLY_CHUNKS = ['charts', 'tables', 'forms'] as const;
+  const OFFICE_ONLY_CHUNKS = ['charts', 'tables'] as const;
 
   return defineConfig({
     plugins: [
       react(),
       tailwindcss(),
+      assertBootChunksPrecached(OFFICE_ONLY_CHUNKS),
 
       /**
        * One service worker and one manifest PER SURFACE (§6A.5).
@@ -269,7 +332,7 @@ export function createViteConfig(surface: ActiveSurface = 'all') {
           enabled: true,
           type: 'module',
         },
-        includeAssets: ['favicon.svg', 'app-icon.svg', 'brand/plastago-mark.png'],
+        includeAssets: ['favicon.svg', 'brand/plastago-mark.png', 'icons/apple-touch-icon.png'],
         manifest: {
           // Name, description and colour come from MANIFESTS above — one per
           // surface, because each origin installs as its own app.
@@ -282,21 +345,31 @@ export function createViteConfig(surface: ActiveSurface = 'all') {
           ...(SURFACE === 'driver' ? ({ orientation: 'portrait' } as const) : {}),
           start_url: '/',
           scope: '/',
+          /*
+           * ⚠️ 192 AND 512 PNG, OR ANDROID INSTALLS A SHORTCUT. Chrome only
+           * builds a real app (WebAPK) when the manifest has both raster sizes;
+           * with just an SVG and a 256 PNG it fell back to a home-screen
+           * bookmark that opened like a web page.
+           *
+           * The same files serve as `maskable`: the artwork has a full-bleed
+           * background and the arrows sit inside the safe circle, so a launcher's
+           * round crop never touches them. Listed twice rather than as
+           * "any maskable", which Chrome warns against.
+           */
           icons: [
+            { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+            { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
             {
-              src: '/app-icon.svg',
-              sizes: 'any',
-              type: 'image/svg+xml',
-              purpose: 'any maskable',
+              src: '/icons/icon-192.png',
+              sizes: '192x192',
+              type: 'image/png',
+              purpose: 'maskable',
             },
             {
-              // The raster fallback. Chromium accepts the SVG, but a platform that
-              // does not — and Android's own shortcut rendering — needs a real
-              // bitmap, and an install can be refused outright without one.
-              src: '/brand/plastago-mark.png',
-              sizes: '256x256',
+              src: '/icons/icon-512.png',
+              sizes: '512x512',
               type: 'image/png',
-              purpose: 'any',
+              purpose: 'maskable',
             },
           ],
         },
@@ -309,9 +382,9 @@ export function createViteConfig(surface: ActiveSurface = 'all') {
            * ⚠️ THE LINE THAT KEEPS THE CONSOLE OFF A DRIVER'S PHONE.
            *
            * Without it, `globPatterns` above precaches every chunk in the build —
-           * Recharts and React Hook Form included, neither of which any driver
-           * screen imports. Recharts alone is ~384 kB fetched over site mobile
-           * data, at install time, for code that will never run on the device.
+           * Recharts included, which no driver screen imports. It is ~384 kB
+           * fetched over site mobile data, at install time, for code that will
+           * never run on the device.
            *
            * These are left to ordinary HTTP caching instead: an office user
            * fetches them on first navigation and the browser keeps them. They are
@@ -427,38 +500,49 @@ export function createViteConfig(surface: ActiveSurface = 'all') {
       sourcemap: true,
       // The office lives in grids all day; a slow first paint is felt. Split the
       // heavy, rarely-changing libraries so they cache independently of app code.
-      //
-      // Vite 8 is Rolldown-based and only accepts the FUNCTION form of
-      // manualChunks — the object form was removed.
       rollupOptions: {
         output: {
-          manualChunks(id) {
-            if (!id.includes('node_modules')) return null;
-            if (/[\\/]node_modules[\\/](react|react-dom|react-router)[\\/]/.test(id))
-              return 'react';
-            if (id.includes('recharts') || id.includes('d3-')) return 'charts';
-            /*
-             * ── Split BEFORE the general `@tanstack` rule ──────────────────
-             * React Table is office-only and heavy; React Query is used by every
-             * surface, the driver's included. Without this line first, the broad
-             * `@tanstack` rule below would swallow both and bury the grid library
-             * inside a chunk the service worker precaches — which is exactly what
-             * `OFFICE_ONLY_CHUNKS` exists to prevent. Inert today (nothing imports
-             * react-table yet); load-bearing the moment something does.
-             *
-             * Matched with a separator CLASS, not a `/` literal: module ids carry
-             * NATIVE separators, so on Windows this path arrives with backslashes
-             * and `includes('@tanstack/react-table')` silently never matches. That
-             * fails in the worst way — the build succeeds and the split quietly
-             * does nothing. The `react` rule above uses this form for the same
-             * reason.
-             */
-            if (/@tanstack[\\/]react-table/.test(id)) return 'tables';
-            if (id.includes('@tanstack')) return 'tanstack';
-            // Office and portal forms. No driver screen uses a form library —
-            // they are single-purpose screens with a handful of fields each.
-            if (/react-hook-form|@hookform/.test(id)) return 'forms';
-            return null;
+          /*
+           * ⚠️ PRIORITISED GROUPS, NOT `manualChunks`. A group also captures the
+           * dependencies of every module it takes, and under `manualChunks` that
+           * let `charts` swallow React itself, `clsx`, `react-is` and
+           * `use-sync-external-store` — all of which the app shell imports. So
+           * booting needed the one chunk the service worker deliberately skips,
+           * and every installed app opened blank with no signal.
+           *
+           * The fix is ordering: every shared library is claimed by a group that
+           * outranks `charts`, so `charts` is left holding Recharts and the
+           * packages only it uses. `assertBootChunksPrecached` proves it on each
+           * build.
+           *
+           * Tests use a separator CLASS, not a `/` literal: module ids carry
+           * NATIVE separators, so on Windows a `/`-only test silently never
+           * matches and the split quietly does nothing.
+           */
+          codeSplitting: {
+            groups: [
+              {
+                name: 'react',
+                test: /[\\/]node_modules[\\/](react|react-dom|react-router|scheduler)[\\/]/,
+                priority: 50,
+              },
+              /*
+               * Before the general `@tanstack` group. React Table is office-only
+               * and heavy; React Query is used by every surface, the driver's
+               * included. Inert today (nothing imports react-table yet);
+               * load-bearing the moment something does.
+               */
+              { name: 'tables', test: /@tanstack[\\/]react-table/, priority: 45 },
+              { name: 'tanstack', test: /@tanstack/, priority: 40 },
+              // The sign-in screen uses it, so it boots with every surface.
+              { name: 'forms', test: /react-hook-form|@hookform/, priority: 35 },
+              {
+                name: 'vendor',
+                test: (id) => /[\\/]node_modules[\\/]/.test(id) && !CHART_ONLY_PACKAGES.test(id),
+                priority: 30,
+              },
+              { name: 'charts', test: CHART_ONLY_PACKAGES, priority: 20 },
+            ],
           },
         },
       },

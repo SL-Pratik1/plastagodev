@@ -12,9 +12,12 @@ import { useAuth } from './auth-context';
  * The `from` location is carried through so a deep link survives sign-in. A
  * supervisor who taps a link to a specific job in an email, signs in, and lands
  * on a dashboard instead has been made to do the navigation twice.
+ *
+ * Except after a deliberate sign-out: the page somebody signed out FROM is not
+ * where the next person to sign in on that device should land.
  */
 export function RequireAuth() {
-  const { status } = useAuth();
+  const { status, signedOut } = useAuth();
   const location = useLocation();
 
   if (status === 'loading') {
@@ -26,7 +29,7 @@ export function RequireAuth() {
       <Navigate
         to="/auth/sign-in"
         replace
-        state={{ from: `${location.pathname}${location.search}` }}
+        state={signedOut ? null : { from: `${location.pathname}${location.search}` }}
       />
     );
   }

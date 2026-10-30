@@ -132,9 +132,10 @@ export function PhotoThumb({
       <button
         type="button"
         aria-label={`Remove the ${label.toLowerCase()} photo taken at ${takenAt}`}
-        // 44px of tappable area on a 20px glyph: this sits on a screen used in
-        // gloves, and a mis-tap deletes evidence.
-        className="focus-ring absolute -top-1.5 -right-1.5 grid size-6 place-items-center rounded-full border border-border bg-card text-muted-foreground shadow-sm hover:text-destructive"
+        // 44px of tappable area on a 24px circle: this sits on a screen used in
+        // gloves. The circle stays small so it does not cover the photo; the
+        // `before:` box around it is what the thumb actually hits.
+        className="focus-ring absolute -top-1.5 -right-1.5 grid size-6 place-items-center rounded-full border border-border bg-card text-muted-foreground shadow-sm before:absolute before:-inset-2.5 before:content-[''] hover:text-destructive"
         onClick={onRemove}
       >
         <XIcon aria-hidden className="size-3.5" />

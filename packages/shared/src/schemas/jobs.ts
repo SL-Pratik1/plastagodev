@@ -6,6 +6,7 @@ import {
   NonEmptyStringSchema,
   ObjectIdSchema,
 } from './primitives.js';
+import { normaliseMobile } from './identity.js';
 import { BrandIdSchema, ZoneSchema } from './party.js';
 
 /**
@@ -151,14 +152,21 @@ export const EXCEPTION_REASONS = [
  * so this is any key that list has held — the built-in ones above included. The
  * wording comes from the list; see `DriverListsSchema` in `driver.ts`.
  */
-export const ExceptionReasonSchema = z.string().trim().min(1).max(60).meta({ id: 'ExceptionReason' });
+export const ExceptionReasonSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(60)
+  .meta({ id: 'ExceptionReason' });
 export type ExceptionReason = z.infer<typeof ExceptionReasonSchema>;
 
 /**
  * The office's own reasons for cancelling a job. Fixed — only the driver's
  * "can't collect" list became editable.
  */
-export const OfficeCancelReasonSchema = z.enum(EXCEPTION_REASONS).meta({ id: 'OfficeCancelReason' });
+export const OfficeCancelReasonSchema = z
+  .enum(EXCEPTION_REASONS)
+  .meta({ id: 'OfficeCancelReason' });
 export type OfficeCancelReason = z.infer<typeof OfficeCancelReasonSchema>;
 
 export const EXCEPTION_REASON_LABELS: Record<(typeof EXCEPTION_REASONS)[number], string> = {
@@ -787,6 +795,30 @@ export type JobAreaUpdate = z.infer<typeof JobAreaUpdateSchema>;
 export type JobAreaResult = z.infer<typeof JobAreaResultSchema>;
 
 /**
+ * A site contact's mobile — optional, but when given, a number the driver can
+ * actually ring from the job screen. One rule for the office and the portal:
+ * the portal form refused "12345" while the office form saved it.
+ */
+export const SiteContactMobileSchema = z
+  .string()
+  .trim()
+  .max(20, 'A mobile number is at most 20 characters')
+  .refine(
+    (value) => value === '' || /^0\d{9}$/.test(normaliseMobile(value)),
+    'Enter a 10-digit Australian number, e.g. 0412 345 678',
+  );
+
+/** Optional too — and when given, an address an email can actually reach. */
+export const SiteContactEmailSchema = z
+  .string()
+  .trim()
+  .max(160, 'Keep the email under 160 characters')
+  .refine(
+    (value) => value === '' || z.email().safeParse(value).success,
+    'Enter a valid email address, or leave it blank',
+  );
+
+/**
  * M2.1 — what the create-job form collects.
  *
  * ── The account is an id; the address is typed ────────────────────────────
@@ -825,8 +857,8 @@ export const JobDraftSchema = z
     inductionRequired: z.boolean(),
     craneAvailable: z.boolean(),
     siteContactName: z.string().trim().max(80, 'Keep the contact name under 80 characters'),
-    siteContactMobile: z.string().trim().max(20, 'A mobile number is at most 20 characters'),
-    siteContactEmail: z.string().trim().max(160, 'Keep the email under 160 characters'),
+    siteContactMobile: SiteContactMobileSchema,
+    siteContactEmail: SiteContactEmailSchema,
     /**
      * PO number or job reference — one field. See `Job.poNumber`.
      *

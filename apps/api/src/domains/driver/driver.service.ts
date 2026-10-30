@@ -164,7 +164,8 @@ export const driverService = {
         rego: row.rego,
         label: row.label,
         type: row.type,
-        takenBy: row.chosenById !== null && row.chosenById !== caller.userId ? row.chosenByName : null,
+        takenBy:
+          row.chosenById !== null && row.chosenById !== caller.userId ? row.chosenByName : null,
         mine: row.chosenById === caller.userId,
       })),
     };
@@ -195,7 +196,9 @@ export const driverService = {
     });
 
     if (!result.ok) {
-      throw AppError.conflict(`${vehicle.rego} is taken by ${result.takenBy} today — choose another vehicle`);
+      throw AppError.conflict(
+        `${vehicle.rego} is taken by ${result.takenBy} today — choose another vehicle`,
+      );
     }
 
     log.info({ driverId: caller.userId, date, rego: vehicle.rego }, 'vehicle chosen for the day');
@@ -402,9 +405,7 @@ export const driverService = {
      * access to the job — the driver decides when to fill it in.
      */
     if (stop.riskAssessmentRequired && stop.riskAssessmentDoneAt === null) {
-      throw AppError.conflict(
-        'This site needs a risk assessment before the job can be completed',
-      );
+      throw AppError.conflict('This site needs a risk assessment before the job can be completed');
     }
 
     const onSiteMinutes =
@@ -470,7 +471,8 @@ export const driverService = {
     const stop = await requireStop(jobId, caller);
 
     const perBag = input.bagWeights;
-    const sentAnyWeight = input.craneScaleKg !== null || (perBag !== undefined && perBag.length > 0);
+    const sentAnyWeight =
+      input.craneScaleKg !== null || (perBag !== undefined && perBag.length > 0);
 
     if (input.loadType === 'hand-load' && sentAnyWeight) {
       throw AppError.validation('A hand-loaded job has no crane weight', [
@@ -1053,7 +1055,14 @@ export const driverService = {
     const run = await driverRepository.stopsForReconciliation(runId, caller.userId);
     if (!run) throw AppError.notFound('No such run on your sheet');
 
-    return reconcileTipOff({ runId, runName: run.runName, date: run.date, totalKg, stops: run.stops });
+    return reconcileTipOff({
+      runId,
+      runName: run.runName,
+      date: run.date,
+      totalKg,
+      stops: run.stops,
+      openStops: run.openStops,
+    });
   },
 
   /**
@@ -1110,12 +1119,32 @@ export const driverService = {
     const run = await driverRepository.stopsForReconciliation(input.runId, caller.userId);
     if (!run) throw AppError.notFound('No such run on your sheet');
 
+    /*
+     * A weighbridge docket covers one load. The same number on a second run is
+     * almost always the first docket entered twice — and the monthly tipping
+     * bill is audited against these, so it is refused with where it was used.
+     * Re-recording THIS run's own docket is a correction and stays allowed.
+     */
+    const docket = input.docketReference.trim();
+    if (docket !== '') {
+      const usedOn = await driverRepository.docketUsedOnOtherRun(docket, input.runId);
+      if (usedOn) {
+        throw new AppError(
+          409,
+          'CONFLICT',
+          `Docket ${docket} is already recorded on ${usedOn.runName} (${usedOn.date})`,
+          { issues: [{ path: 'docketReference', message: 'Check the number on the docket' }] },
+        );
+      }
+    }
+
     const reconciliation = reconcileTipOff({
       runId: input.runId,
       runName: run.runName,
       date: run.date,
       totalKg: input.totalKg,
       stops: run.stops,
+      openStops: run.openStops,
     });
 
     if (reconciliation.looksWrong) {
@@ -1609,9 +1638,7 @@ function toRunStop(row: DriverStopRow): RunStop {
     poNumber: row.poNumber,
     urgent: row.serviceLevel === 'urgent',
     riskAssessmentRequired: row.riskAssessmentRequired,
-    riskAssessmentDoneAt: row.riskAssessmentDoneAt
-      ? row.riskAssessmentDoneAt.toISOString()
-      : null,
+    riskAssessmentDoneAt: row.riskAssessmentDoneAt ? row.riskAssessmentDoneAt.toISOString() : null,
     photoCount: row.photoCount,
     // Server-side there is no outbox: anything the API can see has arrived.
     hasQueuedActions: false,

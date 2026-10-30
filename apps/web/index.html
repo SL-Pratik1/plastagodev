@@ -7,26 +7,36 @@
       once this is installed and running standalone — otherwise the driver's
       fixed tab bar sits under an iPhone's home indicator.
     -->
-    <meta
-      name="viewport"
-      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
-    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <link rel="icon" type="image/png" href="/brand/plastago-mark.png" />
     <!--
       iOS ignores the web app manifest's icons entirely and reads this instead,
       so the two must be kept in step — see `vite.config.ts`. A missing
       apple-touch-icon is how an app added to a driver's home screen ends up as
-      a screenshot of the page rather than the brand mark.
+      a screenshot of the page rather than the brand mark. 180×180 with a solid
+      background: iOS fills transparent pixels with black.
     -->
-    <link rel="apple-touch-icon" href="/brand/plastago-mark.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
     <!--
       Also iOS-only, and also unread by the manifest: these are what make an
       installed copy open full screen instead of inside Safari's chrome.
+
+      ⚠️ `black-translucent` draws the page UNDER the status bar and the notch.
+      Every header pads `env(safe-area-inset-top)` for that; a new top bar that
+      forgets is cut off on an installed iPhone.
+
+      The title is the surface's own short name (set in `vite.config.ts`), or
+      all three apps sat on a home screen called "PlastaGo".
     -->
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="PlastaGo" />
-    <!-- The brand's deep forest green — matches the console's navigation rail. -->
+    <meta name="apple-mobile-web-app-title" content="%VITE_APP_SHORT_NAME%" />
+    <!--
+      The brand's deep forest green — matches the console's navigation rail.
+      Left fixed on purpose: it tints the browser's own toolbar, and installed-app
+      fixes must not change how the portals look in a browser. The installed
+      app takes its colour from its manifest instead.
+    -->
     <meta name="theme-color" content="#1b3820" />
 
     <!--

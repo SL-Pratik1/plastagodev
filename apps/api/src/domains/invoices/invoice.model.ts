@@ -132,6 +132,13 @@ const invoiceSchema = new Schema(
      */
     lastChasedAt: { type: Date, default: null },
     chaseCount: { type: Number, required: true, min: 0, default: 0 },
+
+    /**
+     * When "Resend invoice" last emailed it. Claimed atomically before the send,
+     * so a double click — or two people on the same invoice — cannot email the
+     * customer twice inside a minute.
+     */
+    lastResentAt: { type: Date, default: null },
   },
   { collection: INVOICES_COLLECTION, timestamps: true, versionKey: false },
 );
@@ -168,10 +175,7 @@ invoiceSchema.index(
   { name: 'xero_failed', partialFilterExpression: { xeroState: 'failed' } },
 );
 
-invoiceSchema.index(
-  { accountName: 'text', poNumber: 'text' },
-  { name: 'invoice_search' },
-);
+invoiceSchema.index({ accountName: 'text', poNumber: 'text' }, { name: 'invoice_search' });
 
 export const InvoiceModel = model('Invoice', invoiceSchema);
 

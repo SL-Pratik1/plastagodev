@@ -1,8 +1,4 @@
-import {
-  CAPTURE_MODE_LABELS,
-  PO_POLICY_LABELS,
-  type PortalAccount,
-} from '@plastago/shared';
+import { CAPTURE_MODE_LABELS, PO_POLICY_LABELS, type PortalAccount } from '@plastago/shared';
 import {
   Alert,
   Badge,
@@ -24,6 +20,7 @@ import {
 import { MailIcon, PhoneIcon, SaveIcon } from 'lucide-react';
 import { useState } from 'react';
 import { DetailList } from '@/components/detail-list';
+import { useHideSupportBubble } from '@/components/support/use-hide-support-bubble';
 import { MySignedTermsCard } from '@/features/terms/components/my-signed-terms-card';
 import { Link } from 'react-router';
 import {
@@ -89,6 +86,8 @@ export function PortalAccountPage() {
 function AccountSettings({ account }: { account: PortalAccount }) {
   const onboarding = useOnboardingInvite();
   const toast = useToast();
+  // The sticky "Save" bar sits where the support bubble does on a phone.
+  useHideSupportBubble('phone');
   const update = usePortalUpdateAccount();
 
   const [preferredWindow, setPreferredWindow] = useState(account.preferredPickupWindow ?? '');

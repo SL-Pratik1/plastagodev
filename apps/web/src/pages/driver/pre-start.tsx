@@ -51,6 +51,7 @@ export function DriverPreStartPage() {
   const [declared, setDeclared] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [changingVehicle, setChangingVehicle] = useState(false);
+  const [redoing, setRedoing] = useState(false);
 
   const failures = PRE_START_ITEMS.filter((item) => states[item.key] === 'fail');
   const answered = PRE_START_ITEMS.filter((item) => states[item.key] !== undefined).length;
@@ -137,16 +138,14 @@ export function DriverPreStartPage() {
       <div className="space-y-4">
         <Link
           to="/driver"
-          className="focus-ring inline-block rounded text-sm text-muted-foreground"
+          className="focus-ring -my-3 inline-flex min-h-11 items-center rounded text-sm text-muted-foreground"
         >
           ← Run sheet
         </Link>
 
         <header>
           <h1 className="font-display text-lg font-semibold tracking-tight">Pre-start check</h1>
-          <p className="text-sm text-muted-foreground">
-            First, the vehicle you are driving today.
-          </p>
+          <p className="text-sm text-muted-foreground">First, the vehicle you are driving today.</p>
         </header>
 
         <VehiclePicker
@@ -166,9 +165,56 @@ export function DriverPreStartPage() {
     );
   }
 
+  /*
+   * Already done today: say so, rather than show ten unanswered checks again.
+   * Opening this page after the check used to look like it had not been done,
+   * and a driver could fill it in twice. "Do it again" is still there — a
+   * second check after a problem on the road is legitimate.
+   */
+  if (day?.preStartCompletedAt && !redoing) {
+    return (
+      <div className="space-y-4">
+        <Link
+          to="/driver"
+          className="focus-ring -my-3 inline-flex min-h-11 items-center rounded text-sm text-muted-foreground"
+        >
+          ← Run sheet
+        </Link>
+        <h1 className="font-display text-lg font-semibold tracking-tight">Pre-start check</h1>
+        <Alert variant="success" title="Done for today">
+          {day.vehicleRego ?? 'Your vehicle'} was checked at{' '}
+          {new Date(day.preStartCompletedAt).toLocaleTimeString('en-AU', {
+            hour: '2-digit',
+            minute: '2-digit',
+            timeZone: 'Australia/Sydney',
+          })}
+          . You are good to go.
+        </Alert>
+        <Link
+          to="/driver"
+          className={`${buttonVariants({ size: 'lg' })} min-h-14 w-full text-base`}
+        >
+          Back to the run sheet
+        </Link>
+        <button
+          type="button"
+          className={`${buttonVariants({ variant: 'outline' })} w-full`}
+          onClick={() => {
+            setRedoing(true);
+          }}
+        >
+          Do the check again
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
-      <Link to="/driver" className="focus-ring inline-block rounded text-sm text-muted-foreground">
+      <Link
+        to="/driver"
+        className="focus-ring -my-3 inline-flex min-h-11 items-center rounded text-sm text-muted-foreground"
+      >
         ← Run sheet
       </Link>
 
