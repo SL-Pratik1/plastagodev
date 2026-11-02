@@ -61,7 +61,14 @@ export function NotificationsMenu({
 
   // Only the unread head of the list — the bell is a prompt to open the centre,
   // not a replacement for it.
-  const { data } = useNotificationList({ page: 1, pageSize: 6, filters: { read: 'unread' } });
+  // `unreadOnly`, the name the API reads. This used to send `read: 'unread'`,
+  // which the API dropped as unknown — so the bell listed the newest six, read
+  // or not, under a badge that counted only the unread.
+  const { data } = useNotificationList({
+    page: 1,
+    pageSize: 6,
+    filters: { unreadOnly: 'true' },
+  });
 
   const items = data?.data ?? [];
   const unread = summary.data?.unread ?? 0;
@@ -100,14 +107,14 @@ export function NotificationsMenu({
           )}
         </>
       }
-      className="w-80"
+      // Full width on a phone, where 320px beside the header's other buttons
+      // had nowhere to fit; `Menu` keeps it inside the screen edges.
+      className="w-80 max-sm:w-[calc(100vw-1rem)]"
     >
       <MenuLabel>{SURFACE[surface].label}</MenuLabel>
 
       {unread === 0 && (
-        <p className="px-2.5 py-3 text-sm text-muted-foreground">
-          Nothing waiting. Every queue is clear.
-        </p>
+        <p className="px-2.5 py-3 text-sm text-muted-foreground">{SURFACE[surface].empty}</p>
       )}
 
       {items.map((item) => (

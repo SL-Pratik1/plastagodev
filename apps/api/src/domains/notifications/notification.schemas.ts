@@ -20,6 +20,18 @@ export const ListNotificationsQuerySchema = z
     severity: NotificationSeveritySchema.optional(),
     /** The default view is everything; the badge is what is unread. */
     unreadOnly: z.coerce.boolean().optional(),
+    /**
+     * The console centre's Read filter, both ways. `unreadOnly` cannot say
+     * "read only", and until this existed the filter was dropped as an unknown
+     * key — so "Unread only" quietly listed everything.
+     */
+    read: z.enum(['read', 'unread']).optional(),
+    /**
+     * The console centre's search box: words in the title or body, or a job
+     * number. Like `read`, it was sent all along and dropped as unknown, so a
+     * search changed nothing.
+     */
+    q: z.string().trim().max(120).optional(),
   })
   .meta({ id: 'ListNotificationsQuery' });
 

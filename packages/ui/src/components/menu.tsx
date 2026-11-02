@@ -1,6 +1,16 @@
 import type { LucideIcon } from 'lucide-react';
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react';
 import { cn } from '../lib/utils.js';
+
+/** The gap kept between an open menu and the edge of the screen. */
+const VIEWPORT_GUTTER = 8;
 
 export interface MenuProps {
   /** Content of the trigger button — Menu owns the `<button>` itself. */
@@ -23,6 +33,12 @@ export interface MenuProps {
  * Positioned with plain absolute layout rather than CSS anchor positioning,
  * which Firefox still does not support. The trade-off is that a menu near the
  * viewport edge does not auto-flip — hence `align="end"` on right-hand triggers.
+ *
+ * What it does do is stay on screen. On a phone a header's right-hand buttons
+ * sit close together, so a 320px menu aligned to the edge of one that is not
+ * the last button ran off the LEFT of a 360px screen. The menu is nudged back
+ * inside before it paints — a shift of zero wherever it already fits, which on
+ * a desktop is everywhere.
  */
 export function Menu({
   trigger,
@@ -39,17 +55,46 @@ export function Menu({
 
   // Light dismiss: pointerdown rather than click, so the menu closes before a
   // click on the element underneath resolves.
+  //
+  // Escape too, from anywhere. Opened by a click, focus stays on the trigger
+  // (or, in Safari, on nothing), so `onMenuKeyDown` never saw the key and the
+  // menu ignored it. That handler still runs first when focus IS inside and
+  // marks the event handled, so the menu is not closed twice.
   useEffect(() => {
     if (!open) return;
 
     const onPointerDown = (event: PointerEvent) => {
       if (!containerRef.current?.contains(event.target as Node)) setOpen(false);
     };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      setOpen(false);
+      triggerRef.current?.focus();
+    };
 
     document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
     return () => {
       document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
     };
+  }, [open]);
+
+  // Before paint, so a menu that would overflow never flashes off screen first.
+  // Written straight to the element rather than kept in state: the menu is
+  // mounted fresh on every open, so the shift cannot outlive the open it was
+  // measured for. `translate`, not `transform`, so it does not fight the
+  // slide-up animation, which owns `transform`.
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (!open || !menu) return;
+
+    const { left, right } = menu.getBoundingClientRect();
+    const limit = document.documentElement.clientWidth - VIEWPORT_GUTTER;
+    const shift =
+      left < VIEWPORT_GUTTER ? VIEWPORT_GUTTER - left : right > limit ? limit - right : 0;
+
+    if (shift !== 0) menu.style.translate = `${String(shift)}px 0`;
   }, [open]);
 
   const items = () =>
@@ -144,7 +189,8 @@ export function Menu({
             close(true);
           }}
           className={cn(
-            'absolute top-full z-50 mt-1 max-h-[60vh] min-w-52 animate-slide-up overflow-y-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg',
+            // `max-w` so even a menu wider than a small phone fits once shifted.
+            'absolute top-full z-50 mt-1 max-h-[60vh] max-w-[calc(100vw-1rem)] min-w-52 animate-slide-up overflow-y-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg',
             align === 'end' ? 'right-0' : 'left-0',
             className,
           )}

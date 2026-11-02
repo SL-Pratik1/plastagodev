@@ -27,6 +27,10 @@ export interface ListNotificationsQuery {
   severity?: NotificationSeverity | undefined;
   /** Only what still needs acting on — the default view. */
   unreadOnly?: boolean | undefined;
+  /** Either side of the line; `unreadOnly` wins when both are sent. */
+  read?: 'read' | 'unread' | undefined;
+  /** Words in the title or body, or a job number with or without its `#`. */
+  q?: string | undefined;
 }
 
 /** Somebody a notification is raised for. The email is for the message that may follow it. */
@@ -160,7 +164,24 @@ export const notificationRepository = {
 
     if (query.category) filter.category = query.category;
     if (query.severity) filter.severity = query.severity;
-    if (query.unreadOnly) filter.readAt = null;
+    if (query.unreadOnly || query.read === 'unread') filter.readAt = null;
+    else if (query.read === 'read') filter.readAt = { $ne: null };
+
+    /*
+     * A plain case-insensitive match, not `$text`: one person's inbox is a few
+     * hundred rows at most, already narrowed by the `userId` index, and a
+     * partial word ("contam", "Westbr") should find something. Escaped, so a
+     * bracket or a dot typed into the box is searched for, not obeyed.
+     */
+    if (query.q) {
+      const term = query.q.replace(/^#/, '');
+      const pattern = { $regex: escapeRegex(term), $options: 'i' };
+      filter.$or = [
+        { title: pattern },
+        { body: pattern },
+        ...(/^\d+$/.test(term) ? [{ jobNumber: Number(term) }] : []),
+      ];
+    }
 
     const [rows, total] = await Promise.all([
       NotificationModel.find(filter)
@@ -179,9 +200,7 @@ export const notificationRepository = {
      * first from the database, worst first on the page, is the compromise that
      * matches how somebody actually scans an inbox.
      */
-    const sorted = [...rows].sort(
-      (a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity],
-    );
+    const sorted = [...rows].sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
 
     return {
       data: sorted.map(toNotification),
@@ -554,7 +573,14 @@ export const notificationRepository = {
   async sendsForInvoice(
     invoiceId: string,
     event: string,
-  ): Promise<Array<{ toMasked: string; sentAt: Date; outcome: 'sent' | 'failed' | 'skipped'; detail: string | null }>> {
+  ): Promise<
+    Array<{
+      toMasked: string;
+      sentAt: Date;
+      outcome: 'sent' | 'failed' | 'skipped';
+      detail: string | null;
+    }>
+  > {
     if (!mongoose.isValidObjectId(invoiceId)) return [];
 
     const rows = await OutboundMessageModel.find({
@@ -577,7 +603,9 @@ export const notificationRepository = {
   async sendsForAccount(
     accountId: string,
     limit: number,
-  ): Promise<Array<{ event: string; channel: string; toMasked: string; sentAt: Date; outcome: string }>> {
+  ): Promise<
+    Array<{ event: string; channel: string; toMasked: string; sentAt: Date; outcome: string }>
+  > {
     if (!mongoose.isValidObjectId(accountId)) return [];
 
     const rows = await OutboundMessageModel.find({
@@ -605,6 +633,10 @@ const MAX_SCHEDULED_ATTEMPTS = 3;
  * it. Far longer than any real run: the sweep and the reminders take seconds.
  */
 const ABANDONED_AFTER_MS = 30 * 60_000;
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 /** Mongo's duplicate-key error, whatever wrapper it arrives in. */
 function isDuplicateKey(error: unknown): boolean {

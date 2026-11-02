@@ -66,6 +66,7 @@ const FONT = "Inter, 'Open Sans', ui-sans-serif, system-ui, -apple-system, 'Sego
 
 /** The loader's runtime surface, as much of it as this component uses. */
 interface SortdSupport {
+  close?: () => void;
   onNavigate?: (handler: (target: { path: string; label?: string }) => void) => void;
   setTheme?: (theme: Record<string, string>) => void;
   setReportedFrom?: (location: { url?: string; label?: string }) => void;
@@ -182,7 +183,17 @@ export function SortdWidget({ placement = 'default' }: { placement?: SupportPlac
     script.addEventListener('load', () => {
       window.SortdSupport?.onNavigate?.(({ path }) => {
         // Same-origin paths only; never let an answer send someone off-site.
-        if (path.startsWith('/') && !path.startsWith('//')) void navigateRef.current(path);
+        if (!path.startsWith('/') || path.startsWith('//')) return;
+        void navigateRef.current(path);
+        /*
+         * On a phone the open panel covers the whole screen, and Sortd leaves
+         * it open after a link by design — so "Take me to Pickups" changed the
+         * page out of sight and looked like it did nothing. Below Sortd's own
+         * full-bleed width it is closed, showing the screen just opened; the
+         * conversation is kept and comes back with the bubble. Wider, the
+         * panel sits beside the page, which is visibly changing behind it.
+         */
+        if (window.matchMedia('(width < 40rem)').matches) window.SortdSupport?.close?.();
       });
     });
 

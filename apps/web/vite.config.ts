@@ -319,12 +319,19 @@ export function createViteConfig(surface: ActiveSurface = 'all') {
        *
        * `scope: '/'` still — each surface is now the whole of its own origin.
        *
-       * `registerType: 'autoUpdate'` matters operationally — drivers will never be
-       * asked to update an app, and a driver stuck on a stale build is a support
-       * call from a building site.
+       * `registerType: 'prompt'` — but nobody is ever prompted. Drivers will never
+       * be asked to update an app; `src/pwa/register-sw.ts` applies a waiting
+       * build itself at the next change of screen.
+       *
+       * ⚠️ NOT `autoUpdate`. That mode makes the new worker take over the moment
+       * it installs and reloads the page there and then — under a driver
+       * mid-form — and it only ever looks for a new build when the page loads,
+       * which an installed app left in the background for days never does.
+       * `prompt` keeps the old build whole until this app says the moment is
+       * safe, which is also what keeps its lazy chunks fetchable until then.
        */
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         injectRegister: null, // registered explicitly in src/pwa/register-sw.ts
         devOptions: {
           // Lets the offline path be exercised in `npm run dev`, not only in a

@@ -102,6 +102,20 @@ body[data-support-bubble='hidden'] #sortd-support-root:not([data-open='true']) {
   }
 }
 
+/*
+ * At phone width the loader pins the open panel 16px from the top of the
+ * viewport, on every surface. Installed on an iPhone the page runs under the
+ * status bar (`black-translucent` + `viewport-fit=cover`), so that put the
+ * panel's close button and its "+" under the clock and battery, where a tap
+ * does not land. The inset is 0 in a browser tab, so there it is still 16px.
+ * `body` in front to outrank the loader's later-injected rule.
+ */
+@media (width <= 480px) {
+  body #sortd-support-root .sortd-panel {
+    top: calc(16px + env(safe-area-inset-top));
+  }
+}
+
 /* At phone width the loader pins the open panel to the viewport instead. */
 @media (width <= 480px) {
   body[data-support-placement='above-tab-bar'] #sortd-support-root .sortd-panel {

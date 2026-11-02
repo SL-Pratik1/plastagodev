@@ -61,5 +61,5 @@ void startMocks().then(() => {
    * the two registrations is how one silently wins and the other never
    * activates, which presents as "the offline shell works on some reloads".
    */
-  registerServiceWorker();
+  registerServiceWorker(router);
 });
