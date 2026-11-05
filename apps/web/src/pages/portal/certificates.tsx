@@ -13,7 +13,7 @@ import {
 } from '@/features/portal/queries';
 import { useDocumentTab } from '@/features/documents/use-document-tab';
 import { describeError } from '@/lib/error-message';
-import { formatArea, formatDate, formatWeight } from '@/lib/format';
+import { formatArea, formatDate, formatKilograms } from '@/lib/format';
 
 /**
  * Certificates of Recycling (M5.12 · F52, W84) — Customer Administrator only.
@@ -63,7 +63,7 @@ export function PortalCertificatesPage() {
   const capturesWeight = scope.data?.capturesWeight ?? false;
   const rows = data?.data ?? [];
   const issued = rows.filter((row) => row.state === 'issued');
-  const totalTonnes = issued.reduce((sum, row) => sum + row.tonnesDiverted, 0);
+  const totalKg = issued.reduce((sum, row) => sum + row.kgDiverted, 0);
 
   /*
    * ⚠️ `openTab()` runs BEFORE the await, while the click is still the reason
@@ -118,14 +118,15 @@ export function PortalCertificatesPage() {
       cell: (row) => formatArea(row.areaM2),
     },
     {
-      id: 'tonnesDiverted',
+      id: 'kgDiverted',
       header: 'Diverted',
-      sortKey: 'tonnesDiverted',
+      sortKey: 'kgDiverted',
       numeric: true,
       priority: 'secondary',
       cell: (row) => (
         <span className="block">
-          <span className="block tabular-nums">{formatWeight(row.tonnesDiverted * 1000)}</span>
+          {/* Kilograms, exactly as the certificate prints (Matt, 2 Nov). */}
+          <span className="block tabular-nums">{formatKilograms(row.kgDiverted)}</span>
           {/* Every row here is measured — estimated jobs get no certificate. */}
           <span className="block text-xs text-muted-foreground">Weighed at the tip</span>
         </span>
@@ -205,7 +206,7 @@ export function PortalCertificatesPage() {
         />
         <StatCard
           label="Diverted from landfill"
-          value={totalTonnes > 0 ? formatWeight(totalTonnes * 1000) : '—'}
+          value={totalKg > 0 ? formatKilograms(totalKg) : '—'}
           hint="Measured at the tip"
           tone="positive"
           isPending={isPending}

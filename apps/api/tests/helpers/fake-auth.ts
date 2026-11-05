@@ -1,4 +1,5 @@
 import type { Role, UserStatus } from '@plastago/shared';
+import { BRAND } from './fake-brands.js';
 import type {
   ChallengeRecord,
   CreateChallengeInput,
@@ -46,6 +47,11 @@ export function createFakeRepository() {
   const signedIn: Array<{ userId: string; at: Date }> = [];
   /** The role each SESSION chose to work as — see `setSessionActiveRole`. */
   const sessionRoles = new Map<string, Role | null>();
+  /** Sessions opened with a staff password (2 Nov), by id — see `findSessionState`. */
+  const passwordSessions = new Set<string>();
+  /** Session TOKENS a sign-in marked as password-verified, and ones it ended. */
+  const verifiedTokens: string[] = [];
+  const deletedTokens: string[] = [];
 
   function addUser(input: FakeUserInput = {}): UserRecord {
     const user: UserRecord = {
@@ -62,7 +68,7 @@ export function createFakeRepository() {
       roles: input.roles ?? [input.role ?? 'office-staff'],
       status: input.status ?? 'active',
       jobTitle: 'Tester',
-      brandIds: ['plastago'],
+      brandIds: [BRAND.plastago],
       accountId: null,
       lastSignedInAt: null,
     };
@@ -79,8 +85,26 @@ export function createFakeRepository() {
 
     findUserById: (id: string) => Promise.resolve(users.get(id) ?? null),
 
-    findSessionActiveRole: (sessionId: string) =>
-      Promise.resolve(sessionRoles.get(sessionId) ?? null),
+    findSessionState: (sessionId: string) =>
+      Promise.resolve({
+        activeRole: sessionRoles.get(sessionId) ?? null,
+        passwordVerified: passwordSessions.has(sessionId),
+      }),
+
+    markSessionPasswordVerified: (token: string) => {
+      verifiedTokens.push(token);
+      return Promise.resolve(true);
+    },
+
+    deleteSessionByToken: (token: string) => {
+      deletedTokens.push(token);
+      return Promise.resolve();
+    },
+
+    countRecentDecoys: (identifier: string) =>
+      Promise.resolve(
+        [...challenges.values()].filter((c) => c.decoy && c.identifier === identifier).length,
+      ),
 
     setSessionActiveRole: (sessionId: string, role: Role | null) => {
       sessionRoles.set(sessionId, role);
@@ -106,6 +130,7 @@ export function createFakeRepository() {
         attemptsRemaining: input.attemptsRemaining,
         consumedAt: null,
         decoy: input.decoy,
+        purpose: input.purpose ?? 'sign-in',
       };
       challenges.set(record.challengeId, record);
       sendLog.push(input.identifier);
@@ -167,6 +192,12 @@ export function createFakeRepository() {
     challenges,
     sendLog,
     signedIn,
+    verifiedTokens,
+    deletedTokens,
+    /** Marks a session as opened with a staff password, as a second-factor sign-in would. */
+    verifySession(sessionId: string) {
+      passwordSessions.add(sessionId);
+    },
     /** What one session chose to work as, or `null` for the usual role. */
     sessionRoleOf(sessionId: string): Role | null {
       return sessionRoles.get(sessionId) ?? null;
@@ -196,6 +227,8 @@ export function createFakeRepository() {
 export function createFakeAuth() {
   const emailsSent: Array<{ email: string; type: string }> = [];
   const smsSent: string[] = [];
+  const codesCreated: string[] = [];
+  let sessionsOpened = 0;
   let session: {
     user: { id: string };
     session: { id: string; createdAt: Date; expiresAt: Date };
@@ -222,7 +255,18 @@ export function createFakeAuth() {
       // Better Auth throws on a bad code; the service must treat that as a
       // wrong guess rather than letting it escape as a 500.
       if (body.otp !== VALID_CODE) return Promise.reject(new Error('invalid otp'));
-      return Promise.resolve({ headers: cookieHeaders() });
+      sessionsOpened += 1;
+      return Promise.resolve({
+        headers: cookieHeaders(),
+        // The new session's token — what a second-factor sign-in marks (2 Nov).
+        response: { token: `session-token-${String(sessionsOpened)}` },
+      });
+    },
+
+    /** Server-side code creation, as a trusted-PC sign-in uses — nothing is sent. */
+    createVerificationOTP: ({ body }: { body: { email: string; type: string } }) => {
+      codesCreated.push(body.email);
+      return Promise.resolve(VALID_CODE);
     },
 
     verifyPhoneNumber: ({ body }: { body: { phoneNumber: string; code: string } }) => {
@@ -239,6 +283,7 @@ export function createFakeAuth() {
     api,
     emailsSent,
     smsSent,
+    codesCreated,
     setSession(next: typeof session) {
       session = next;
     },

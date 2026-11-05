@@ -11,8 +11,12 @@ import {
 } from '@plastago/shared';
 import { getAuth } from '../../auth/better-auth.js';
 import { takeOtpCode } from '../../auth/otp-peek.js';
+import { needsPasswordForAnyAccess, rolesForSession } from '../../auth/staff-login-policy.js';
 import { isTestLogin } from '../../auth/test-login.js';
+import { trustThisDevice } from '../../auth/trusted-device.js';
 import { env, revealUnknownIdentifier } from '../../config/env.js';
+import { getMailer } from '../../integrations/messaging.js';
+import { buildUsePasswordEmail } from '../../integrations/password-messages.js';
 import { AppError, isAppError } from '../../lib/app-error.js';
 import { authError } from '../../lib/auth-error.js';
 import { logger } from '../../lib/logger.js';
@@ -93,6 +97,20 @@ export const authService = {
       throw AppError.forbidden('The test login only works for a driver account');
     }
 
+    /*
+     * An office-only account cannot sign in with a code alone (Matt, 2 Nov) —
+     * the session would carry no role at all. So no code is sent; the owner is
+     * emailed where to go instead, and the response is a decoy like any
+     * unknown address's, so the form still says nothing about who is staff.
+     */
+    if (needsPasswordForAnyAccess(user.roles)) {
+      if (revealUnknownIdentifier) {
+        throw authError('PASSWORD_REQUIRED', 'Office accounts sign in with a password');
+      }
+      await sendPasswordHint(user, normalised);
+      return issueDecoy(normalised, channel, ctx);
+    }
+
     await sendCode(normalised, channel);
 
     const now = new Date();
@@ -149,8 +167,74 @@ export const authService = {
     );
   },
 
+  /**
+   * Step two of an office sign-in (2 Nov): the password was right, so email
+   * the code. A `second-factor` challenge — only its code can open a session
+   * with an office role, or earn a trusted PC.
+   *
+   * Called by `passwordService` once the password is proven; never from a route.
+   */
+  async issueSecondFactor(user: UserRecord, ctx: RequestContext): Promise<OtpChallenge> {
+    const email = (user.email ?? '').toLowerCase();
+    if (email === '') throw AppError.conflict('This account has no email to send the code to');
+
+    await assertSendAllowed(email);
+    await sendCode(email, 'email');
+
+    const now = new Date();
+    const challenge = await authRepository.createChallenge({
+      channel: 'email',
+      identifier: email,
+      userId: user.id,
+      sentTo: mask(email, 'email'),
+      ...windowFrom(now),
+      attemptsRemaining: env.OTP_MAX_ATTEMPTS,
+      decoy: false,
+      purpose: 'second-factor',
+      requestIp: ctx.ip,
+      purgeAt: purgeFrom(now),
+    });
+
+    log.info({ userId: user.id, challengeId: challenge.challengeId }, 'second-factor code sent');
+    return { ...toOtpChallenge(challenge, takeOtpCode(email)), purpose: 'second-factor' };
+  },
+
+  /**
+   * An office sign-in on a PC trusted in the last seven days: the password was
+   * right, and the emailed code is skipped (Matt, 2 Nov).
+   *
+   * The session is still Better Auth's own: a code is created server-side —
+   * `createVerificationOTP` sends nothing — and redeemed at once, so the one
+   * sanctioned path mints every session. Called by `passwordService` only.
+   */
+  async signInTrusted(user: UserRecord, ctx: RequestContext): Promise<SignInResult> {
+    const email = (user.email ?? '').toLowerCase();
+    const auth = getAuth();
+
+    const otp = await auth.api.createVerificationOTP({ body: { email, type: 'sign-in' } });
+    const { headers, response } = await auth.api.signInEmailOTP({
+      body: { email, otp },
+      headers: ctx.headers,
+      returnHeaders: true,
+    });
+
+    const signedInAt = new Date();
+    await authRepository.markSessionPasswordVerified(response.token, signedInAt);
+    await authRepository.markSignedIn(user.id, signedInAt);
+    await noteSignIn({ userId: user.id, identifier: email, channel: 'email' }, 'success', ctx);
+
+    log.info({ userId: user.id }, 'signed in on a trusted PC');
+    return {
+      session: buildSession({ ...user, lastSignedInAt: signedInAt.toISOString() }, signedInAt),
+      setCookie: headers.getSetCookie(),
+    };
+  },
+
   /** POST /auth/otp/verify */
-  async verifyCode({ challengeId, code }: OtpVerify, ctx: RequestContext): Promise<SignInResult> {
+  async verifyCode(
+    { challengeId, code, trustDevice }: OtpVerify,
+    ctx: RequestContext,
+  ): Promise<SignInResult> {
     const challenge = await requireLiveChallenge(challengeId);
 
     // Expiry is checked before an attempt is spent: a code that has run out of
@@ -197,14 +281,41 @@ export const authService = {
     }
 
     const signedInAt = new Date();
+
+    /*
+     * A code that followed a correct staff password proves the password too —
+     * the only kind of session that carries an office role (2 Nov). Any other
+     * code keeps the person's other roles only; with none left there is
+     * nothing to sign in to, and the session just opened is ended again.
+     */
+    const secondFactor = challenge.purpose === 'second-factor';
+    if (secondFactor && verified.token) {
+      await authRepository.markSessionPasswordVerified(verified.token, signedInAt);
+    }
+    const effective = effectiveUser(user, secondFactor);
+    if (!effective) {
+      if (verified.token) await authRepository.deleteSessionByToken(verified.token);
+      throw authError('PASSWORD_REQUIRED', 'Office accounts sign in with a password');
+    }
+
     await authRepository.markSignedIn(user.id, signedInAt);
     await noteSignIn(challenge, 'success', ctx);
 
-    log.info({ userId: user.id, role: user.role, channel: challenge.channel }, 'signed in');
+    log.info(
+      { userId: user.id, role: effective.role, channel: challenge.channel, secondFactor },
+      'signed in',
+    );
+
+    // "Trust this PC" is earned only alongside a password — never by a code alone.
+    const trustCookie =
+      secondFactor && trustDevice === true ? [await trustThisDevice(user.id, ctx)] : [];
 
     return {
-      session: buildSession({ ...user, lastSignedInAt: signedInAt.toISOString() }, signedInAt),
-      setCookie: verified.setCookie,
+      session: buildSession(
+        { ...effective, lastSignedInAt: signedInAt.toISOString() },
+        signedInAt,
+      ),
+      setCookie: [...verified.setCookie, ...trustCookie],
     };
   },
 
@@ -227,11 +338,17 @@ export const authService = {
     const user = await authRepository.findUserById(result.user.id);
     if (!user || user.status === 'suspended') return null;
 
-    // The role THIS session chose, if any — see `setActiveRole`.
-    const activeRole = await authRepository.findSessionActiveRole(result.session.id);
+    // The role THIS session chose, if any — see `setActiveRole` — and whether
+    // it was opened with a password, which decides the office roles (2 Nov).
+    const { activeRole, passwordVerified } = await authRepository.findSessionState(
+      result.session.id,
+    );
+
+    const effective = effectiveUser(user, passwordVerified);
+    if (!effective) return null;
 
     return buildSession(
-      user,
+      effective,
       new Date(result.session.createdAt),
       new Date(result.session.expiresAt),
       activeRole,
@@ -269,10 +386,15 @@ export const authService = {
     const result = await auth.api.getSession({ headers: ctx.headers });
     if (!result) throw AppError.unauthenticated('Sign in to continue');
 
-    const user = await authRepository.findUserById(result.user.id);
-    if (!user || user.status === 'suspended') {
+    const found = await authRepository.findUserById(result.user.id);
+    if (!found || found.status === 'suspended') {
       throw AppError.unauthenticated('Sign in to continue');
     }
+
+    // The roles THIS session may use — a code-only session holds no office one (2 Nov).
+    const { passwordVerified } = await authRepository.findSessionState(result.session.id);
+    const user = effectiveUser(found, passwordVerified);
+    if (!user) throw AppError.unauthenticated('Sign in to continue');
 
     /*
      * The one check that matters. `role` arrives from a browser, and a browser
@@ -355,9 +477,9 @@ async function resolveUser(normalised: string, channel: AuthChannel): Promise<Us
  * Never throws: a sign-in must not fail because its own history row could not
  * be written.
  */
-async function noteSignIn(
-  challenge: ChallengeRecord,
-  outcome: 'success' | 'failed-code' | 'expired-code' | 'locked-out',
+export async function noteSignIn(
+  challenge: Pick<ChallengeRecord, 'userId' | 'identifier' | 'channel'>,
+  outcome: 'success' | 'failed-code' | 'expired-code' | 'locked-out' | 'failed-password',
   ctx: RequestContext,
 ): Promise<void> {
   const device = ctx.headers.get('user-agent') ?? '';
@@ -497,27 +619,70 @@ async function verifyWithProvider(
   challenge: ChallengeRecord,
   code: string,
   ctx: RequestContext,
-): Promise<{ setCookie: string[] } | null> {
+): Promise<{ setCookie: string[]; token: string | null } | null> {
   const auth = getAuth();
 
   try {
-    const { headers } =
-      challenge.channel === 'email'
-        ? await auth.api.signInEmailOTP({
-            body: { email: challenge.identifier, otp: code },
-            headers: ctx.headers,
-            returnHeaders: true,
-          })
-        : await auth.api.verifyPhoneNumber({
-            body: { phoneNumber: challenge.identifier, code },
-            headers: ctx.headers,
-            returnHeaders: true,
-          });
+    if (challenge.channel === 'email') {
+      const { headers, response } = await auth.api.signInEmailOTP({
+        body: { email: challenge.identifier, otp: code },
+        headers: ctx.headers,
+        returnHeaders: true,
+      });
+      // The new session's token — how a second-factor sign-in is marked as one.
+      return { setCookie: headers.getSetCookie(), token: response.token };
+    }
 
-    return { setCookie: headers.getSetCookie() };
+    const { headers } = await auth.api.verifyPhoneNumber({
+      body: { phoneNumber: challenge.identifier, code },
+      headers: ctx.headers,
+      returnHeaders: true,
+    });
+    return { setCookie: headers.getSetCookie(), token: null };
   } catch (error) {
     log.debug({ err: error, channel: challenge.channel }, 'code rejected');
     return null;
+  }
+}
+
+/**
+ * The person as THIS session may act (2 Nov): every role once a password is
+ * proven, none of the office ones before — see `auth/staff-login-policy.ts`.
+ * Null when that leaves nothing. An office "main" role falls back to the first
+ * role left, so an allocator who drives lands on the run sheet.
+ */
+function effectiveUser(user: UserRecord, passwordVerified: boolean): UserRecord | null {
+  /*
+   * ⚠️ An INCONSISTENT record — a main role the person does not hold — goes
+   * through untouched, so `buildSession` refuses it as it always has. The
+   * fallback below is for an office role this session may not use, never a
+   * repair of a broken record: "fixing" one would hide a privilege bug.
+   */
+  if (!user.roles.includes(user.role)) return user;
+
+  const roles = rolesForSession(user.roles, passwordVerified);
+  const [first] = roles;
+  if (first === undefined) return null;
+  return { ...user, roles, role: roles.includes(user.role) ? user.role : first };
+}
+
+/**
+ * "Office accounts sign in with a password" — to the owner of an office-only
+ * address that asked for a code alone. At most one an hour: the code form is
+ * public, and must not become a way to fill a staff inbox. Never fails the
+ * request, which has to look like any other address's.
+ */
+async function sendPasswordHint(user: UserRecord, identifier: string): Promise<void> {
+  const email = user.email;
+  if (!email) return;
+
+  try {
+    const since = new Date(Date.now() - 60 * 60 * 1000);
+    if ((await authRepository.countRecentDecoys(identifier, since)) > 0) return;
+    await getMailer().send(buildUsePasswordEmail(email, { name: user.name }));
+    log.info({ userId: user.id }, 'office account asked for a code — sent the password hint');
+  } catch (error) {
+    log.error({ err: error, userId: user.id }, 'could not send the password hint');
   }
 }
 

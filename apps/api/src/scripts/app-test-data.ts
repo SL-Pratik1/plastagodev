@@ -48,6 +48,7 @@ import { fileURLToPath } from 'node:url';
 import mongoose from 'mongoose';
 // Type-only, so it is erased and loads nothing ahead of the environment below.
 import type { ZoneRateInput } from '@plastago/shared';
+import type { LegacyFreightItemKey } from '../domains/freight-items/freight-item.migration.js';
 
 const args = new Set(process.argv.slice(2));
 const LIVE = args.has('--live');
@@ -77,6 +78,8 @@ const { connectMongo, disconnectMongo, isMongoConnected } = await import('../db/
 const { AccountModel, ContactModel } = await import('../domains/accounts/account.model.js');
 const { accountService } = await import('../domains/accounts/account.service.js');
 const { UserModel } = await import('../domains/auth/auth.model.js');
+const { ensureBrand } = await import('../domains/brands/brand.seed.js');
+const { seedFreightItemIds } = await import('../domains/freight-items/freight-item.migration.js');
 const { dispatchService } = await import('../domains/dispatch/dispatch.service.js');
 const { RunModel } = await import('../domains/dispatch/run.model.js');
 const { driverRepository } = await import('../domains/driver/driver.repository.js');
@@ -186,10 +189,11 @@ async function main(): Promise<void> {
 
   if (RESET) await wipe(db, [mainAccount, safety], driver._id);
 
+  const freightItems = await seedFreightItemIds();
   let created = 0;
   for (const date of DATES) {
     const jobIds: string[] = [];
-    for (const draft of draftsFor(date, place._id, mainAccount, safety)) {
+    for (const draft of draftsFor(date, place._id, mainAccount, safety, freightItems)) {
       const job = await jobService.create(draft, caller);
       jobIds.push(job.id);
       created += 1;
@@ -227,16 +231,14 @@ async function addMissingPrices(caller: { roles: readonly ['super-admin']; accou
   for (const zone of zones) {
     const current = await settingsRepository.resolveRate('default', zone.id, PRICE_FROM);
     if (current) {
-      // Every figure carried over, the fixed weight charge and hook bins included.
+      // Every figure carried over, the fixed weight charge and set-price items included.
       rates.push({
         zoneId: zone.id,
         serviceCharge: current.serviceCharge,
         ratePerM2: current.ratePerM2,
         weightChargeKind: current.weightChargeKind,
         fixedWeightCharge: current.fixedWeightCharge,
-        hookBin5: current.hookBin5,
-        hookBin10: current.hookBin10,
-        hookBin15: current.hookBin15,
+        itemPrices: await settingsRepository.itemPricesOf(current.zoneRateId),
       });
     } else {
       const standard = STANDARD_PRICES[zone.slug] ?? STANDARD_PRICES.sydney;
@@ -245,9 +247,7 @@ async function addMissingPrices(caller: { roles: readonly ['super-admin']; accou
         ...(standard as { serviceCharge: string; ratePerM2: string }),
         weightChargeKind: 'per-m2',
         fixedWeightCharge: null,
-        hookBin5: null,
-        hookBin10: null,
-        hookBin15: null,
+        itemPrices: [],
       });
       missing.push(`${zone.label} ($${standard?.serviceCharge} + $${standard?.ratePerM2}/m²)`);
     }
@@ -292,7 +292,7 @@ async function pickPlace() {
           zoneId: String(place.zoneId),
           expectedAreaM2: 120,
           bagCount: 10,
-          freightItem: 'plasterboard-bagged',
+          freightItemId: (await seedFreightItemIds())['plasterboard-bagged'],
           onDate,
         });
       }
@@ -331,7 +331,7 @@ async function ensureAccount(
       legalName: spec.name,
       abn: spec.abn,
       accountType: 'builder',
-      brandId: 'plastago',
+      brandId: await ensureBrand('PlastaGo'),
       rateCardId: 'default',
       // Two brakes on billing: no invoice can be sent without a PO number.
       poPolicy: 'required-before-invoice',
@@ -344,7 +344,8 @@ async function ensureAccount(
       sendInvitation: false,
       notes: NOTE,
       receivesCertificates: false,
-      certificateEmail: '',
+      certificateDelivery: 'email',
+      certificateEmails: [],
     },
     { name: ACTOR },
   );
@@ -397,7 +398,7 @@ async function ensureTruck(driverName: string, caller: { userId: string; name: s
   await vehicleService.assignDriver(String(truck._id), driverName, caller);
 }
 
-function draftBase(readyDate: string, placeId: string) {
+function draftBase(readyDate: string, placeId: string, items: Record<LegacyFreightItemKey, string>) {
   return {
     lotNumber: '',
     placeId,
@@ -413,7 +414,7 @@ function draftBase(readyDate: string, placeId: string) {
     purchaseOrderId: null,
     readyDate,
     serviceLevel: 'standard' as const,
-    freightItem: 'plasterboard-bagged' as const,
+    freightItemId: items['plasterboard-bagged'],
     expectedAreaM2: 0,
     bagCount: 0,
     notes: NOTE,
@@ -421,8 +422,14 @@ function draftBase(readyDate: string, placeId: string) {
 }
 
 /** The five jobs of one day — each one there to exercise a different screen. */
-function draftsFor(date: string, placeId: mongoose.Types.ObjectId, main: string, safety: string): JobDraft[] {
-  const base = draftBase(date, String(placeId));
+function draftsFor(
+  date: string,
+  placeId: mongoose.Types.ObjectId,
+  main: string,
+  safety: string,
+  items: Record<LegacyFreightItemKey, string>,
+): JobDraft[] {
+  const base = draftBase(date, String(placeId), items);
   const day = date.slice(8);
   return [
     {
@@ -469,7 +476,7 @@ function draftsFor(date: string, placeId: mongoose.Types.ObjectId, main: string,
       siteName: `APP TEST ${day}/4 – Contamination`,
       addressLine: '4 Test Street',
       craneAvailable: false,
-      freightItem: 'plasterboard-hand-load',
+      freightItemId: items['plasterboard-hand-load'],
       expectedAreaM2: 90,
       bagCount: 0,
       notes: `${NOTE}\nJob 4: raise a contamination report with evidence photos.`,

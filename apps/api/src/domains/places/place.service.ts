@@ -1,4 +1,11 @@
-import type { LocatedPlaceWrite, Place, PlaceWrite, Role } from '@plastago/shared';
+import type {
+  AddressDetails,
+  AddressSuggestions,
+  LocatedPlaceWrite,
+  Place,
+  PlaceWrite,
+  Role,
+} from '@plastago/shared';
 import { getMapsProvider } from '../../integrations/maps.js';
 import { AppError } from '../../lib/app-error.js';
 import { logger } from '../../lib/logger.js';
@@ -26,6 +33,39 @@ export interface Caller {
 export const placeService = {
   async search(query: string): Promise<Place[]> {
     return placeRepository.search(query);
+  },
+
+  /**
+   * Street addresses matching what has been typed (Matt, 2 Nov).
+   *
+   * `available: false` only when no provider is configured, so the browser
+   * stops asking. A failed call to a configured one is just "no suggestions":
+   * the box keeps working as plain text either way.
+   */
+  async suggestAddresses(input: string, sessionToken: string): Promise<AddressSuggestions> {
+    const maps = getMapsProvider();
+    if (maps.name === 'off') return { available: false, suggestions: [] };
+
+    const suggestions = await maps.suggestAddresses({ input, sessionToken });
+    return { available: true, suggestions: suggestions ?? [] };
+  },
+
+  /**
+   * A picked suggestion, with the serviced suburb it falls in.
+   *
+   * ⚠️ The suburb is matched against the register, exactly like the picker —
+   * never trusted from Google — because the place carries the zone and the
+   * zone the price. A retired suburb counts as not serviced, as it does for
+   * any new booking (see `require`). Null when it cannot be looked up.
+   */
+  async lookUpAddress(id: string, sessionToken: string): Promise<AddressDetails | null> {
+    const parts = await getMapsProvider().lookUpAddress({ id, sessionToken });
+    if (!parts) return null;
+
+    const match = await placeRepository.findBySuburb(parts.suburb, parts.postcode);
+    const place = match && !(await placeRepository.isArchived(match.id)) ? match : null;
+
+    return { ...parts, place };
   },
 
   /**

@@ -91,42 +91,13 @@ const settingsSchema = new Schema(
      * a second PO that may take three months.
      */
     splitAdditionalCharges: { type: Boolean, required: true, default: true },
-    defaultPaymentTermsDays: { type: Number, required: true, min: 0, max: 90, default: 7 },
-
-    /**
-     * Printed in front of every invoice number — "PGA-104312" (Matt, 7:07).
-     *
-     * ⚠️ Presentation only. The stored number is a bare sequence that Xero
-     * matches on, so changing this must renumber nothing.
-     */
-    invoiceNumberPrefix: { type: String, required: false, default: '', trim: true },
 
     /*
-     * ── What the invoice PDF prints besides the invoice (M7.5) ───────────
-     *
-     * All optional, all defaulting to empty. The renderer omits an empty field
-     * rather than substituting a placeholder: a document that went to a
-     * builder saying "Company Name Here" is worse than one with a gap.
-     *
-     * ⚠️ `logoKey` is a STORAGE KEY, not a URL. The renderer reads the bytes
-     * through `StorageProvider.get`, so producing an invoice never depends on
-     * a public bucket or on a signed URL that may have expired.
+     * ⚠️ The letterhead moved to the BRAND (2 Nov): company name, ABN, address,
+     * phone, email, logo, bank details, invoice prefix, default payment terms,
+     * terms wording, footer and the GBCA badge. One set per brand, not one set
+     * for every brand. `migrateBrands` copied them over and unset them here.
      */
-    logoKey: { type: String, required: false, default: '', trim: true },
-    companyName: { type: String, required: false, default: '', trim: true },
-    /** Absent means the document is not a valid tax invoice over $82.50. */
-    companyAbn: { type: String, required: false, default: '', trim: true },
-    companyAddress: { type: String, required: false, default: '', trim: true },
-    companyPhone: { type: String, required: false, default: '', trim: true },
-    companyEmail: { type: String, required: false, default: '', trim: true },
-
-    termsText: { type: String, required: false, default: '' },
-    footerText: { type: String, required: false, default: '' },
-    bankBsb: { type: String, required: false, default: '' },
-    bankAccount: { type: String, required: false, default: '' },
-    /** A BSB and number with no account name is a payment that bounces back. */
-    bankAccountName: { type: String, required: false, default: '', trim: true },
-    showGbcaBadge: { type: Boolean, required: true, default: false },
 
     /*
      * ── The certificate signature block (M9.5 · F52) ────────────────────
@@ -313,10 +284,10 @@ const zoneRateSchema = new Schema(
      */
     weightChargeKind: { type: String, enum: WEIGHT_CHARGE_KINDS, default: 'per-m2' },
     fixedWeightCharge: { type: Schema.Types.Decimal128, default: null },
-    /** Each hook bin's set price in this zone. Null: this card does not offer it. */
-    hookBin5: { type: Schema.Types.Decimal128, default: null },
-    hookBin10: { type: Schema.Types.Decimal128, default: null },
-    hookBin15: { type: Schema.Types.Decimal128, default: null },
+    /*
+     * The three hook-bin columns that were here are now rows in
+     * `freightitemprices` (Matt, 2 Nov) — see `freight-item.migration.ts`.
+     */
 
     /**
      * The window this row prices, inclusive at both ends.
@@ -370,6 +341,37 @@ zoneRateSchema.index(
 );
 
 export const ZoneRateModel = model('ZoneRate', zoneRateSchema);
+
+export const FREIGHT_ITEM_PRICES_COLLECTION = 'freightitemprices';
+
+/**
+ * A set-price freight item's price in one zone of one schedule (Matt, 2 Nov).
+ *
+ * Hangs off the zone-rate ROW rather than the card and zone, so it is dated
+ * exactly as the row is: issuing a new schedule writes new rows and new
+ * prices, and nothing that priced a job is ever changed. Replaces the three
+ * hook-bin columns that used to sit on the row itself.
+ *
+ * No row, or $0.00: this card does not offer the item in this zone.
+ */
+const freightItemPriceSchema = new Schema(
+  {
+    /** REFERENCE → `zonerates._id`. */
+    zoneRateId: { type: Schema.Types.ObjectId, required: true, ref: 'ZoneRate' },
+    /** REFERENCE → `freightitems._id`. */
+    freightItemId: { type: Schema.Types.ObjectId, required: true, ref: 'FreightItem' },
+    price: { type: Schema.Types.Decimal128, required: true },
+  },
+  { collection: FREIGHT_ITEM_PRICES_COLLECTION, timestamps: true, versionKey: false },
+);
+
+/** One price per item per row — the read assumes it, so the index enforces it. */
+freightItemPriceSchema.index(
+  { zoneRateId: 1, freightItemId: 1 },
+  { unique: true, name: 'zone_rate_item_unique' },
+);
+
+export const FreightItemPriceModel = model('FreightItemPrice', freightItemPriceSchema);
 
 /**
  * The chargeable extras (M6.5–M6.7) — contamination, futile, extra load time.
@@ -436,7 +438,8 @@ const invoiceTemplateSchema = new Schema(
   {
     _id: { type: String },
     name: { type: String, required: true, trim: true },
-    brandId: { type: String, required: true, ref: 'Brand' },
+    /** REFERENCE → `brands._id`. Whose letterhead the template prints. */
+    brandId: { type: Schema.Types.ObjectId, required: true, ref: 'Brand' },
     /** Whether it prints kg alongside m² — depends on the account's capture mode. */
     showsWeight: { type: Boolean, required: true, default: false },
     /** Which shipped drawing renders it. See `INVOICE_LAYOUTS`. */

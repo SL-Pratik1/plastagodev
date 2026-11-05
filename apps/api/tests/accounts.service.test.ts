@@ -1,4 +1,5 @@
-import { AccountListItemSchema, AccountSchema } from '@plastago/shared';
+import { BRAND } from './helpers/fake-brands.js';
+import { AccountListItemSchema, AccountSchema, CertificateEmailsSchema } from '@plastago/shared';
 import { SEED_ZONES, ZONE } from './helpers/fake-settings.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountDraft, Role } from '@plastago/shared';
@@ -52,6 +53,12 @@ vi.mock('../src/domains/portal/supervisor.repository.js', () => ({
  * itself is testable.
  */
 let knownRateCards = new Set<string>(['default', 'tier-1', 'clarendon-domaine']);
+
+// Brands are records now (2 Nov): creating an account checks its brand exists and trades.
+vi.mock('../src/domains/brands/brand.repository.js', async () => {
+  const { createFakeBrandRepository } = await import('./helpers/fake-brands.js');
+  return { brandRepository: createFakeBrandRepository().repository };
+});
 
 vi.mock('../src/domains/settings/settings.repository.js', () => ({
   settingsRepository: {
@@ -163,7 +170,7 @@ function draft(overrides: Partial<AccountDraft> = {}): AccountDraft {
     legalName: 'Acme Plastering Pty Ltd',
     abn: '12345678901',
     accountType: 'contractor',
-    brandId: 'plastago',
+    brandId: BRAND.plastago,
     rateCardId: 'tier-1',
     poPolicy: 'not-required',
     captureMode: 'area-only',
@@ -174,7 +181,8 @@ function draft(overrides: Partial<AccountDraft> = {}): AccountDraft {
     sendInvitation: false,
     notes: '',
     receivesCertificates: false,
-    certificateEmail: '',
+    certificateDelivery: 'email',
+    certificateEmails: [],
     ...overrides,
   };
 }
@@ -583,25 +591,54 @@ describe('the risk assessment rule', () => {
  * Matt, 21 Oct: certificates go "only to certain customers". A certificate
  * states weighed tonnes and is emailed, so the tick needs both.
  */
+/*
+ * Matt, 2 Nov — several certificate addresses, typed in the one box the forms
+ * already had. The schema is what turns the text into the list.
+ */
+describe('the certificate addresses box', () => {
+  it('reads commas, semicolons and spaces, lowercases, and drops repeats', () => {
+    expect(
+      CertificateEmailsSchema.parse('ESG@Acme.com.au, pm@acme.com.au;site@acme.com.au esg@acme.com.au'),
+    ).toEqual(['esg@acme.com.au', 'pm@acme.com.au', 'site@acme.com.au']);
+    expect(CertificateEmailsSchema.parse('')).toEqual([]);
+    expect(CertificateEmailsSchema.parse(['A@B.com.au'])).toEqual(['a@b.com.au']);
+  });
+
+  it('names the address that is wrong, on the field', () => {
+    const result = CertificateEmailsSchema.safeParse('esg@acme.com.au, not-an-email');
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0]).toMatchObject({ path: [], message: '“not-an-email” is not a valid email address' });
+  });
+
+  it('takes five at most', () => {
+    const six = Array.from({ length: 6 }, (_, i) => `p${String(i)}@acme.com.au`).join(', ');
+    expect(CertificateEmailsSchema.safeParse(six).error?.issues[0]?.message).toContain('Up to 5');
+  });
+});
+
 describe('receives certificates (21 Oct)', () => {
-  it('saves the tick and where certificates go', async () => {
+  it('saves the tick, how they are delivered and every address they go to', async () => {
     await accountService.create(
       draft({
         captureMode: 'area-and-weight',
         receivesCertificates: true,
-        certificateEmail: 'ESG@Acme.com.au',
+        certificateDelivery: 'email',
+        certificateEmails: ['esg@acme.com.au', 'pm@acme.com.au'],
       }),
     );
 
     expect(repo.lastCreate).toMatchObject({
       receivesCertificates: true,
-      certificateEmail: 'esg@acme.com.au',
+      certificateDelivery: 'email',
+      certificateEmails: ['esg@acme.com.au', 'pm@acme.com.au'],
     });
   });
 
   it('refuses the tick on an m²-only account, naming the capture mode', async () => {
     const error = await accountService
-      .create(draft({ captureMode: 'area-only', receivesCertificates: true, certificateEmail: 'esg@acme.com.au' }))
+      .create(
+        draft({ captureMode: 'area-only', receivesCertificates: true, certificateEmails: ['esg@acme.com.au'] }),
+      )
       .then(() => null)
       .catch((caught: unknown) => caught);
 
@@ -610,13 +647,27 @@ describe('receives certificates (21 Oct)', () => {
     expect(repo.lastCreate).toBeNull();
   });
 
-  it('refuses the tick with nowhere to send certificates', async () => {
+  it('refuses emailed certificates with nowhere to send them', async () => {
     const error = await accountService
-      .create(draft({ captureMode: 'area-and-weight', receivesCertificates: true, certificateEmail: '' }))
+      .create(draft({ captureMode: 'area-and-weight', receivesCertificates: true, certificateEmails: [] }))
       .then(() => null)
       .catch((caught: unknown) => caught);
 
-    expect((error as { issues?: { path: string }[] }).issues?.map((issue) => issue.path)).toEqual(['certificateEmail']);
+    expect((error as { issues?: { path: string }[] }).issues?.map((issue) => issue.path)).toEqual(['certificateEmails']);
+  });
+
+  /* Matt, 2 Nov — certificate delivery options. */
+  it('accepts a PORTAL-ONLY customer with no address — nothing is sent to them', async () => {
+    await accountService.create(
+      draft({
+        captureMode: 'area-and-weight',
+        receivesCertificates: true,
+        certificateDelivery: 'portal',
+        certificateEmails: [],
+      }),
+    );
+
+    expect(repo.lastCreate).toMatchObject({ receivesCertificates: true, certificateDelivery: 'portal' });
   });
 
   it('refuses ticking it on an existing m²-only account, pointing at the tick', async () => {
@@ -634,7 +685,7 @@ describe('receives certificates (21 Oct)', () => {
           postcode: '',
           accountsContactName: '',
           accountsContactEmail: '',
-          certificateEmail: 'esg@old.com.au',
+          certificateEmails: ['esg@old.com.au'],
           receivesCertificates: true,
           notes: '',
         },

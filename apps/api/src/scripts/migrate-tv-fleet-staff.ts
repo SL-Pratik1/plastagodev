@@ -12,12 +12,13 @@
  */
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { BrandId, Role } from '@plastago/shared';
+import type { Role } from '@plastago/shared';
 import { connectMongo, disconnectMongo, isMongoConnected } from '../db/mongo.js';
 import { vehicleRepository } from '../domains/fleet/vehicle.repository.js';
 import { userRepository } from '../domains/users/user.repository.js';
 import { UserModel } from '../domains/auth/auth.model.js';
 import { VehicleModel } from '../domains/fleet/vehicle.model.js';
+import { ensureBrand } from '../domains/brands/brand.seed.js';
 import { assertTargetMatchesConnection, parseMigrationCli } from './transvirtual/cli.js';
 import { MigrationReport } from './transvirtual/report.js';
 import { assertColumns, readGridDump } from './transvirtual/source-reader.js';
@@ -165,7 +166,7 @@ async function migrateStaff(inputDir: string, dryRun: boolean, report: Migration
       role,
       roles: [role],
       jobTitle: null,
-      brandIds: ['plastago'] as BrandId[],
+      brandIds: [await ensureBrand('PlastaGo')],
       accountId: null,
       notes: '',
     };

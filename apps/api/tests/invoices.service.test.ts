@@ -9,6 +9,7 @@ import {
 } from './helpers/fake-outbound.js';
 import { createFakeInvoiceRepository } from './helpers/fake-invoices.js';
 import { createFakeSettingsRepository } from './helpers/fake-settings.js';
+import { BRAND, createFakeBrandRepository } from './helpers/fake-brands.js';
 
 /**
  * Invoicing (M7).
@@ -26,11 +27,13 @@ import { createFakeSettingsRepository } from './helpers/fake-settings.js';
 
 let invoices: ReturnType<typeof createFakeInvoiceRepository>;
 let settings: ReturnType<typeof createFakeSettingsRepository>;
+/** The letterhead each invoice is checked against — per brand since 2 Nov. */
+let brands: ReturnType<typeof createFakeBrandRepository>;
 
 const ACCOUNT = {
   id: 'acc0000000000000000000a1',
   name: 'Clarendon Homes',
-  brandId: 'plastago' as const,
+  brandId: BRAND.plastago,
   poPolicy: 'required-before-invoice' as 'required-before-invoice' | 'not-required',
   paymentTermsDays: 7,
   status: 'active' as const,
@@ -65,6 +68,8 @@ const JOB = {
   id: 'job0000000000000000000j1',
   jobNumber: 61_314,
   accountId: ACCOUNT.id,
+  /** Whose letterhead the completion invoice is checked against (2 Nov). */
+  brandId: ACCOUNT.brandId,
   status: 'completed' as string,
   poNumber: 'PO-88213' as string | null,
   /** What the job's rollup already records — null until it is first invoiced. */
@@ -120,6 +125,12 @@ vi.mock('../src/domains/settings/settings.repository.js', () => ({
 vi.mock('../src/domains/accounts/account.repository.js', () => ({
   accountRepository: {
     findById: () => Promise.resolve({ ...ACCOUNT }),
+  },
+}));
+
+vi.mock('../src/domains/brands/brand.repository.js', () => ({
+  get brandRepository() {
+    return brands.repository;
   },
 }));
 
@@ -184,7 +195,9 @@ const unrenderable = new Set<string>();
 
 vi.mock('../src/domains/invoices/invoice-render.service.js', () => ({
   invoiceRenderService: {
-    context: () => Promise.resolve({ branding: {}, invoiceNumberPrefix: 'PGA-', logo: null }),
+    context: () => Promise.resolve({ brands: new Map() }),
+    numberLabel: (invoice: { invoiceNumber: number }) =>
+      Promise.resolve(`PGA-${String(invoice.invoiceNumber)}`),
     render: (invoice: { id: string }) => {
       if (unrenderable.has(invoice.id)) {
         return Promise.reject(new Error('No invoice template is configured'));
@@ -284,6 +297,7 @@ const EXTRA_BAGS_CHARGE = {
 beforeEach(() => {
   invoices = createFakeInvoiceRepository();
   settings = createFakeSettingsRepository();
+  brands = createFakeBrandRepository();
   charges = [...BASE_CHARGES];
   invoiceStatusWrites = [];
   ACCOUNT.poPolicy = 'required-before-invoice';
@@ -1183,11 +1197,12 @@ describe('resending an invoice (21 Oct)', () => {
 describe('the business details a tax invoice must show (29 Oct)', () => {
   it('will not send while the ABN is missing, and says where to add it', async () => {
     const draft = invoices.seed({ status: 'draft' });
-    (await settings.repository.get()).invoicing.companyAbn = '';
+    // The INVOICE's brand is what is checked — per brand since 2 Nov.
+    brands.rows.get(BRAND.plastago)!.abn = '';
 
     await expect(invoiceService.send([draft.id], OFFICE)).rejects.toMatchObject({
       status: 409,
-      message: expect.stringContaining('Your business'),
+      message: expect.stringContaining('Settings → Brands'),
     });
     expect(invoices.all.find((invoice) => invoice.id === draft.id)?.status).toBe('draft');
     expect(sentMessages).toHaveLength(0);

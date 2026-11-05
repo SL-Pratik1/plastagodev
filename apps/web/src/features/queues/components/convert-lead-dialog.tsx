@@ -3,14 +3,16 @@ import {
   AbnSchema,
   ACCOUNT_TYPE_DESCRIPTIONS,
   ACCOUNT_TYPE_LABELS,
-  BRAND_LABELS,
   CAPTURE_MODES,
   CAPTURE_MODE_LABELS,
+  CERTIFICATE_DELIVERIES,
+  CERTIFICATE_DELIVERY_LABELS,
+  CertificateEmailsSchema,
   PO_POLICIES,
   PO_POLICY_LABELS,
   type AccountType,
-  type BrandId,
   type CaptureMode,
+  type CertificateDelivery,
   type PoPolicy,
   type Zone,
 } from '@plastago/shared';
@@ -30,7 +32,7 @@ import {
 import { SproutIcon } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
-import { CONFIGURED_BRAND_IDS, IS_MULTI_BRAND } from '@/config/brands';
+import { useActiveBrands } from '@/features/brands/queries';
 import { useRateCardOptions, useSelectableZones } from '@/features/lookups/queries';
 import { useLeadConvert } from '@/features/queues/queries';
 import { normaliseAbnInput } from '@/lib/format';
@@ -73,7 +75,11 @@ const FIELDS: Record<string, { label: string; inputId: string }> = {
   accountsContactName: { label: 'Accounts contact', inputId: 'convert-contact-name' },
   accountsContactEmail: { label: 'Invoices emailed to', inputId: 'convert-contact-email' },
   receivesCertificates: { label: 'Receives certificates', inputId: 'convert-certificates' },
-  certificateEmail: { label: 'Certificates emailed to', inputId: 'convert-certificate-email' },
+  certificateDelivery: {
+    label: 'How certificates reach them',
+    inputId: 'convert-certificate-delivery',
+  },
+  certificateEmails: { label: 'Certificates emailed to', inputId: 'convert-certificate-email' },
 };
 
 /** One rejected field, ready to list. */
@@ -134,7 +140,8 @@ interface ConvertForm {
   abn: string;
   /** Empty until chosen — see `ConvertLeadDialog`. Never defaulted. */
   accountType: AccountType | '';
-  brandId: BrandId;
+  /** '' until the brands load, then the first trading brand — see `ConvertLeadDialog`. */
+  brandId: string;
   /*
    * A plain `string`, not `RateCardId | ''`.
    *
@@ -155,7 +162,10 @@ interface ConvertForm {
   sendInvitation: boolean;
   /** Matt, 21 Oct — certificates go "only to certain customers". */
   receivesCertificates: boolean;
-  certificateEmail: string;
+  /** Matt, 2 Nov — emailed, or only in their portal. */
+  certificateDelivery: CertificateDelivery;
+  /** One box, comma-separated. */
+  certificateEmails: string;
 }
 
 /**
@@ -209,7 +219,7 @@ export function ConvertLeadDialog({
     legalName: lead.companyName,
     abn: '',
     accountType: '',
-    brandId: 'plastago',
+    brandId: '',
     rateCardId: '',
     poPolicy: 'not-required',
     captureMode: 'area-only',
@@ -235,7 +245,8 @@ export function ConvertLeadDialog({
     notes: '',
     sendInvitation: true,
     receivesCertificates: false,
-    certificateEmail: '',
+    certificateDelivery: 'email',
+    certificateEmails: '',
   }));
   const [errors, setErrors] = useState<Record<string, string>>({});
   /**
@@ -248,6 +259,33 @@ export function ConvertLeadDialog({
    * this form does not have.
    */
   const [failure, setFailure] = useState<Failure | null>(null);
+
+  /*
+   * The brand (2 Nov): the first trading brand once the list has loaded, and
+   * its payment terms as the starting value — unless the terms were already
+   * typed. Adjusted during render rather than in an effect, guarded by the
+   * empty brand, so it happens exactly once and never cascades a second pass.
+   */
+  const activeBrands = useActiveBrands();
+  const [termsTyped, setTermsTyped] = useState(false);
+  const firstBrand = activeBrands[0];
+  if (form.brandId === '' && firstBrand) {
+    setForm((current) => ({
+      ...current,
+      brandId: firstBrand.id,
+      paymentTermsDays: termsTyped ? current.paymentTermsDays : String(firstBrand.paymentTermsDays),
+    }));
+  }
+
+  const chooseBrand = (id: string) => {
+    const brand = activeBrands.find((candidate) => candidate.id === id);
+    setForm((current) => ({
+      ...current,
+      brandId: id,
+      paymentTermsDays:
+        brand && !termsTyped ? String(brand.paymentTermsDays) : current.paymentTermsDays,
+    }));
+  };
 
   const set = <TKey extends keyof ConvertForm>(key: TKey, value: ConvertForm[TKey]) => {
     setForm((current) => ({ ...current, [key]: value }));
@@ -285,6 +323,9 @@ export function ConvertLeadDialog({
     if (!form.rateCardId) {
       next.rateCardId = 'Choose the rate card. Every invoice for this customer is priced from it.';
     }
+    if (form.brandId === '') {
+      next.brandId = 'Choose the brand this customer trades with.';
+    }
     if (!form.accountType) {
       next.accountType =
         'Choose builder or contractor. It decides whether they get site supervisors and which booking form they see.';
@@ -295,7 +336,7 @@ export function ConvertLeadDialog({
     }
     const terms = Number(form.paymentTermsDays);
     if (!Number.isInteger(terms) || terms < 0 || terms > 90) {
-      next.paymentTermsDays = 'Whole days, 0 to 90. Their standard is 7.';
+      next.paymentTermsDays = 'Whole days, 0 to 90.';
     }
 
     const contactName = form.accountsContactName.trim();
@@ -316,16 +357,27 @@ export function ConvertLeadDialog({
         'There is nowhere to send the welcome email. Add an address, or untick it below.';
     }
 
-    // The same rule the API applies: a certificate is weighed, and it is emailed.
-    const certificateEmail = form.certificateEmail.trim();
+    /*
+     * The same rules the API applies: a certificate is weighed, and an emailed
+     * one needs somewhere to go. The addresses are parsed by the shared schema,
+     * so this box and the API split and check them identically.
+     */
+    const parsedEmails = CertificateEmailsSchema.safeParse(
+      form.receivesCertificates ? form.certificateEmails : '',
+    );
+    const certificateEmails = parsedEmails.success ? parsedEmails.data : [];
     if (form.receivesCertificates && form.captureMode !== 'area-and-weight') {
       next.captureMode =
         'Certificates need m² and kg — choose m² + kg, or untick Receives certificates.';
     }
-    if (form.receivesCertificates && certificateEmail === '') {
-      next.certificateEmail = 'Add the email certificates go to, or untick Receives certificates.';
-    } else if (certificateEmail !== '' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(certificateEmail)) {
-      next.certificateEmail = 'Enter a valid email address.';
+    if (!parsedEmails.success) {
+      next.certificateEmails = parsedEmails.error.issues[0]?.message ?? 'Check the addresses.';
+    } else if (
+      form.receivesCertificates &&
+      form.certificateDelivery === 'email' &&
+      certificateEmails.length === 0
+    ) {
+      next.certificateEmails = 'Add where certificates are emailed, or choose Portal only.';
     }
 
     setErrors(next);
@@ -368,7 +420,8 @@ export function ConvertLeadDialog({
           notes: form.notes.trim(),
           sendInvitation: form.sendInvitation,
           receivesCertificates: form.receivesCertificates,
-          certificateEmail: form.receivesCertificates ? certificateEmail : '',
+          certificateDelivery: form.certificateDelivery,
+          certificateEmails,
         },
       });
 
@@ -611,20 +664,30 @@ export function ConvertLeadDialog({
             )}
           </Field>
 
-          {/* One configured brand is not a choice, so the form submits its default. */}
-          {IS_MULTI_BRAND && (
-            <Field id="convert-brand" label="Brand" hint="Which brand services them.">
+          {/*
+            One trading brand is not a choice, so the form submits it. Shown
+            regardless when the server refused it, so the error is never hidden.
+          */}
+          {(activeBrands.length > 1 || errors.brandId) && (
+            <Field
+              id="convert-brand"
+              label="Brand"
+              hint="Which brand services them."
+              error={errors.brandId}
+            >
               {(control) => (
                 <Select
                   {...control}
                   value={form.brandId}
                   onChange={(event) => {
-                    set('brandId', event.target.value as BrandId);
+                    chooseBrand(event.target.value);
+                    set('brandId', event.target.value);
                   }}
                 >
-                  {CONFIGURED_BRAND_IDS.map((id) => (
-                    <option key={id} value={id}>
-                      {BRAND_LABELS[id]}
+                  {form.brandId === '' && <option value="">Choose a brand</option>}
+                  {activeBrands.map((brand) => (
+                    <option key={brand.id} value={brand.id}>
+                      {brand.name}
                     </option>
                   ))}
                 </Select>
@@ -724,7 +787,7 @@ export function ConvertLeadDialog({
               label="Payment terms (days)"
               required
               error={errors.paymentTermsDays}
-              hint="Their standard is 7-day EFT."
+              hint="Starts at the brand's standard terms."
             >
               {(control) => (
                 <Input
@@ -734,6 +797,7 @@ export function ConvertLeadDialog({
                   max={90}
                   value={form.paymentTermsDays}
                   onChange={(event) => {
+                    setTermsTyped(true);
                     set('paymentTermsDays', event.target.value);
                   }}
                 />
@@ -847,33 +911,60 @@ export function ConvertLeadDialog({
             <div>
               <Label htmlFor="convert-certificates">Receives certificates</Label>
               <p className="text-xs text-muted-foreground">
-                A Certificate of Recycling is issued and emailed after each crane-weighed pickup.
-                Needs m² + kg and a certificate email.
+                A Certificate of Recycling is issued after each crane-weighed pickup. Needs m² + kg.
               </p>
             </div>
           </div>
 
           {form.receivesCertificates && (
-            <Field
-              id="convert-certificate-email"
-              label="Certificates emailed to"
-              required
-              error={errors.certificateEmail}
-              hint="Often a sustainability or ESG mailbox, not accounts."
-            >
-              {(control) => (
-                <Input
-                  {...control}
-                  type="email"
-                  inputMode="email"
-                  value={form.certificateEmail}
-                  placeholder="esg@company.com.au"
-                  onChange={(event) => {
-                    set('certificateEmail', event.target.value);
-                  }}
-                />
-              )}
-            </Field>
+            <>
+              {/* Matt, 2 Nov — some customers only want them in the portal. */}
+              <Field
+                id="convert-certificate-delivery"
+                label="How certificates reach them"
+                error={errors.certificateDelivery}
+              >
+                {(control) => (
+                  <Select
+                    {...control}
+                    value={form.certificateDelivery}
+                    onChange={(event) => {
+                      set('certificateDelivery', event.target.value as CertificateDelivery);
+                    }}
+                  >
+                    {CERTIFICATE_DELIVERIES.map((delivery) => (
+                      <option key={delivery} value={delivery}>
+                        {CERTIFICATE_DELIVERY_LABELS[delivery]}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+              </Field>
+
+              <Field
+                id="convert-certificate-email"
+                label="Certificates emailed to"
+                required={form.certificateDelivery === 'email'}
+                error={errors.certificateEmails}
+                hint={
+                  form.certificateDelivery === 'email'
+                    ? 'Separate several with commas. Often a sustainability or ESG mailbox, not accounts.'
+                    : 'Optional — used only if you resend one. Separate several with commas.'
+                }
+              >
+                {(control) => (
+                  <Input
+                    {...control}
+                    inputMode="email"
+                    value={form.certificateEmails}
+                    placeholder="esg@company.com.au, site@company.com.au"
+                    onChange={(event) => {
+                      set('certificateEmails', event.target.value);
+                    }}
+                  />
+                )}
+              </Field>
+            </>
           )}
         </section>
 

@@ -381,7 +381,8 @@ export const leadService = {
         .join('\n\n'),
       sendInvitation: input.sendInvitation,
       receivesCertificates: input.receivesCertificates,
-      certificateEmail: input.certificateEmail,
+      certificateDelivery: input.certificateDelivery,
+      certificateEmails: input.certificateEmails,
     });
 
     /*

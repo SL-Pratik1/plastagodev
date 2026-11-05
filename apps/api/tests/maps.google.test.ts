@@ -371,3 +371,174 @@ describe('ordering a run', () => {
     await expect(createGoogleMapsProvider().optimiseStopOrder(stops(5))).resolves.toBeNull();
   });
 });
+
+/* ── Address suggestions (Matt, 2 Nov) ──────────────────────────────────── */
+
+const SESSION = '3f2b8c1e-7a4d-4e9b-9c2a-1d5e6f7a8b9c';
+
+/** An address component, the way Places API (New) writes one. */
+function component(types: string[], longText: string, shortText = longText) {
+  return { types, longText, shortText };
+}
+
+const ALLAMBIE = [
+  component(['street_number'], '46'),
+  component(['route'], 'Allambie Circuit', 'Allambie Cct'),
+  component(['locality', 'political'], 'Kellyville'),
+  component(['administrative_area_level_1', 'political'], 'New South Wales', 'NSW'),
+  component(['country', 'political'], 'Australia', 'AU'),
+  component(['postal_code'], '2155'),
+];
+
+describe('suggesting addresses', () => {
+  it('lists each suggestion’s id and its two lines of text', async () => {
+    fetchMock.mockResolvedValueOnce(
+      ok({
+        suggestions: [
+          {
+            placePrediction: {
+              placeId: 'ChIJ46',
+              structuredFormat: {
+                mainText: { text: '46 Allambie Circuit' },
+                secondaryText: { text: 'Kellyville NSW, Australia' },
+              },
+            },
+          },
+          // A query prediction carries no place — nothing to look up, so it is dropped.
+          { queryPrediction: { text: { text: 'allambie' } } },
+        ],
+      }),
+    );
+
+    await expect(
+      createGoogleMapsProvider().suggestAddresses({ input: '46 Allam', sessionToken: SESSION }),
+    ).resolves.toEqual([
+      { id: 'ChIJ46', mainText: '46 Allambie Circuit', secondaryText: 'Kellyville NSW, Australia' },
+    ]);
+  });
+
+  it('asks for Australian street addresses only, in one billed session', async () => {
+    fetchMock.mockResolvedValueOnce(ok({ suggestions: [] }));
+
+    await createGoogleMapsProvider().suggestAddresses({ input: '46 Allam', sessionToken: SESSION });
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://places.googleapis.com/v1/places:autocomplete');
+    expect(init.headers).toMatchObject({
+      'X-Goog-Api-Key': KEY,
+      'X-Goog-FieldMask':
+        'suggestions.placePrediction.placeId,suggestions.placePrediction.structuredFormat',
+    });
+    const body = JSON.parse(init.body as string) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      input: '46 Allam',
+      sessionToken: SESSION,
+      includedRegionCodes: ['au'],
+      includedPrimaryTypes: ['street_address', 'premise', 'subpremise', 'route'],
+    });
+    // A hint towards the service area, never a restriction.
+    expect(body).toHaveProperty('locationBias');
+    expect(body).not.toHaveProperty('locationRestriction');
+  });
+
+  it('keeps the list to five', async () => {
+    const many = Array.from({ length: 8 }, (_, index) => ({
+      placePrediction: { placeId: `id${String(index)}`, structuredFormat: {} },
+    }));
+    fetchMock.mockResolvedValueOnce(ok({ suggestions: many }));
+
+    const suggestions = await createGoogleMapsProvider().suggestAddresses({
+      input: 'Main Road',
+      sessionToken: SESSION,
+    });
+    expect(suggestions).toHaveLength(5);
+  });
+
+  it('answers an empty list, not null, when nothing matched', async () => {
+    fetchMock.mockResolvedValueOnce(ok({}));
+
+    await expect(
+      createGoogleMapsProvider().suggestAddresses({ input: 'zzzz', sessionToken: SESSION }),
+    ).resolves.toEqual([]);
+  });
+
+  it('answers null when the Places API is not switched on', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      text: () => Promise.resolve('Places API (New) has not been used in project 123'),
+      json: () => Promise.resolve({}),
+    });
+
+    await expect(
+      createGoogleMapsProvider().suggestAddresses({ input: '46 Allam', sessionToken: SESSION }),
+    ).resolves.toBeNull();
+  });
+
+  it('answers null when the request fails outright', async () => {
+    fetchMock.mockRejectedValueOnce(new Error('ETIMEDOUT'));
+
+    await expect(
+      createGoogleMapsProvider().suggestAddresses({ input: '46 Allam', sessionToken: SESSION }),
+    ).resolves.toBeNull();
+  });
+});
+
+describe('looking up a picked address', () => {
+  const lookUp = (components: unknown[]) => {
+    fetchMock.mockResolvedValueOnce(ok({ addressComponents: components }));
+    return createGoogleMapsProvider().lookUpAddress({ id: 'ChIJ46', sessionToken: SESSION });
+  };
+
+  it('breaks it into street, suburb, postcode and state', async () => {
+    await expect(lookUp(ALLAMBIE)).resolves.toEqual({
+      addressLine: '46 Allambie Circuit',
+      suburb: 'Kellyville',
+      postcode: '2155',
+      state: 'NSW',
+    });
+  });
+
+  it('closes the session and asks only for the address pieces', async () => {
+    await lookUp(ALLAMBIE);
+
+    const [url, init] = fetchMock.mock.calls[0] as [URL, RequestInit];
+    expect(`${url.origin}${url.pathname}`).toBe('https://places.googleapis.com/v1/places/ChIJ46');
+    expect(url.searchParams.get('sessionToken')).toBe(SESSION);
+    expect(init.headers).toMatchObject({ 'X-Goog-Api-Key': KEY, 'X-Goog-FieldMask': 'addressComponents' });
+  });
+
+  it('writes a unit the Australian way', async () => {
+    const unit = [component(['subpremise'], '3'), ...ALLAMBIE];
+
+    await expect(lookUp(unit)).resolves.toMatchObject({ addressLine: '3/46 Allambie Circuit' });
+  });
+
+  it('keeps just the street when Google has no house number', async () => {
+    const street = ALLAMBIE.filter((part) => !part.types.includes('street_number'));
+
+    await expect(lookUp(street)).resolves.toMatchObject({ addressLine: 'Allambie Circuit' });
+  });
+
+  it.each([
+    ['outside Australia', ALLAMBIE.map((part) => (part.types.includes('country') ? component(['country'], 'New Zealand', 'NZ') : part))],
+    ['without a suburb', ALLAMBIE.filter((part) => !part.types.includes('locality'))],
+    ['without a postcode', ALLAMBIE.filter((part) => !part.types.includes('postal_code'))],
+    ['without a street', ALLAMBIE.filter((part) => !part.types.includes('route'))],
+  ])('answers null %s', async (_label, components) => {
+    await expect(lookUp(components)).resolves.toBeNull();
+  });
+
+  it('answers null on an HTTP error', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      text: () => Promise.resolve('not found'),
+      json: () => Promise.resolve({}),
+    });
+
+    await expect(
+      createGoogleMapsProvider().lookUpAddress({ id: 'gone', sessionToken: SESSION }),
+    ).resolves.toBeNull();
+  });
+});

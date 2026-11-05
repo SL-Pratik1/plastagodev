@@ -3,8 +3,13 @@ import { API_PREFIX } from '@plastago/shared';
 import { initAuth } from './auth/better-auth.js';
 import { ensureFirstSuperAdmin } from './auth/first-super-admin.js';
 import { env } from './config/env.js';
-import { connectMongo, disconnectMongo, isMongoConnected } from './db/mongo.js';
+import { connectMongo, disconnectMongo, isMongoConnected, settleModelInit } from './db/mongo.js';
 import { authRepository } from './domains/auth/auth.repository.js';
+import { migrateBrands, migrateBrandTermsWording } from './domains/brands/brand.migration.js';
+import { migrateCertificates } from './domains/reports/certificate.migration.js';
+import { migrateCertificateDelivery } from './domains/accounts/account.migration.js';
+import { migrateFreightItems } from './domains/freight-items/freight-item.migration.js';
+import { emailTemplateService } from './domains/email-templates/email-template.service.js';
 import { wireExtractor } from './domains/extractor/extractor.service.js';
 import { scheduler } from './domains/notifications/scheduler.service.js';
 import { disconnectRedis } from './db/redis.js';
@@ -68,10 +73,32 @@ async function prepareDatabase(): Promise<void> {
   }
 
   try {
-    await authRepository.createIndexes();
+    /*
+     * ⚠️ This order matters (2 Nov). The validators come first because the old
+     * ones pin a brand `_id` to three slugs and would refuse the migrated rows;
+     * the brand migration next, because the code below expects Mongo ids; the
+     * indexes last, because the unique brand-name index cannot be built while a
+     * slug-keyed row with no name is still there. Every step is a no-op once
+     * done, so this costs a few indexed reads on a normal boot.
+     *
+     * And before all of it, Mongoose's own index builds must finish — MongoDB
+     * refuses a validator change on a collection mid-build. See `settleModelInit`.
+     */
+    await settleModelInit();
     await authRepository.ensureSchemaValidators();
-    await authRepository.seedBrands();
-    log.info('indexes, validators and brand reference data are in place');
+    await migrateBrands();
+    // Once: the payment wording's own number becomes {days}, filled per customer (3 Nov).
+    await migrateBrandTermsWording();
+    // After the brands: it gives each certificate its customer's (now ObjectId) brand.
+    await migrateCertificates();
+    // A customer's one certificate email → a list, and how they get certificates (2 Nov).
+    await migrateCertificateDelivery();
+    // The five fixed freight items → records; jobs and hook-bin prices point at them (2 Nov).
+    await migrateFreightItems();
+    await authRepository.createIndexes();
+    log.info('validators, brands, certificates and indexes are in place');
+    // The edited email wording, into memory where the email builders read it (2 Nov).
+    emailTemplateService.startRefreshing();
   } catch (error) {
     log.error({ err: error }, 'database preparation failed');
     if (env.NODE_ENV === 'production') throw error;

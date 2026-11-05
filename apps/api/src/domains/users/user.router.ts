@@ -66,3 +66,10 @@ userRouter.post(
   validate({ params: UserIdParamsSchema }),
   asyncHandler(userController.resendInvite),
 );
+
+/** A set-password link to a member of office staff (2 Nov). Never the password itself. */
+userRouter.post(
+  '/:id/password-link',
+  validate({ params: UserIdParamsSchema }),
+  asyncHandler(userController.sendPasswordLink),
+);

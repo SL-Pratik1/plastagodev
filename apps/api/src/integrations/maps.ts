@@ -58,6 +58,38 @@ export interface RouteStop {
 }
 
 /**
+ * Part of a street address, typed into a booking form (Matt, 2 Nov).
+ *
+ * `sessionToken` groups one person's keystrokes and the address they finally
+ * pick into a single Google session — the typing is then not billed per
+ * keystroke, only the one lookup at the end.
+ */
+export interface AddressSuggestionRequest {
+  input: string;
+  sessionToken: string;
+}
+
+/** One suggestion. `id` is Google's, used only to look it up a moment later. */
+export interface AddressSuggestionResult {
+  id: string;
+  mainText: string;
+  secondaryText: string;
+}
+
+export interface AddressLookupRequest {
+  id: string;
+  sessionToken: string;
+}
+
+/** A picked address, in the pieces a booking holds. */
+export interface AddressParts {
+  addressLine: string;
+  suburb: string;
+  postcode: string;
+  state: string;
+}
+
+/**
  * Google, behind an interface (I3).
  *
  * ── Why every method can answer "no" ──────────────────────────────────────
@@ -99,6 +131,17 @@ export interface MapsProvider {
    * disappear off a driver's sheet.
    */
   optimiseStopOrder: (stops: readonly RouteStop[]) => Promise<string[] | null>;
+  /**
+   * Street addresses matching what has been typed (Matt, 2 Nov).
+   *
+   * `[]` is an answer — nothing matched. `null` is no answer — no provider, or
+   * Google failed — and the box simply stays a plain text box.
+   */
+  suggestAddresses: (
+    request: AddressSuggestionRequest,
+  ) => Promise<AddressSuggestionResult[] | null>;
+  /** The picked suggestion, in pieces. Null when it cannot be looked up. */
+  lookUpAddress: (request: AddressLookupRequest) => Promise<AddressParts | null>;
 }
 
 /**
@@ -135,6 +178,98 @@ function createOffProvider(): MapsProvider {
       log.debug('route optimisation skipped (MAPS_PROVIDER=off)');
       return Promise.resolve(null);
     },
+    suggestAddresses() {
+      return Promise.resolve(null);
+    },
+    lookUpAddress() {
+      return Promise.resolve(null);
+    },
+  };
+}
+
+/**
+ * Made-up street addresses, for developing and testing the booking forms
+ * without a billed key (`MAPS_PROVIDER=stub`; refused in production).
+ *
+ * Everything else answers exactly as `off` does. The list covers a unit, a
+ * street with no number, and a suburb PlastaGo does not service, because
+ * those are the cases the forms have to handle.
+ */
+const STUB_ADDRESSES: readonly (AddressParts & { id: string })[] = [
+  {
+    id: 'stub-oran-park',
+    addressLine: '12 Peter Brock Drive',
+    suburb: 'Oran Park',
+    postcode: '2570',
+    state: 'NSW',
+  },
+  {
+    id: 'stub-catherine-field',
+    addressLine: '7 Gledswood Road',
+    suburb: 'Catherine Field',
+    postcode: '2557',
+    state: 'NSW',
+  },
+  {
+    id: 'stub-austral',
+    addressLine: '3/41 Edmondson Avenue',
+    suburb: 'Austral',
+    postcode: '2179',
+    state: 'NSW',
+  },
+  {
+    id: 'stub-figtree',
+    addressLine: '18 Princes Highway',
+    suburb: 'Figtree',
+    postcode: '2525',
+    state: 'NSW',
+  },
+  {
+    id: 'stub-fletcher',
+    addressLine: '9 Minmi Road',
+    suburb: 'Fletcher',
+    postcode: '2287',
+    state: 'NSW',
+  },
+  {
+    id: 'stub-thornton',
+    addressLine: 'Raymond Terrace Road',
+    suburb: 'Thornton',
+    postcode: '2322',
+    state: 'NSW',
+  },
+  {
+    id: 'stub-edgeworth',
+    addressLine: '22 Main Road',
+    suburb: 'Edgeworth',
+    postcode: '2285',
+    state: 'NSW',
+  },
+];
+
+function createStubProvider(): MapsProvider {
+  const off = createOffProvider();
+  return {
+    ...off,
+    name: 'stub',
+    suggestAddresses({ input }) {
+      const needle = input.trim().toLowerCase();
+      return Promise.resolve(
+        STUB_ADDRESSES.filter((address) =>
+          `${address.addressLine} ${address.suburb}`.toLowerCase().includes(needle),
+        ).map((address) => ({
+          id: address.id,
+          mainText: address.addressLine,
+          secondaryText: `${address.suburb} ${address.state}, Australia`,
+        })),
+      );
+    },
+    lookUpAddress({ id }) {
+      const found = STUB_ADDRESSES.find((address) => address.id === id);
+      if (!found) return Promise.resolve(null);
+      const { id: _id, ...parts } = found;
+      return Promise.resolve(parts);
+    },
   };
 }
 
@@ -142,7 +277,12 @@ function createOffProvider(): MapsProvider {
 let provider: MapsProvider | undefined;
 
 export function getMapsProvider(): MapsProvider {
-  provider ??= env.MAPS_PROVIDER === 'google' ? createGoogleMapsProvider() : createOffProvider();
+  provider ??=
+    env.MAPS_PROVIDER === 'google'
+      ? createGoogleMapsProvider()
+      : env.MAPS_PROVIDER === 'stub'
+        ? createStubProvider()
+        : createOffProvider();
   return provider;
 }
 

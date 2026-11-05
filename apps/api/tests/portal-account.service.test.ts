@@ -169,7 +169,7 @@ vi.mock('../src/domains/accounts/account.repository.js', () => ({
         addressLine: '1 Builder Street',
         suburb: 'Kellyville',
         postcode: '2155',
-        certificateEmail: 'sustainability@clarendon.com.au',
+        certificateEmails: ['sustainability@clarendon.com.au'],
         detailsCompletedAt: null,
         contacts: [
           {
@@ -217,7 +217,7 @@ function onboarding(overrides: Partial<AccountOnboarding> = {}): AccountOnboardi
     postcode: '2155',
     accountsContactName: 'Marcus Webb',
     accountsContactEmail: 'ap@clarendon.com.au',
-    certificateEmail: 'sustainability@clarendon.com.au',
+    certificateEmails: ['sustainability@clarendon.com.au'],
     ...overrides,
   };
 }
@@ -617,14 +617,22 @@ describe('the customer completing their own details', () => {
   it('records a separate certificate email', async () => {
     await portalAccountService.completeOnboarding(onboarding(), ADMIN);
 
-    expect(onboardings[0]?.certificateEmail).toBe('sustainability@clarendon.com.au');
+    expect(onboardings[0]?.certificateEmails).toEqual(['sustainability@clarendon.com.au']);
     expect(contactUpserts[0]).toMatchObject({ email: 'ap@clarendon.com.au' });
   });
 
-  it('treats a blank certificate email as null, not an empty string', async () => {
-    await portalAccountService.completeOnboarding(onboarding({ certificateEmail: '' }), ADMIN);
+  // Matt, 2 Nov — more than one address.
+  it('records several certificate emails', async () => {
+    const emails = ['sustainability@clarendon.com.au', 'site@clarendon.com.au'];
+    await portalAccountService.completeOnboarding(onboarding({ certificateEmails: emails }), ADMIN);
 
-    expect(onboardings[0]?.certificateEmail).toBeNull();
+    expect(onboardings[0]?.certificateEmails).toEqual(emails);
+  });
+
+  it('records a blank certificate box as no addresses', async () => {
+    await portalAccountService.completeOnboarding(onboarding({ certificateEmails: [] }), ADMIN);
+
+    expect(onboardings[0]?.certificateEmails).toEqual([]);
   });
 
   /*

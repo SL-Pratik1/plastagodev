@@ -8,10 +8,14 @@ import type {
   UserListItem,
   UserStatus,
 } from '@plastago/shared';
+import { isOfficeRole } from '@plastago/shared';
 import { AppError } from '../../lib/app-error.js';
 import { logger } from '../../lib/logger.js';
 import { buildInviteEmail, buildInviteSms } from '../../integrations/notice-messages.js';
+import { buildStaffInviteEmail } from '../../integrations/password-messages.js';
+import { passwordService } from '../auth/password.service.js';
 import { accountRepository } from '../accounts/account.repository.js';
+import { authRepository } from '../auth/auth.repository.js';
 import { outboundService } from '../notifications/outbound.service.js';
 import { userRepository, type ListUsersQuery } from './user.repository.js';
 
@@ -215,7 +219,9 @@ export const userService = {
 
     if (user.lastSignedInAt !== null) {
       throw AppError.conflict(
-        `${user.name} has already signed in — they can request a code from the sign-in screen`,
+        user.roles.some(isOfficeRole)
+          ? `${user.name} has already signed in — send them a password link instead`
+          : `${user.name} has already signed in — they can request a code from the sign-in screen`,
       );
     }
 
@@ -240,6 +246,18 @@ export const userService = {
 
     return result;
   },
+
+  /**
+   * Emails a member of staff a set-password link (2 Nov) — a first password,
+   * or a forgotten one. The office sends the LINK; the password is only ever
+   * chosen by its owner, so nobody else knows it.
+   */
+  async sendPasswordLink(id: string, caller: Caller): Promise<{ sentTo: string }> {
+    assertAdmin(caller);
+    const result = await passwordService.sendLinkFor(id);
+    log.info({ userId: id, by: caller.name }, 'password link sent by the office');
+    return result;
+  },
 };
 
 /* ── The invitation ──────────────────────────────────────────────────────── */
@@ -256,10 +274,27 @@ export const userService = {
  * `outboundService`, and this function only supplies both forms of the message.
  */
 async function sendInvitation(
-  user: Pick<UserListItem, 'id' | 'name' | 'email' | 'mobile' | 'role'>,
+  user: Pick<UserListItem, 'id' | 'name' | 'email' | 'mobile' | 'role' | 'roles'>,
   invitedBy: string,
   options: { force?: boolean } = {},
 ): Promise<InvitationResult> {
+  /*
+   * Office staff are invited to SET A PASSWORD (Matt, 2 Nov; staff create
+   * their own — the user's choice, 3 Nov). The link is theirs alone, by email;
+   * nobody in the office ever sees or sets the password.
+   */
+  if (user.roles.some(isOfficeRole) && user.email) {
+    const link = await passwordService.invitationLink(user.id);
+    return outboundService.send({
+      event: 'user-invite',
+      subjectKey: `user-invite:${user.id}`,
+      recipient: { email: user.email, mobile: null },
+      email: (to) =>
+        buildStaffInviteEmail(to, { name: user.name, invitedBy, role: user.role, ...link }),
+      force: options.force,
+    });
+  }
+
   /*
    * The identifier is spelled out in the message because it is the ONLY one
    * that will receive a code — see `notice-messages.ts`. Email wins here for
@@ -323,6 +358,16 @@ async function normalise(draft: UserDraft, caller: Caller) {
     ]);
   }
 
+  /*
+   * Office staff sign in with their EMAIL, a password and an emailed code
+   * (Matt, 2 Nov) — with no email address there is no way into the console.
+   */
+  if (!email && roles.some(isOfficeRole)) {
+    throw AppError.validation('Office staff sign in with their email address', [
+      { path: 'email', message: 'Add their work email — it is how they sign in and get their code' },
+    ]);
+  }
+
   if (draft.accountId) {
     const account = await accountRepository.findById(draft.accountId, { accountId: null });
     if (!account) {
@@ -349,6 +394,16 @@ async function normalise(draft: UserDraft, caller: Caller) {
    */
   if (roles.includes(SUPER_ADMIN) && !caller.roles.includes(SUPER_ADMIN)) {
     throw AppError.forbidden('Only a super-admin can grant super-admin');
+  }
+
+  /*
+   * Brands are records now (2 Nov), so Mongo no longer refuses an id that
+   * names nothing — and an archived brand is not one anybody new works for.
+   */
+  if (!(await authRepository.brandsExist(draft.brandIds))) {
+    throw AppError.validation('Choose brands that are still trading', [
+      { path: 'brandIds', message: 'One of these brands does not exist or has been archived' },
+    ]);
   }
 
   return {

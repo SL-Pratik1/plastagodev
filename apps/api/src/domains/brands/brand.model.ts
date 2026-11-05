@@ -1,83 +1,112 @@
-import { BRAND_IDS, BRAND_LABELS, type BrandId } from '@plastago/shared';
-import { Schema, model, type InferSchemaType } from 'mongoose';
+import { Schema, model, type InferSchemaType, type Types } from 'mongoose';
 
 export const BRANDS_COLLECTION = 'brands';
 
 /**
  * Brand (M1.1) — a first-class dimension, not a setting.
  *
- * ── Why this is a collection, and why its `_id` is a slug ───────────────────
- * A brand has attributes of its own: a display name, a palette, an ABN, a
- * trading name on an invoice, and eventually an invoice template (M7.4).
- * Copying those into every user and every job would be duplication of exactly
- * the kind that referencing exists to prevent — change EasyLift's ABN and you
- * would have to rewrite three years of documents.
+ * ── Why this is a collection ────────────────────────────────────────────────
+ * A brand has attributes of its own — a letterhead, bank details, an invoice
+ * prefix, payment terms, a GBCA badge — and those are copied into nothing:
+ * `accounts.brandId`, `jobs.brandId`, `invoices.brandId`,
+ * `invoicetemplates.brandId` and `users.brandIds` hold a REFERENCE to this
+ * document, so changing a brand's ABN changes the next document, once.
  *
- * So brand data lives here once, and `users.brandIds` / `jobs.brandId` hold a
- * reference to it.
+ * ── Why an ObjectId key (2 Nov) ────────────────────────────────────────────
+ * The `_id` used to be the slug (`"plastago"`), pinned by a compile-time enum,
+ * which made adding a brand a deploy. Matt asked to add and edit brands in
+ * Settings, so a brand is now ordinary relational data with the ordinary Mongo
+ * key. `npm run migrate:brands` moved every existing reference over.
  *
- * The `_id` is the slug (`"plastago"`), not an ObjectId. That is a deliberate
- * choice, not a shortcut:
- *
- *  1. **It is still a real foreign key.** `_id` is `_id`; a slug primary key
- *     joins, indexes and validates exactly like an ObjectId one. The point of
- *     referencing — one copy of the data, pointed at from many places — is
- *     fully satisfied.
- *  2. **The contract already fixes these three values.** `BrandIdSchema` in
- *     `@plastago/shared` is `z.enum(['plastago','easylift','brickgo'])`, and the
- *     Flutter app pins that contract (§6A.9). Switching to ObjectIds would be a
- *     breaking change to a frozen schema, for no behavioural gain.
- *  3. **A brand is read on nearly every screen and never renamed.** A slug
- *     makes a job document self-describing in the shell and in a log line,
- *     which an opaque ObjectId does not.
- *
- * If brands ever become user-creatable, this `_id` becomes an ObjectId and the
- * shared enum becomes `ObjectIdSchema` — one migration, in one place, because
- * nothing embeds brand data.
+ * ⚠️ A brand is never hard-deleted. Jobs and invoices point at it forever, so
+ * removing the row would leave a historical invoice unable to name its own
+ * letterhead. `active: false` (archived) stops it being offered on a new
+ * customer and keeps every old record readable.
  */
 const brandSchema = new Schema(
   {
-    /** The slug. Primary key, and the value that appears in every reference. */
-    _id: {
-      type: String,
-      required: true,
-      enum: BRAND_IDS,
-    },
-    label: { type: String, required: true, trim: true },
-    /** Legal entity on invoices. Null until the client supplies it (Q register). */
-    abn: { type: String, default: null },
-    tradingName: { type: String, default: null },
+    /** What the office calls it — "PlastaGo". Unique, case-insensitively. */
+    name: { type: String, required: true, trim: true },
+    /** The legal entity on a tax invoice — "Plasta-Go Pty Ltd". */
+    companyName: { type: String, default: '', trim: true },
+    /** Eleven digits, no spaces. Empty until somebody types it. */
+    abn: { type: String, default: '', trim: true },
+    address: { type: String, default: '', trim: true },
+    phone: { type: String, default: '', trim: true },
+    email: { type: String, default: '', trim: true, lowercase: true },
+    /** `#rrggbb` — the certificate heading rule, and a new template's colour. */
+    colour: { type: String, required: true, default: '#1a4d3a', trim: true },
+
     /**
-     * EasyLift is operationally live today; BrickGo is not yet trading. An
-     * inactive brand stays referenced by historical jobs but is not offered on
-     * a new one.
+     * In front of every invoice number of this brand. Presentation only — the
+     * number itself comes from the ONE shared counter in settings, so changing
+     * a prefix renumbers nothing.
      */
+    invoicePrefix: { type: String, default: '', trim: true },
+    /** The default for a new customer of this brand. Each customer can differ. */
+    paymentTermsDays: { type: Number, required: true, min: 0, max: 90, default: 7 },
+    paymentTermsText: { type: String, default: '' },
+    footerText: { type: String, default: '' },
+
+    /** A BSB and number with no account name is a payment that bounces back. */
+    bankAccountName: { type: String, default: '', trim: true },
+    bankBsb: { type: String, default: '', trim: true },
+    bankAccount: { type: String, default: '', trim: true },
+
+    /**
+     * ⚠️ STORAGE KEYS, not URLs.
+     *
+     * The renderers read the bytes through `StorageProvider.get`, so producing
+     * a document never depends on a public bucket or on a signed link that may
+     * have expired. Written only by the upload-confirm endpoints, after the
+     * bytes have landed — never by the brand form.
+     */
+    logoKey: { type: String, default: '', trim: true },
+    gbcaBadgeKey: { type: String, default: '', trim: true },
+    /** Prints the badge. Refused while there is no badge image to print. */
+    showGbcaBadge: { type: Boolean, required: true, default: false },
+
+    /**
+     * The certificate's "Material & recycling outcome" (Matt, 2 Nov). Blank
+     * prints the standard wording in this brand's name — `@plastago/shared`'s
+     * `standardCertificateOutcome` — so it never prints nothing.
+     */
+    certificateOutcomeText: { type: String, default: '' },
+
     active: { type: Boolean, required: true, default: true },
+
+    /** REFERENCE → `users._id` — who saved it last. */
+    updatedById: { type: Schema.Types.ObjectId, ref: 'User', default: null },
   },
+  { collection: BRANDS_COLLECTION, timestamps: true, versionKey: false },
+);
+
+/**
+ * One brand per name, ignoring case — "PlastaGo" and "plastago" are the same
+ * company to the office, and two of them in a picker is a mis-filed invoice.
+ */
+brandSchema.index(
+  { name: 1 },
+  { unique: true, name: 'brand_name_unique', collation: { locale: 'en', strength: 2 } },
+);
+
+/**
+ * No two brands print the same prefix.
+ *
+ * The numbers could not collide — they share one counter — but two brands both
+ * printing "PGE-" would make the prefix say nothing about whose invoice it is.
+ * Partial, because any number of brands may print bare numbers.
+ */
+brandSchema.index(
+  { invoicePrefix: 1 },
   {
-    collection: BRANDS_COLLECTION,
-    timestamps: true,
-    // `_id` is supplied explicitly, so Mongoose must not cast it to ObjectId.
-    _id: false,
-    versionKey: false,
+    unique: true,
+    name: 'brand_prefix_unique',
+    collation: { locale: 'en', strength: 2 },
+    partialFilterExpression: { invoicePrefix: { $gt: '' } },
   },
 );
 
-export type BrandDocument = InferSchemaType<typeof brandSchema>;
+export type BrandDocument = InferSchemaType<typeof brandSchema> & { _id: Types.ObjectId };
 
 export const BrandModel = model('Brand', brandSchema);
-
-/**
- * The three brands the contract names, as documents.
- *
- * Seeded rather than migrated because the set is fixed by the shared enum: if a
- * fourth appears, `BRAND_IDS` changes first and this follows automatically.
- */
-export function brandSeedData(): Array<{ _id: BrandId; label: string; active: boolean }> {
-  return BRAND_IDS.map((id) => ({
-    _id: id,
-    label: BRAND_LABELS[id],
-    // BrickGo is in the contract but not yet trading (M1.1).
-    active: id !== 'brickgo',
-  }));
-}

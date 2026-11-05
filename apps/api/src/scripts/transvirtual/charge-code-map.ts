@@ -33,6 +33,7 @@ const BEHAVIOUR_DEFAULTS: Record<ChargeCode, { requiresApproval: boolean; driver
   'area-charge': { requiresApproval: false, driverRaisable: false },
   'weight-charge': { requiresApproval: false, driverRaisable: false },
   'hook-bin': { requiresApproval: false, driverRaisable: false },
+  'freight-item': { requiresApproval: false, driverRaisable: false },
   'recycling-bags': { requiresApproval: false, driverRaisable: false },
   'extra-bags': { requiresApproval: true, driverRaisable: true },
   contamination: { requiresApproval: true, driverRaisable: true },

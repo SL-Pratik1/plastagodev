@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import type { Invoice, InvoiceLayout, InvoiceTemplate, Settings } from '@plastago/shared';
-import { PDFDocument } from 'pdf-lib';
+import type { Invoice, InvoiceLayout, InvoiceTemplate } from '@plastago/shared';
+import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFString } from 'pdf-lib';
 import { formatMoney, renderInvoicePdf } from '../src/integrations/invoice-pdf.js';
+import { A4, MARGIN, type Letterhead } from '../src/integrations/pdf-primitives.js';
+import { BRAND } from './helpers/fake-brands.js';
+import { textOf } from './helpers/pdf-text.js';
 
 /**
  * The invoice PDF (M7.5, M7.6).
@@ -16,39 +19,28 @@ import { formatMoney, renderInvoicePdf } from '../src/integrations/invoice-pdf.j
  * cent the customer disputes. Those are the two classes tested here.
  */
 
-const BRANDING: Settings['invoicing'] = {
-  templates: [],
-  invoiceNumberPrefix: 'PGA',
-  splitAdditionalCharges: true,
-  defaultPaymentTermsDays: 7,
-  logoKey: '',
-  // Derived from `logoKey`; null because this fixture has no logo uploaded.
-  logoUrl: null,
+/** One brand's letterhead (2 Nov) — what the renderer prints besides the invoice. */
+const BRANDING: Letterhead = {
+  name: 'PlastaGo',
   companyName: 'PlastaGo Pty Ltd',
-  companyAbn: '51824753556',
-  companyAddress: '1 Recycling Way, Smithfield NSW 2164',
-  companyPhone: '02 9000 0000',
-  companyEmail: 'accounts@plastago.com.au',
-  termsText: 'Payment due within 7 days of the invoice date.',
+  abn: '51824753556',
+  address: '1 Recycling Way, Smithfield NSW 2164',
+  phone: '02 9000 0000',
+  email: 'accounts@plastago.com.au',
+  colour: '#1a4d3a',
+  paymentTermsText: 'Payment due within 7 days of the invoice date.',
   footerText: 'PlastaGo — plasterboard recycling',
   bankBsb: '082-343',
   bankAccount: '45 327 0863',
   bankAccountName: 'PlastaGo Pty Ltd',
   showGbcaBadge: true,
-  // No signature configured: this fixture exercises the INVOICE, and the
-  // signature block only ever prints on a certificate.
-  certificateSignatureName: '',
-  certificateSignatureTitle: '',
-  certificateSignatureKey: '',
-  // Derived from the key above, exactly as `logoUrl` is.
-  certificateSignatureUrl: null,
 };
 
 function template(overrides: Partial<InvoiceTemplate> = {}): InvoiceTemplate {
   return {
     id: 'pg-m2',
     name: 'PlastaGo Recycling Invoice (m²)',
-    brandId: 'plastago',
+    brandId: BRAND.plastago,
     showsWeight: false,
     layout: 'standard',
     accentColour: '#1a4d3a',
@@ -64,7 +56,7 @@ function invoice(overrides: Partial<Invoice> = {}): Invoice {
     invoiceNumber: 104_312,
     kind: 'base',
     status: 'sent',
-    brandId: 'plastago',
+    brandId: BRAND.plastago,
     accountId: 'b'.repeat(24),
     accountName: 'Clarendon Homes',
     jobId: 'c'.repeat(24),
@@ -106,13 +98,25 @@ function invoice(overrides: Partial<Invoice> = {}): Invoice {
   };
 }
 
-function render(overrides: { invoice?: Partial<Invoice>; template?: Partial<InvoiceTemplate> } = {}) {
+const PHOTO_LINK = 'https://erp.plastago.com.au/photos/AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcd';
+
+function render(
+  overrides: {
+    invoice?: Partial<Invoice>;
+    template?: Partial<InvoiceTemplate>;
+    branding?: Partial<Letterhead>;
+    photoLink?: string | null;
+    gbcaBadge?: Uint8Array | null;
+  } = {},
+) {
   return renderInvoicePdf({
     invoice: invoice(overrides.invoice),
     template: template(overrides.template),
-    branding: BRANDING,
+    branding: { ...BRANDING, ...overrides.branding },
     invoiceNumberPrefix: 'PGA-',
     logo: null,
+    gbcaBadge: overrides.gbcaBadge ?? null,
+    photoLink: overrides.photoLink === undefined ? PHOTO_LINK : overrides.photoLink,
     jobContext: {
       siteName: 'Oran Park Stage 7',
       addressLine: 'Lot 412 Dickson Road',
@@ -235,6 +239,8 @@ describe('the rendered document', () => {
       branding: BRANDING,
       invoiceNumberPrefix: 'PGA-',
       logo: null,
+      gbcaBadge: null,
+      photoLink: null,
       // The detailed layout asks for a site and there is none. It must skip
       // the block, not throw.
       jobContext: null,
@@ -249,14 +255,14 @@ describe('the rendered document', () => {
      * document must still be produced — degraded, not failed — because the
      * alternative is an invoice that cannot be sent at all.
      */
-    const blank: Settings['invoicing'] = {
+    const blank: Letterhead = {
       ...BRANDING,
       companyName: '',
-      companyAbn: '',
-      companyAddress: '',
-      companyPhone: '',
-      companyEmail: '',
-      termsText: '',
+      abn: '',
+      address: '',
+      phone: '',
+      email: '',
+      paymentTermsText: '',
       footerText: '',
       bankBsb: '',
       bankAccount: '',
@@ -270,6 +276,8 @@ describe('the rendered document', () => {
       branding: blank,
       invoiceNumberPrefix: '',
       logo: null,
+      gbcaBadge: null,
+      photoLink: null,
       jobContext: null,
     });
 
@@ -295,6 +303,8 @@ describe('the rendered document', () => {
       branding: BRANDING,
       invoiceNumberPrefix: 'PGA-',
       logo: new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]),
+      gbcaBadge: null,
+      photoLink: null,
       jobContext: null,
     });
 
@@ -326,5 +336,135 @@ describe('the rendered document', () => {
     // What a browser shows in the tab and what the file manager indexes.
     const pdf = await render();
     await expect(titleOf(pdf)).resolves.toContain('PGA-104312');
+  });
+});
+
+/** Every link a reader can click — where it points and where it sits — read back through a real parse. */
+async function linksOf(pdf: Buffer): Promise<{ uri: string; rect: number[] }[]> {
+  const parsed = await PDFDocument.load(pdf);
+  return parsed.getPages().flatMap((page) =>
+    (page.node.Annots()?.asArray() ?? []).map((ref) => {
+      const annotation = parsed.context.lookup(ref, PDFDict);
+      const action = annotation.lookup(PDFName.of('A'), PDFDict);
+      return {
+        uri: action.lookup(PDFName.of('URI'), PDFString).decodeText(),
+        rect: annotation
+          .lookup(PDFName.of('Rect'), PDFArray)
+          .asArray()
+          .map((value) => (value as PDFNumber).asNumber()),
+      };
+    }),
+  );
+}
+
+/** Inside the printable area, left to right. */
+function insideMargins(rect: number[]): boolean {
+  const [left = -1, , right = Infinity] = rect;
+  return left >= MARGIN && right <= A4.width - MARGIN;
+}
+
+/** A 1×1 PNG — enough to be embedded as an image. */
+const BADGE = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+describe('Matt’s layout (2 Nov)', () => {
+  it('puts the company, ABN, phone and email under the letterhead, and has no FROM box', async () => {
+    const text = textOf(await render());
+
+    expect(text).toContain('PlastaGo Pty Ltd | ABN: 51 824 753 556');
+    expect(text).toContain('02 9000 0000 | accounts@plastago.com.au');
+    expect(text).toContain('TAX INVOICE');
+    expect(text).toContain('PGA-104312');
+    expect(text).toContain('BILL TO');
+    expect(text).not.toContain('FROM');
+  });
+
+  // Found in the final QA (3 Nov): "within 7 days" printed under a 30-day due date.
+  it('fills {days} in the payment wording with THIS customer’s terms', async () => {
+    const text = textOf(
+      await render({
+        invoice: { paymentTermsDays: 30, dueOn: '2026-10-10' },
+        branding: { paymentTermsText: 'Payment due within {days} days of the invoice date.' },
+      }),
+    );
+
+    expect(text).toContain('Payment due within 30 days of the invoice date.');
+    expect(text).not.toContain('{days}');
+  });
+
+  it('prints wording without {days} exactly as the brand wrote it', async () => {
+    expect(textOf(await render())).toContain('Payment due within 7 days of the invoice date.');
+  });
+
+  it('prints where the job’s photos are, and nothing when the invoice has no job', async () => {
+    expect(textOf(await render())).toContain(`Photos for this job are available at: ${PHOTO_LINK}`);
+    expect(textOf(await render({ photoLink: null }))).not.toContain('Photos for this job');
+  });
+
+  it('makes the printed address a clickable link to the photo page', async () => {
+    const links = await linksOf(await render());
+
+    expect(links).toHaveLength(1);
+    expect(links[0]?.uri).toBe(PHOTO_LINK);
+    expect(await linksOf(await render({ photoLink: null }))).toEqual([]);
+  });
+
+  it('keeps a real production link on one line, inside the margins', async () => {
+    // A real token from QA: 3pt wider than the page at the full 8.5pt size.
+    const real = 'https://erp.plastago.com.au/photos/ehXE2gH3fkIQQIGID9kCOHbt7ykE2QNlNX3XQXezYIE';
+    const pdf = await render({ photoLink: real });
+
+    expect(textOf(pdf)).toContain(`Photos for this job are available at: ${real}`);
+    const [only] = await linksOf(pdf);
+    expect(only?.uri).toBe(real);
+    expect(insideMargins(only?.rect ?? [])).toBe(true);
+  });
+
+  it('puts a link too long for one line on its own line rather than over the margin', async () => {
+    const wide = `https://erp.plastago.com.au/photos/${'W'.repeat(43)}`;
+    const pdf = await render({ photoLink: wide });
+    const lines = textOf(pdf).split('\n');
+
+    expect(lines).toContain('Photos for this job are available at:');
+    expect(lines).toContain(wide);
+    const [only] = await linksOf(pdf);
+    expect(only?.uri).toBe(wide);
+    expect(insideMargins(only?.rect ?? [])).toBe(true);
+  });
+
+  it('prints the brand’s payment wording instead of its own "please quote" line', async () => {
+    const text = textOf(await render());
+
+    expect(text).toContain('Payment due within 7 days of the invoice date.');
+    expect(text).toContain('PlastaGo Pty Ltd   ·   BSB 082-343   ·   Acct 45 327 0863');
+    expect(text).not.toContain('as the payment reference');
+  });
+
+  it('draws the GBCA badge image only while the brand has it switched on', async () => {
+    const isImage = (pdf: Buffer) => pdf.toString('latin1').includes('/Subtype /Image');
+
+    expect(isImage(await render({ gbcaBadge: BADGE }))).toBe(true);
+    expect(isImage(await render({ gbcaBadge: BADGE, branding: { showGbcaBadge: false } }))).toBe(
+      false,
+    );
+    // The old text line is gone either way: the badge is the image Matt uploads.
+    expect(textOf(await render({ gbcaBadge: BADGE }))).not.toContain(
+      'Green Building Council of Australia member',
+    );
+  });
+
+  it('centres the footer text and keeps the page number', async () => {
+    const text = textOf(await render());
+    // The em dash is WinAnsi-encoded in the PDF, so the plain words are what is checked.
+    expect(text).toContain('plasterboard recycling');
+    expect(text).toContain('Page 1 of 1');
+  });
+
+  it('keeps the RCTI declaration on an RCTI', async () => {
+    const text = textOf(await render({ template: { layout: 'rcti' } }));
+    expect(text).toContain('RECIPIENT CREATED TAX INVOICE');
+    expect(text).toContain('declare that this is a recipient created tax invoice');
   });
 });

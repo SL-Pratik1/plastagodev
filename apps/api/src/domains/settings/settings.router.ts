@@ -89,33 +89,19 @@ settingsRouter.put(
   asyncHandler(settingsController.saveInvoicing),
 );
 
-/* ── The invoice logo (M7.5) ─────────────────────────────────────────────── */
-
 /*
- * Two steps on purpose: the browser asks for somewhere to PUT the bytes, then
- * confirms once they have landed. The logo the invoices print only changes on
- * the second call, so an upload that is abandoned halfway leaves the previous
- * one exactly where it was.
+ * The invoice logo is not here any more: each brand has its own (2 Nov), at
+ * `/brands/:id/images/logo`.
  */
-settingsRouter.post(
-  '/invoicing/logo',
-  ADMIN,
-  validate({ body: LogoUploadRequestSchema }),
-  asyncHandler(settingsController.presignLogo),
-);
-
-settingsRouter.put(
-  '/invoicing/logo',
-  ADMIN,
-  validate({ body: LogoConfirmSchema }),
-  asyncHandler(settingsController.confirmLogo),
-);
-
-settingsRouter.delete('/invoicing/logo', ADMIN, asyncHandler(settingsController.removeLogo));
 
 /* ── The certificate signature (M9.5 · F52) ──────────────────────────────── */
 
-/* The same two steps as the logo above, and for the same reason. */
+/*
+ * Two steps on purpose: the browser asks for somewhere to PUT the bytes, then
+ * confirms once they have landed. The signature the certificates print only
+ * changes on the second call, so an abandoned upload leaves the previous one
+ * exactly where it was.
+ */
 settingsRouter.post(
   '/invoicing/certificate-signature',
   ADMIN,

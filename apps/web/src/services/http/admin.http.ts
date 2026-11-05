@@ -22,12 +22,14 @@ import {
   JobSchema,
   MapPinSchema,
   MonthlyVolumeReportSchema,
+  PickupVolumeReportSchema,
   PricePreviewSchema,
   RunSchema,
   RunSheetSchema,
   VehicleListItemSchema,
   VehiclePreStartSchema,
   VehicleSchema,
+  TemplatePreviewSchema,
   ZoneVolumeReportSchema,
   type AccountCommercialTermsDraft,
   type AccountDraft,
@@ -36,6 +38,7 @@ import {
   type OfficeCancelReason,
   type JobCommentDraft,
   type JobDraft,
+  type PickupVolumeFilters,
   type ReportFilters,
   type VehicleDefectState,
   type VehicleDraft,
@@ -509,9 +512,21 @@ export function createHttpReportService(api: ApiClient): ReportService {
   };
 
   return {
-    // Three NAMED reports and no generic `run(query)`. Risk 5 calls the report
+    // NAMED reports and no generic `run(query)`. Risk 5 calls the report
     // builder the biggest scope trap in the project, and a query object is how
     // that starts.
+    pickupVolumes: (filters: PickupVolumeFilters) =>
+      viaService(() =>
+        api.request(`${base}/pickup-volumes`, {
+          searchParams: {
+            ...filterParams({ ...filters, accountId: null }),
+            // One comma-separated parameter, so the report stays a link — see the API's query schema.
+            ...(filters.accountIds.length > 0 ? { accountIds: filters.accountIds.join(',') } : {}),
+          },
+          schema: PickupVolumeReportSchema,
+        }),
+      ),
+
     monthlyVolume: (filters: ReportFilters) =>
       viaService(() =>
         api.request(`${base}/volume`, {
@@ -569,6 +584,16 @@ export function createHttpReportService(api: ApiClient): ReportService {
         api.request(`${base}/certificates/${id}/resend`, {
           method: 'POST',
           schema: ResentSchema,
+        }),
+      ),
+
+    /** A sample certificate on one brand — its letterhead, badge and outcome wording. */
+    previewCertificate: (brandId: string) =>
+      viaService(() =>
+        api.request(`${base}/certificates/preview`, {
+          method: 'POST',
+          body: { brandId },
+          schema: TemplatePreviewSchema,
         }),
       ),
   };

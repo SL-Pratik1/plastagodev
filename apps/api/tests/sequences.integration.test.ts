@@ -189,7 +189,7 @@ describe.runIf(process.env.SKIP_INTEGRATION !== '1')('number sequences', () => {
 
     const settings = await settingsRepository.get();
 
-    expect(settings.invoicing.defaultPaymentTermsDays).toBe(7);
+    // (Default payment terms are per brand since 2 Nov — no longer a settings field.)
     expect(settings.invoicing.splitAdditionalCharges).toBe(true);
     expect(await settingsRepository.slaBusinessDays()).toBe(5);
     // The other sequences are present too, at their own declared starts.

@@ -9,6 +9,7 @@ import {
 import { JobAreaUpdateSchema, type JobDraft, type Role } from '@plastago/shared';
 import { createFakeJobRepository } from './helpers/fake-jobs.js';
 import { ZONE, createFakeSettingsRepository } from './helpers/fake-settings.js';
+import { FREIGHT } from './helpers/fake-freight-items.js';
 
 /**
  * Job rules (M2).
@@ -45,6 +46,10 @@ let areaState = {
 };
 const areaWrites: Array<{ jobId: string; expectedAreaM2: number }> = [];
 
+vi.mock('../src/domains/freight-items/freight-item.repository.js', async () => {
+  const { createFakeFreightItemRepository } = await import('./helpers/fake-freight-items.js');
+  return { freightItemRepository: createFakeFreightItemRepository().repository };
+});
 vi.mock('../src/domains/jobs/job.repository.js', () => ({
   get jobRepository() {
     return repo.repository;
@@ -207,7 +212,7 @@ function draft(overrides: Partial<JobDraft> = {}): JobDraft {
     // A Monday, so the business-day arithmetic below is easy to read.
     readyDate: '2026-03-02',
     serviceLevel: 'standard',
-    freightItem: 'plasterboard-hand-load',
+    freightItemId: FREIGHT.handLoad,
     expectedAreaM2: 823.41,
     bagCount: 0,
     notes: '',
@@ -1304,10 +1309,10 @@ describe('the exact-m² rule on the booking forms', () => {
     // The fake card offers no bins, so the bin is refused for THAT reason —
     // on the freight item, never on the m².
     await expect(
-      jobService.create(draft({ expectedAreaM2: 0, freightItem: 'hook-bin-5' }), OFFICE, undefined, {
+      jobService.create(draft({ expectedAreaM2: 0, freightItemId: FREIGHT.hookBin5 }), OFFICE, undefined, {
         requireArea: true,
       }),
-    ).rejects.toMatchObject({ status: 422, issues: [{ path: 'freightItem' }] });
+    ).rejects.toMatchObject({ status: 422, issues: [{ path: 'freightItemId' }] });
   });
 });
 

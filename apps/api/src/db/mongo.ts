@@ -62,6 +62,22 @@ export function isMongoConnected(): boolean {
 }
 
 /**
+ * Waits for Mongoose's own start-up work — creating collections and building
+ * each model's indexes — to finish, succeeded or failed.
+ *
+ * ⚠️ Found by booting against a copy of the pre-2-Nov database: Mongoose starts
+ * those index builds the moment it connects, and MongoDB refuses a `collMod`
+ * (how the validators are applied) on a collection with a build running. The
+ * new validators were skipped, and the brand migration's first write was then
+ * rejected by the OLD one. Settled rather than awaited: a build that fails —
+ * the unique brand-name index cannot be built over the old nameless rows — is
+ * exactly what the migration is about to fix.
+ */
+export async function settleModelInit(): Promise<void> {
+  await Promise.allSettled(mongoose.modelNames().map((name) => mongoose.model(name).init()));
+}
+
+/**
  * The native driver handles, borrowed from the Mongoose connection.
  *
  * ── Why borrow rather than open a second client ─────────────────────────────

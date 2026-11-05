@@ -2,7 +2,6 @@ import {
   CHARGE_CODE_LABELS,
   EXCEPTION_REASON_LABELS,
   EXCEPTION_REASONS,
-  FREIGHT_ITEM_LABELS,
   FUTILE_DECIDED_EVENT_LABELS,
   WEIGHT_BASIS_HINTS,
   WEIGHT_BASIS_LABELS,
@@ -65,7 +64,8 @@ import {
   useUnarriveJob,
 } from '@/features/jobs/queries';
 import { reasonLabel } from '@/features/settings/driver-list-labels';
-import { useDriverLists, useSettings } from '@/features/settings/queries';
+import { useBrandLookup } from '@/features/brands/queries';
+import { useDriverLists } from '@/features/settings/queries';
 import { todayInSydney } from '@/lib/business-day';
 import { describeError } from '@/lib/error-message';
 import {
@@ -145,7 +145,8 @@ export function AdminJobDetailPage() {
    * Until it did, the numbers arrived anyway and were one devtools panel away.
    */
   const seesPricing = can('pricing:view');
-  const invoicePrefix = useSettings().data?.invoicing.invoiceNumberPrefix ?? '';
+  // The job's own brand's prefix — every invoice on a job prints it (2 Nov).
+  const invoicePrefix = useBrandLookup().prefixOf(job?.brandId);
   // A driver's reason is a key into the editable list (21 Oct); this is its wording.
   const driverLists = useDriverLists().data;
 
@@ -589,7 +590,7 @@ export function AdminJobDetailPage() {
                         </span>
                       ),
                     },
-                    { label: 'Freight item', value: FREIGHT_ITEM_LABELS[job.freightItem] },
+                    { label: 'Freight item', value: job.freightItemName },
                     { label: 'Driver', value: job.driverName ?? 'Unallocated' },
                     { label: 'Notes', value: job.notes || '—', wide: true },
                   ]}

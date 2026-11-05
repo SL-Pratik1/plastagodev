@@ -5,6 +5,7 @@ import type {
   AccountType,
   BrandId,
   CaptureMode,
+  CertificateDelivery,
   Contact,
   ContactRole,
   PageMeta,
@@ -47,7 +48,7 @@ interface AccountFilter {
   _id?: mongoose.Types.ObjectId;
   status?: AccountStatus;
   accountType?: AccountType;
-  brandId?: BrandId;
+  brandId?: mongoose.Types.ObjectId;
   rateCardId?: RateCardId;
   poPolicy?: PoPolicy;
   captureMode?: CaptureMode;
@@ -89,7 +90,8 @@ export interface CreateAccountInput {
   notes: string;
   contact: { name: string; email: string | null } | null;
   receivesCertificates: boolean;
-  certificateEmail: string | null;
+  certificateDelivery: CertificateDelivery;
+  certificateEmails: string[];
   /** The onboarding tick — see `termsRequired` on the model. */
   termsRequired: boolean;
 }
@@ -109,9 +111,11 @@ export interface UpdateAccountInput {
   addressLine: string | null;
   suburb: string | null;
   postcode: string | null;
-  certificateEmail: string | null;
+  certificateEmails: string[];
   /** Left out keeps what is stored. */
   receivesCertificates?: boolean | undefined;
+  /** Left out keeps what is stored. */
+  certificateDelivery?: CertificateDelivery | undefined;
   notes: string;
   contact: { name: string; email: string | null } | null;
 }
@@ -122,7 +126,7 @@ interface RawAccount {
   code: string;
   name: string;
   accountType: AccountType;
-  brandId: BrandId;
+  brandId: mongoose.Types.ObjectId;
   rateCardId: RateCardId;
   poPolicy: PoPolicy;
   captureMode: CaptureMode;
@@ -132,9 +136,12 @@ interface RawAccount {
   primaryZoneId: mongoose.Types.ObjectId;
   invoiceTemplateId: string | null;
   riskAssessmentRequired: boolean;
-  certificateEmail: string | null;
+  /** Absent until the 2 Nov migration has run — read as none. */
+  certificateEmails?: string[];
   /** Absent on accounts written before 21 Oct — read as not ticked. */
   receivesCertificates?: boolean;
+  /** Absent before 2 Nov — read as emailed, which is what every one was. */
+  certificateDelivery?: CertificateDelivery;
   termsRequired?: boolean;
   preferredPickupWindow: string | null;
   tradingName: string | null;
@@ -247,8 +254,9 @@ export const accountRepository = {
       // M7.5 — null means "follow the brand", resolved when the PDF renders.
       invoiceTemplateId: account.invoiceTemplateId ?? null,
       riskAssessmentRequired: account.riskAssessmentRequired,
-      certificateEmail: resolveCertificateEmail(account, contacts),
+      certificateEmails: resolveCertificateEmails(account, contacts),
       receivesCertificates: account.receivesCertificates ?? false,
+      certificateDelivery: account.certificateDelivery ?? 'email',
       ...terms,
       abn: account.abn,
       /*
@@ -388,8 +396,9 @@ export const accountRepository = {
               // demand, not a PlastaGo policy. Defaulting it on would make
               // every driver on a new account fill in an unrequested form.
               riskAssessmentRequired: false,
-              certificateEmail: input.certificateEmail,
+              certificateEmails: input.certificateEmails,
               receivesCertificates: input.receivesCertificates,
+              certificateDelivery: input.certificateDelivery,
               termsRequired: input.termsRequired,
               preferredPickupWindow: null,
               notes: input.notes,
@@ -475,10 +484,13 @@ export const accountRepository = {
               addressLine: input.addressLine,
               suburb: input.suburb,
               postcode: input.postcode,
-              certificateEmail: input.certificateEmail,
+              certificateEmails: input.certificateEmails,
               ...(input.receivesCertificates === undefined
                 ? {}
                 : { receivesCertificates: input.receivesCertificates }),
+              ...(input.certificateDelivery === undefined
+                ? {}
+                : { certificateDelivery: input.certificateDelivery }),
               notes: input.notes,
             },
           },
@@ -625,7 +637,7 @@ function buildFilter(query: ListAccountsQuery, scope: AccountScope): AccountFilt
 
   if (query.status) filter.status = query.status;
   if (query.accountType) filter.accountType = query.accountType;
-  if (query.brandId) filter.brandId = query.brandId;
+  if (query.brandId) filter.brandId = new mongoose.Types.ObjectId(query.brandId);
   if (query.rateCardId) filter.rateCardId = query.rateCardId;
   if (query.poPolicy) filter.poPolicy = query.poPolicy;
   if (query.captureMode) filter.captureMode = query.captureMode;
@@ -652,7 +664,7 @@ function toListItem(account: RawAccount): AccountListItem {
     id: account._id.toHexString(),
     code: account.code,
     name: account.name,
-    brandId: account.brandId,
+    brandId: account.brandId.toHexString(),
     rateCardId: account.rateCardId,
     accountType: account.accountType,
     poPolicy: account.poPolicy,
@@ -678,18 +690,20 @@ function toContact(contact: RawContact): Contact {
 /**
  * Where certificates go, with a deliberate fallback chain.
  *
- * Explicit setting → sustainability contact → null.
+ * Explicit list (several since 2 Nov) → sustainability contact → none.
  *
  * Matt, 31:04 asked for the explicit field: *"I need a section where we could
  * say that certificates are sent to this specific email address."* It falls
- * back to null rather than the accounts contact's address, because sending a
+ * back to none rather than the accounts contact's address, because sending a
  * sustainability document to accounts payable is how it gets ignored — and
  * because that fallback also made a cleared certificate email reappear on the
  * edit form whenever it happened to match the accounts contact's address,
  * making the field look like it never saved.
  */
-function resolveCertificateEmail(account: RawAccount, contacts: RawContact[]): string | null {
-  if (account.certificateEmail) return account.certificateEmail;
+function resolveCertificateEmails(account: RawAccount, contacts: RawContact[]): string[] {
+  if (account.certificateEmails && account.certificateEmails.length > 0) {
+    return account.certificateEmails;
+  }
   const sustainability = contacts.find((c) => c.role === 'sustainability' && c.email);
-  return sustainability?.email ?? null;
+  return sustainability?.email ? [sustainability.email] : [];
 }

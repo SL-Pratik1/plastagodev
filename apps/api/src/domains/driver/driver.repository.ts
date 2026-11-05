@@ -5,7 +5,6 @@ import {
   type ContaminationType,
   type DefectSeverity,
   type DriverRun,
-  type FreightItem,
   type JobStatus,
   type LoadType,
   type PhotoPurpose,
@@ -28,6 +27,7 @@ import {
 import { RunModel, RunTipOffModel } from '../dispatch/run.model.js';
 import { toDecimal128 } from '../../lib/money.js';
 import { VehicleChoiceModel, VehicleModel } from '../fleet/vehicle.model.js';
+import { freightItemRepository } from '../freight-items/freight-item.repository.js';
 import { parseContaminationNote } from './contamination-note.js';
 import { ContaminationReportModel } from './contamination-report.model.js';
 import { VehicleDefectModel } from './defect.model.js';
@@ -84,8 +84,8 @@ interface RawJobForDriver {
   gateHours: string | null;
   inductionRequired: boolean;
   craneAvailable: boolean;
-  /** Bagged or hand load as booked — the driver's load-type default. */
-  freightItem: FreightItem;
+  /** What was booked — the driver's load-type default is bagged or hand load from it. */
+  freightItemId: mongoose.Types.ObjectId;
   siteContactName: string | null;
   siteContactMobile: string | null;
   poNumber: string | null;
@@ -1277,7 +1277,7 @@ async function decorate(jobs: RawJobForDriver[]): Promise<DriverStopRow[]> {
     (id) => new mongoose.Types.ObjectId(id),
   );
 
-  const [accounts, photoCounts, assessments, zones] = await Promise.all([
+  const [accounts, photoCounts, assessments, zones, bagged] = await Promise.all([
     AccountModel.find({ _id: { $in: accountIds } }, { captureMode: 1 }).lean<
       Array<{ _id: mongoose.Types.ObjectId; captureMode: string }>
     >(),
@@ -1294,6 +1294,8 @@ async function decorate(jobs: RawJobForDriver[]): Promise<DriverStopRow[]> {
      * page rather than one lookup per stop.
      */
     zoneLabels(),
+    // The bagged system item — every other item reads as hand load, as before.
+    freightItemRepository.findByRole('bagged'),
   ]);
 
   const captureByAccount = new Map(
@@ -1318,7 +1320,9 @@ async function decorate(jobs: RawJobForDriver[]): Promise<DriverStopRow[]> {
      * — Matt: *"There will never be a crane on site."* The booked freight item
      * says bagged or hand load now (bags asked for means bagged).
      */
-    loadType: job.loadType ?? (job.freightItem === 'plasterboard-bagged' ? 'bagged' : 'hand-load'),
+    loadType:
+      job.loadType ??
+      (bagged !== null && job.freightItemId.toHexString() === bagged.id ? 'bagged' : 'hand-load'),
     photoCount: photosByJob.get(job._id.toHexString()) ?? 0,
     riskAssessmentDoneAt: sraByJob.get(job._id.toHexString()) ?? null,
   }));

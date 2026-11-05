@@ -18,16 +18,17 @@ import { TermsSignatureSummarySchema } from './terms.js';
  * "builder" and means one of them.
  */
 
-/** M1.1 — brand is a first-class dimension, not a setting. */
-export const BRAND_IDS = ['plastago', 'easylift', 'brickgo'] as const;
-export const BrandIdSchema = z.enum(BRAND_IDS).meta({ id: 'BrandId' });
+/**
+ * M1.1 — brand is a first-class dimension, not a setting.
+ *
+ * ── Why an ObjectId and not a slug any more ───────────────────────────────
+ * It was `z.enum(['plastago','easylift','brickgo'])`, which made a brand a
+ * deploy. Matt, 2 Nov: brands are added and edited in Settings — name, logo,
+ * ABN, bank, invoice prefix — so a brand is data, and every account, job,
+ * invoice, template and staff member points at one by its Mongo id.
+ */
+export const BrandIdSchema = ObjectIdSchema.meta({ id: 'BrandId' });
 export type BrandId = z.infer<typeof BrandIdSchema>;
-
-export const BRAND_LABELS: Record<BrandId, string> = {
-  plastago: 'PlastaGo',
-  easylift: 'EasyLift',
-  brickgo: 'BrickGo',
-};
 
 /**
  * M6.3 — service charge and per-m² rate both vary by zone.
@@ -156,6 +157,58 @@ export const PlaceSchema = z
   .meta({ id: 'Place' });
 
 export type Place = z.infer<typeof PlaceSchema>;
+
+/**
+ * Street address suggestions while typing (Matt, 2 Nov: "Address Auto Complete").
+ *
+ * A HELPER on the street address box, never a gate: a street in a new estate
+ * is often younger than Google's data, so whatever is typed is still accepted.
+ * The suburb — which carries the zone, and the zone the price — is still a
+ * serviced `Place`; picking an address only chooses it for you.
+ */
+export const AddressSuggestionSchema = z
+  .object({
+    /** Google's id for the suggestion, handed back to look the address up. Never stored. */
+    id: z.string().min(1),
+    /** "46 Allambie Circuit" */
+    mainText: z.string(),
+    /** "Kellyville NSW, Australia" */
+    secondaryText: z.string(),
+  })
+  .meta({ id: 'AddressSuggestion' });
+
+export type AddressSuggestion = z.infer<typeof AddressSuggestionSchema>;
+
+export const AddressSuggestionsSchema = z
+  .object({
+    /**
+     * False when no address service is configured. The box is then plain text,
+     * and stops asking for the rest of the visit.
+     */
+    available: z.boolean(),
+    suggestions: z.array(AddressSuggestionSchema),
+  })
+  .meta({ id: 'AddressSuggestions' });
+
+export type AddressSuggestions = z.infer<typeof AddressSuggestionsSchema>;
+
+/** A picked suggestion, broken into what the booking form holds. */
+export const AddressDetailsSchema = z
+  .object({
+    /** "46 Allambie Circuit", or "3/12 Smith Street" for a unit. */
+    addressLine: z.string(),
+    suburb: z.string(),
+    postcode: z.string(),
+    state: z.string(),
+    /**
+     * The serviced suburb the address is in. Null when PlastaGo does not
+     * service it (or has stopped) — the form says so rather than guessing.
+     */
+    place: PlaceSchema.nullable(),
+  })
+  .meta({ id: 'AddressDetails' });
+
+export type AddressDetails = z.infer<typeof AddressDetailsSchema>;
 
 /**
  * A suburb as an administrator types it (M6.3).
@@ -445,15 +498,60 @@ export const AccountListItemSchema = z
   })
   .meta({ id: 'AccountListItem' });
 
-/** Where certificates go. Blank is allowed until "Receives certificates" is ticked. */
-export const CertificateEmailSchema = z
-  .string()
-  .trim()
-  .max(160, 'Keep the email under 160 characters')
-  .refine(
-    (value) => value === '' || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value),
-    'Enter a valid email address, or leave it blank',
-  );
+/** The most addresses one customer's certificates are emailed to (Matt, 2 Nov: "several"). */
+export const CERTIFICATE_EMAILS_MAX = 5;
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * `"esg@builder.com.au, pm@builder.com.au"` or an array → a clean list:
+ * lowercased, de-duplicated, blanks dropped. Commas, semicolons (Outlook's
+ * separator) and spaces all separate, so a pasted list just works.
+ */
+export function parseEmailList(value: string | readonly string[]): string[] {
+  const parts = typeof value === 'string' ? value.split(/[\s,;]+/) : value;
+  return [...new Set(parts.map((part) => part.trim().toLowerCase()).filter(Boolean))];
+}
+
+/**
+ * Where a customer's certificates are emailed (Matt, 2 Nov: *"certificate
+ * delivery options"* — and to more than one person). Up to five addresses.
+ *
+ * Takes the TEXT a form's one box holds, or a list from an API client, and
+ * always comes out a list — so a form needs no repeating fields and the stored
+ * value is a real array, not a string to split. One message, on the field, for
+ * the first address that is wrong. Empty is allowed: see `assertCertificateRule`.
+ */
+export const CertificateEmailsSchema = z
+  .union([z.string().max(1000), z.array(z.string().max(160)).max(20)])
+  .transform(parseEmailList)
+  .superRefine((emails, ctx) => {
+    const wrong = emails.find((email) => email.length > 160 || !EMAIL_PATTERN.test(email));
+    if (wrong !== undefined) {
+      ctx.addIssue({ code: 'custom', message: `“${wrong}” is not a valid email address` });
+    }
+    if (emails.length > CERTIFICATE_EMAILS_MAX) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Up to ${String(CERTIFICATE_EMAILS_MAX)} addresses — use a shared mailbox for more`,
+      });
+    }
+  });
+
+/**
+ * How a customer who receives certificates gets them (Matt, 2 Nov): emailed
+ * when each one is issued, or only in their portal to download.
+ */
+export const CERTIFICATE_DELIVERIES = ['email', 'portal'] as const;
+export const CertificateDeliverySchema = z
+  .enum(CERTIFICATE_DELIVERIES)
+  .meta({ id: 'CertificateDelivery' });
+export type CertificateDelivery = z.infer<typeof CertificateDeliverySchema>;
+
+export const CERTIFICATE_DELIVERY_LABELS: Record<CertificateDelivery, string> = {
+  email: 'Email each certificate',
+  portal: 'Portal only — they download it',
+};
 
 /**
  * Creating an account directly, with no lead behind it.
@@ -524,7 +622,9 @@ export const AccountDraftSchema = z
      * needs m² + kg and a certificate email; the service says which is missing.
      */
     receivesCertificates: z.boolean().default(false),
-    certificateEmail: CertificateEmailSchema.default(''),
+    /** Matt, 2 Nov — emailed, or portal only. Needs an address only when emailed. */
+    certificateDelivery: CertificateDeliverySchema.default('email'),
+    certificateEmails: CertificateEmailsSchema.default([]),
   })
   .meta({ id: 'AccountDraft' });
 
@@ -569,17 +669,22 @@ export const AccountSchema = AccountListItemSchema.extend({
    * a person: it is routinely a shared mailbox (esg@builder.com.au), and it must
    * survive whoever currently reads it moving on.
    *
-   * Null falls back to the sustainability contact, then to accounts — a
-   * certificate that goes to the wrong internal team is recoverable, one that
-   * goes nowhere is not.
+   * Several since 2 Nov (Matt: certificate delivery options). Empty falls back
+   * to the sustainability contact — a certificate that goes to the wrong
+   * internal team is recoverable, one that goes nowhere is not.
    */
-  certificateEmail: z.string().nullable(),
+  certificateEmails: z.array(z.string()),
   /**
    * Matt, 21 Oct: certificates go *"only to certain customers"*. Ticked, one is
-   * issued and emailed at tip-off; not ticked, nothing is sent and the portal
+   * issued at tip-off; not ticked, none is, nothing is sent and the portal
    * hides the Certificates tab.
    */
   receivesCertificates: z.boolean().default(false),
+  /**
+   * Matt, 2 Nov — how a certificate customer gets theirs: emailed to
+   * `certificateEmails` as each is issued, or only in the portal.
+   */
+  certificateDelivery: CertificateDeliverySchema.default('email'),
   /**
    * Matt, 21 Oct — the onboarding tick when the account was opened. On: their
    * administrator completes the details, the director's guarantee and signs the
@@ -685,17 +790,21 @@ export const AccountUpdateSchema = z
      *
      * Matt, 31:04: *"invoices get sent off to the accounts department… and I
      * need a section in customers where we could say that certificates are sent
-     * to this specific email address."* Blank falls back to the sustainability
-     * contact, then to accounts.
+     * to this specific email address."* Several since 2 Nov. Empty falls back
+     * to the sustainability contact.
      */
-    certificateEmail: CertificateEmailSchema,
+    certificateEmails: CertificateEmailsSchema,
     /** Matt, 21 Oct. Left out keeps the current setting, for older clients. */
     receivesCertificates: z.boolean().optional(),
+    /** Matt, 2 Nov. Left out keeps the current setting, for older clients. */
+    certificateDelivery: CertificateDeliverySchema.optional(),
     notes: z.string().trim().max(500),
   })
   .meta({ id: 'AccountUpdate' });
 
 export type AccountUpdate = z.infer<typeof AccountUpdateSchema>;
+/** What the edit form holds — the certificate addresses are one typed box until parsed. */
+export type AccountUpdateInput = z.input<typeof AccountUpdateSchema>;
 
 /**
  * The commercial terms, changed on their own route.

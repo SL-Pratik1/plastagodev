@@ -1,7 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
-  FREIGHT_ITEM_LABELS,
-  FREIGHT_ITEMS,
   hasAtMostTwoDecimals,
   pickupName,
   SiteContactEmailSchema,
@@ -33,8 +31,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { Controller, useForm, useWatch } from 'react-hook-form';
 import { Link, useNavigate } from 'react-router';
 import * as z from 'zod';
+import { AddressAutocomplete } from '@/components/address-autocomplete';
 import { PageHeader } from '@/components/page-header';
 import { PlacePicker } from '@/components/place-picker';
+import { useActiveFreightItems } from '@/features/freight-items/queries';
 import { useAccountOptions } from '@/features/lookups/queries';
 import {
   useBookablePurchaseOrders,
@@ -102,7 +102,8 @@ const FormSchema = z.object({
   purchaseOrderId: z.string(),
   readyDate: z.string().min(1, 'Enter the date the customer says it will be ready'),
   serviceLevel: z.enum(['standard', 'urgent']),
-  freightItem: z.enum(FREIGHT_ITEMS),
+  // A reference into the freight items (Matt, 2 Nov) — '' until the list loads.
+  freightItemId: z.string().min(1, 'Choose what is being collected'),
   /*
    * Exact, to the hundredth — Matt, 21 Oct: *"if we expect 972.62"*. Whether
    * it is required depends on the customer's rate card; see `areaRequired`.
@@ -155,7 +156,7 @@ export function AdminJobCreatePage() {
       purchaseOrderId: '',
       readyDate: todayInSydney(),
       serviceLevel: 'standard',
-      freightItem: 'plasterboard-bagged',
+      freightItemId: '',
       expectedAreaM2: 0,
       bagCount: 0,
       notes: '',
@@ -173,6 +174,8 @@ export function AdminJobCreatePage() {
    * `Place` so the picker can show the label and the zone back.
    */
   const [place, setPlace] = useState<Place | null>(null);
+  /** A picked address in a suburb we do not service — said beside the suburb. */
+  const [unservicedSuburb, setUnservicedSuburb] = useState<string | null>(null);
   const expectedAreaM2 = useWatch({ control, name: 'expectedAreaM2' });
   const bagCount = useWatch({ control, name: 'bagCount' });
   const purchaseOrderId = useWatch({ control, name: 'purchaseOrderId' });
@@ -199,7 +202,17 @@ export function AdminJobCreatePage() {
   const lockedToOrder = chosenOrder !== null;
   const readyDate = useWatch({ control, name: 'readyDate' });
   const serviceLevel = useWatch({ control, name: 'serviceLevel' });
-  const freightItem = useWatch({ control, name: 'freightItem' });
+  const freightItemId = useWatch({ control, name: 'freightItemId' });
+
+  /*
+   * Bagged plasterboard to start with, as the form always opened — once the
+   * list has loaded, and only while nothing is chosen.
+   */
+  const freightItems = useActiveFreightItems();
+  const baggedItemId = freightItems.find((item) => item.role === 'bagged')?.id;
+  useEffect(() => {
+    if (freightItemId === '' && baggedItemId) setValue('freightItemId', baggedItemId);
+  }, [freightItemId, baggedItemId, setValue]);
 
   /**
    * The draft handed to the pricing service.
@@ -209,7 +222,7 @@ export function AdminJobCreatePage() {
    */
   const priceDraft = useMemo<JobDraft | null>(() => {
     // The suburb carries the zone, and the zone is the price. No suburb, no quote.
-    if (!accountId || !placeId) return null;
+    if (!accountId || !placeId || !freightItemId) return null;
     return {
       accountId,
       // Only the fields that move the figure are real; the rest are
@@ -233,7 +246,7 @@ export function AdminJobCreatePage() {
       purchaseOrderId: purchaseOrderId || null,
       readyDate: readyDate || todayInSydney(),
       serviceLevel,
-      freightItem,
+      freightItemId,
       expectedAreaM2: Number(expectedAreaM2) || 0,
       bagCount: Number(bagCount) || 0,
       notes: '',
@@ -243,7 +256,7 @@ export function AdminJobCreatePage() {
     placeId,
     readyDate,
     serviceLevel,
-    freightItem,
+    freightItemId,
     expectedAreaM2,
     bagCount,
     purchaseOrderId,
@@ -262,7 +275,7 @@ export function AdminJobCreatePage() {
    * required mark while the new estimate loads. Updated during render, not in
    * an effect, so a stale answer is never painted.
    */
-  const basisKey = [accountId, placeId, freightItem, readyDate, purchaseOrderId].join('|');
+  const basisKey = [accountId, placeId, freightItemId, readyDate, purchaseOrderId].join('|');
   const [lastBasis, setLastBasis] = useState<{ key: string; areaPriced: boolean } | null>(null);
   if (
     preview.data &&
@@ -449,20 +462,41 @@ export function AdminJobCreatePage() {
                   {(aria) => <Input {...aria} placeholder="214" {...register('lotNumber')} />}
                 </Field>
 
-                <Field
-                  id="job-address"
-                  label="Street address"
-                  required
-                  error={errors.addressLine?.message}
-                >
-                  {(aria) => (
-                    <Input
-                      {...aria}
-                      placeholder="46 Allambie Circuit"
-                      {...register('addressLine')}
-                    />
+                {/*
+                  Google suggestions (Matt, 2 Nov). Picking one fills the street
+                  and picks the serviced suburb below; typing still works.
+                */}
+                <Controller
+                  control={control}
+                  name="addressLine"
+                  render={({ field }) => (
+                    <Field
+                      id="job-address"
+                      label="Street address"
+                      required
+                      error={errors.addressLine?.message}
+                    >
+                      {(aria) => (
+                        <AddressAutocomplete
+                          {...aria}
+                          name={field.name}
+                          value={field.value}
+                          onChange={field.onChange}
+                          onBlur={field.onBlur}
+                          placeholder="46 Allambie Circuit"
+                          onPick={(address) => {
+                            setValue('addressLine', address.addressLine, { shouldValidate: true });
+                            setPlace(address.place);
+                            setValue('placeId', address.place?.id ?? '', { shouldValidate: true });
+                            setUnservicedSuburb(
+                              address.place ? null : `${address.suburb} ${address.postcode}`,
+                            );
+                          }}
+                        />
+                      )}
+                    </Field>
                   )}
-                </Field>
+                />
 
                 <p className="text-sm text-muted-foreground sm:col-span-2" aria-live="polite">
                   {builtName === '' ? (
@@ -491,9 +525,11 @@ export function AdminJobCreatePage() {
                       required
                       error={errors.placeId?.message}
                       hint={
-                        chosenOrder?.suburb && !place
-                          ? `The order says ${chosenOrder.suburb} — pick it from the list. It decides the zone, and the zone decides the rate.`
-                          : 'Decides the zone, and the zone decides the rate.'
+                        unservicedSuburb && !place
+                          ? `That address is in ${unservicedSuburb}, which is not a suburb we service yet — choose another, or add it under Settings → Pricing → Suburbs.`
+                          : chosenOrder?.suburb && !place
+                            ? `The order says ${chosenOrder.suburb} — pick it from the list. It decides the zone, and the zone decides the rate.`
+                            : 'Decides the zone, and the zone decides the rate.'
                       }
                     >
                       {(aria) => (
@@ -502,6 +538,7 @@ export function AdminJobCreatePage() {
                           value={place}
                           onChange={(next) => {
                             setPlace(next);
+                            setUnservicedSuburb(null);
                             field.onChange(next?.id ?? '');
                           }}
                         />
@@ -636,12 +673,13 @@ export function AdminJobCreatePage() {
                   )}
                 </Field>
 
-                <Field id="job-freight" label="Freight item" error={errors.freightItem?.message}>
+                {/* Matt, 2 Nov — the office adds items under Settings → Pricing. */}
+                <Field id="job-freight" label="Freight item" error={errors.freightItemId?.message}>
                   {(aria) => (
-                    <Select {...aria} {...register('freightItem')}>
-                      {FREIGHT_ITEMS.map((item) => (
-                        <option key={item} value={item}>
-                          {FREIGHT_ITEM_LABELS[item]}
+                    <Select {...aria} {...register('freightItemId')}>
+                      {freightItems.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.name}
                         </option>
                       ))}
                     </Select>
@@ -982,7 +1020,7 @@ export function AdminJobCreatePage() {
  * How the rate engine priced this pickup, said in words at the top of the
  * Estimate — so the office can see why the m² box is there or not.
  *
- * Read off the preview's own lines (`hook-bin`, `weight-charge`) and its
+ * Read off the preview's own lines (`freight-item`, `weight-charge`) and its
  * `areaPriced` flag, never recomputed here: the server is the one that knows
  * which rate card and zone line priced the job.
  */
@@ -1012,13 +1050,16 @@ function PricingNote({
       )}
     </>
   );
-  const bin = preview.lines.find((line) => line.code === 'hook-bin');
+  // A set-price freight item — a hook bin, say. `hook-bin` is how one priced before 3 Nov.
+  const bin = preview.lines.find(
+    (line) => line.code === 'freight-item' || line.code === 'hook-bin',
+  );
   const fixed = preview.lines.find((line) => line.code === 'weight-charge');
   const perM2 = preview.lines.find((line) => line.code === 'area-charge');
 
   if (bin) {
     return (
-      <Alert variant="info" title="Hook bin price">
+      <Alert variant="info" title="Set price">
         <strong>{bin.description}</strong> has a set price of{' '}
         <strong>{formatMoney(bin.unitRate)}</strong> in <strong>{zone}</strong> on the{' '}
         <em>{card}</em> rate card. The m² does not change it.

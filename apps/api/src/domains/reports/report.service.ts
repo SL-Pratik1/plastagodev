@@ -1,11 +1,15 @@
 import type {
+  Account,
   Certificate,
   FinancialReport,
   FinancialRow,
   MonthlyVolumeReport,
   PageMeta,
+  PickupVolumeFilters,
+  PickupVolumeReport,
   ReportFilters,
   Role,
+  TemplatePreview,
   VolumeRow,
   ZoneVolumeReport,
 } from '@plastago/shared';
@@ -58,6 +62,40 @@ export const reportService = {
    * deliberate: "how much did each customer send us" is the portfolio question
    * and "which of my sites" is the next one.
    */
+  /**
+   * Matt's Pickup Volumes report (2 Nov) — one row per completed pickup, for
+   * one customer or several, with the kilograms per day and per zone.
+   *
+   * Weights are whole kilograms, as his sheet prints them; areas keep two
+   * decimals. A customer can only ever see their own — the same scoping the
+   * other reports apply.
+   */
+  async pickupVolumes(filters: PickupVolumeFilters, caller: Caller): Promise<PickupVolumeReport> {
+    assertReader(caller);
+    const scoped: PickupVolumeFilters = isCustomer(caller)
+      ? { ...filters, accountIds: [caller.accountId ?? '000000000000000000000000'] }
+      : filters;
+    assertRange(scoped);
+
+    const report = await reportRepository.pickupVolumes(scoped);
+    const kg = (value: number) => Math.round(value);
+
+    return {
+      filters: scoped,
+      rows: report.rows.map((row) => ({
+        ...row,
+        areaM2: row.areaM2 === null ? null : round2(row.areaM2),
+        weightKg: row.weightKg === null ? null : kg(row.weightKg),
+      })),
+      truncated: report.truncated,
+      byDay: report.byDay.map((day) => ({ ...day, weightKg: kg(day.weightKg) })),
+      byZone: report.byZone.map((zone) => ({ ...zone, weightKg: kg(zone.weightKg) })),
+      totalJobs: report.totalJobs,
+      totalAreaM2: round2(report.totalAreaM2),
+      totalWeightKg: report.totalWeightKg === null ? null : kg(report.totalWeightKg),
+    };
+  },
+
   async monthlyVolume(filters: ReportFilters, caller: Caller): Promise<MonthlyVolumeReport> {
     const scoped = scopeFilters(filters, caller);
     assertReader(caller);
@@ -283,17 +321,22 @@ export const reportService = {
       scope: input.scope,
       accountId: account.id,
       accountName: account.name,
+      accountAddress: addressOf(account),
+      // The customer's brand TODAY, frozen — see `brandId` on the model.
+      brandId: account.brandId,
       siteName: input.siteName ?? (input.scope === 'job' ? figures.siteName : null),
       siteAddress: jobContext?.siteAddress ?? null,
       jobId: input.jobId ?? null,
       jobNumber: jobContext?.jobNumber ?? null,
+      poNumber: jobContext?.poNumber ?? null,
       collectedOn: jobContext?.collectedOn ?? null,
+      collectedAt: jobContext?.collectedAt ?? null,
       periodFrom: input.from,
       periodTo: input.to,
       jobs: figures.jobs,
       areaM2: figures.areaM2 === null ? null : round(figures.areaM2),
-      // Kilograms to tonnes, one decimal — the unit a certificate is read in.
-      tonnesDiverted: Math.round(figures.weightKg / 100) / 10,
+      // Whole kilograms — the unit Matt reads a certificate in (2 Nov).
+      kgDiverted: Math.round(figures.weightKg),
       /*
        * Always `weighed`, because the figures query admits nothing else — see
        * the compliance note on `recoveredWeightBasis` in the repository. Stated
@@ -309,11 +352,21 @@ export const reportService = {
     if (!certificate) throw new Error('Certificate vanished immediately after being created');
 
     log.info(
-      { certificateId: id, reference, accountId: account.id, tonnes: certificate.tonnesDiverted },
+      { certificateId: id, reference, accountId: account.id, kg: certificate.kgDiverted },
       'certificate prepared',
     );
 
     return certificate;
+  },
+
+  /**
+   * A sample certificate on one brand, as it would print today (2 Nov) — so
+   * the office can check the letterhead and the outcome wording it typed.
+   */
+  async previewCertificate(brandId: string, caller: Caller): Promise<TemplatePreview> {
+    assertReader(caller);
+    if (isCustomer(caller)) throw AppError.forbidden('Previews are for office staff');
+    return certificateRenderService.preview(brandId);
   },
 
   /**
@@ -338,13 +391,14 @@ export const reportService = {
     const account = await accountRepository.findById(existing.accountId, { accountId: null });
 
     /*
-     * Matt, 31:04 — certificates often go to a different team from invoices:
-     * *"I need a section where we could say that certificates are sent to this
-     * specific email address."* Falls back to null rather than the accounts
-     * address, because sending a sustainability document to accounts payable is
-     * how it gets ignored.
+     * Who it is emailed to (Matt, 2 Nov: certificate delivery options):
+     * everyone on the customer's certificate list — but only for a customer
+     * who RECEIVES certificates and has them EMAILED. Portal only, or not a
+     * certificate customer at all, sends nothing; it waits in the portal.
+     * Frozen onto the record as a readable list, like the rest of it.
      */
-    const issuedTo = account?.certificateEmail ?? null;
+    const recipients = recipientsAtIssue(account);
+    const issuedTo = recipients.length > 0 ? recipients.join(', ') : null;
 
     const issued = await reportRepository.issueCertificate(id, issuedTo, caller.name);
     if (!issued) {
@@ -367,7 +421,7 @@ export const reportService = {
      * write, must not roll back a state transition the office has already been
      * told about — they can resend, and the portal carries it either way.
      */
-    await deliver(certificate);
+    await deliver(certificate, recipients);
 
     // Re-read so the caller learns the PDF now exists (`hasPdf`).
     return (await reportRepository.findCertificate(id, null)) ?? certificate;
@@ -391,7 +445,15 @@ export const reportService = {
       throw AppError.conflict('That certificate has not been issued yet');
     }
 
-    const sentTo = await deliver(certificate);
+    /*
+     * To the customer's addresses NOW, not the ones it was issued to: a resend
+     * is usually asked for because the address changed, and the old one is
+     * where it already went. A deliberate act by the office, so it is sent
+     * even to a portal-only customer — that is what they asked for.
+     */
+    const account = await accountRepository.findById(certificate.accountId, { accountId: null });
+    const sent = await deliver(certificate, account?.certificateEmails ?? []);
+    const sentTo = sent.length > 0 ? sent.join(', ') : null;
 
     log.info({ certificateId: id, sentTo, by: caller.name }, 'certificate resent');
     return { sentTo };
@@ -522,54 +584,71 @@ const SYSTEM_CALLER: Caller = {
 };
 
 /**
- * Render if needed, store, and email the customer. Returns the address used.
+ * Render if needed, store, and email each recipient. Returns the addresses it reached.
  *
  * ⚠️ Swallows its own failures. Both callers have already written a state
  * change the office has been told about, and neither can be undone by a mail
  * server being down.
  */
-async function deliver(certificate: Certificate): Promise<string | null> {
+async function deliver(certificate: Certificate, recipients: readonly string[]): Promise<string[]> {
+  const sent: string[] = [];
   try {
+    /*
+     * The PDF is rendered and stored FIRST, whoever it is going to — a
+     * portal-only customer downloads exactly this file, and so does everybody
+     * it is emailed to.
+     */
     const context = await certificateRenderService.context();
     const pdf = await certificateRenderService.bytesForSending(certificate, context);
 
-    /*
-     * Matt, 31:04 — certificates often go to a different team from invoices:
-     * *"I need a section where we could say that certificates are sent to this
-     * specific email address."* No address means no email, rather than a
-     * fallback to accounts payable, which is where a sustainability document
-     * goes to be ignored.
-     */
-    const to = certificate.issuedTo;
-    if (to === null || to.trim() === '') {
-      log.info(
-        { certificateId: certificate.id },
-        'no certificate email on the account — portal only',
-      );
-      return null;
+    if (recipients.length === 0) {
+      log.info({ certificateId: certificate.id }, 'certificate not emailed — portal only');
+      return sent;
     }
 
-    await getMailer().send(
-      buildCertificateEmail(
-        to,
-        {
-          accountName: certificate.accountName,
-          reference: certificate.reference,
-          tonnesDiverted: certificate.tonnesDiverted,
-          areaM2: certificate.areaM2,
-          siteName: certificate.siteName,
-          jobNumber: certificate.jobNumber,
-        },
-        pdf,
-      ),
-    );
+    /*
+     * One email per address, not one with them all in "To": a compliance team
+     * forwarding theirs into a submission should not be forwarding the site
+     * manager's address with it — and one bounced address must not stop the
+     * rest. Matt, 31:04: no address means no email, never a fallback to
+     * accounts payable, where a sustainability document goes to be ignored.
+     */
+    const notice = {
+      accountName: certificate.accountName,
+      reference: certificate.reference,
+      kgDiverted: certificate.kgDiverted,
+      areaM2: certificate.areaM2,
+      siteName: certificate.siteName,
+      jobNumber: certificate.jobNumber,
+    };
+    for (const to of recipients) {
+      try {
+        await getMailer().send(buildCertificateEmail(to, notice, pdf));
+        sent.push(to);
+      } catch (error) {
+        log.error({ err: error, certificateId: certificate.id, to }, 'certificate email failed');
+      }
+    }
 
-    log.info({ certificateId: certificate.id, to }, 'certificate emailed');
-    return to;
+    log.info({ certificateId: certificate.id, sent: sent.length }, 'certificate emailed');
+    return sent;
   } catch (error) {
     log.error({ err: error, certificateId: certificate.id }, 'certificate delivery failed');
-    return null;
+    return sent;
   }
+}
+
+/**
+ * Who a certificate is emailed to when it is ISSUED (Matt, 2 Nov): the
+ * customer's list, if they receive certificates and have them emailed —
+ * nobody otherwise. Before 2 Nov an office-issued certificate went to the
+ * address even when "Receives certificates" was off; it no longer does.
+ */
+function recipientsAtIssue(
+  account: Pick<Account, 'receivesCertificates' | 'certificateDelivery' | 'certificateEmails'> | null,
+): string[] {
+  if (!account?.receivesCertificates || account.certificateDelivery !== 'email') return [];
+  return account.certificateEmails;
 }
 
 /* ── Access and validation ───────────────────────────────────────────────── */
@@ -603,7 +682,7 @@ function scopeFilters(filters: ReportFilters, caller: Caller): ReportFilters {
  * every job PlastaGo has ever done, and the office's real questions are months
  * and quarters.
  */
-function assertRange(filters: ReportFilters): void {
+function assertRange(filters: Pick<ReportFilters, 'from' | 'to'>): void {
   if (filters.from > filters.to) {
     throw AppError.validation('The period ends before it starts', [
       { path: 'to', message: 'Choose an end date on or after the start date' },
@@ -654,4 +733,25 @@ async function nextReference(): Promise<string> {
 /** One decimal place. Areas and weights are measurements, not currency. */
 function round(value: number): number {
   return Math.round(value * 10) / 10;
+}
+
+/** Two decimal places — the m² on Matt's Pickup Volumes sheet (1059.40). */
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+/**
+ * The customer's own address on one line — "40 Darcy Road, Westmead 2145" —
+ * or null where none is on file. What "ISSUED TO" prints (2 Nov). Exported for
+ * `certificate.migration`, which fills it in on drafts prepared before then.
+ */
+export function addressOf(
+  account: Pick<Account, 'addressLine' | 'suburb' | 'postcode'>,
+): string | null {
+  const town = [account.suburb, account.postcode]
+    .filter((part) => (part ?? '').trim() !== '')
+    .join(' ');
+  return (
+    [account.addressLine, town].filter((part) => (part ?? '').trim() !== '').join(', ') || null
+  );
 }

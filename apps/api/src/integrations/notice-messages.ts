@@ -1,6 +1,6 @@
 import { ROLE_LABELS, ROLE_SURFACE, type Role, type Surface } from '@plastago/shared';
 import { env, publicUrlFor } from '../config/env.js';
-import { emailButton, emailShell, escapeHtml } from './message-html.js';
+import { renderTemplate } from './email-templates/render.js';
 import type { OutboundEmail, OutboundSms } from './messaging.js';
 
 /**
@@ -115,40 +115,17 @@ export interface InviteContext {
  * broken". Naming the identifier in the invitation removes that whole failure.
  */
 export function buildInviteEmail(to: string, context: InviteContext): OutboundEmail {
-  const brand = env.OTP_SENDER_NAME;
-  const url = signInUrl(ROLE_SURFACE[context.role]);
-  const role = ROLE_LABELS[context.role];
-
-  const text = [
-    `Hello ${context.name},`,
-    '',
-    `${context.invitedBy} has set up your ${brand} access as ${role}.`,
-    '',
-    `Sign in here: ${url}`,
-    `Enter ${context.identifier} and we will send you a 6-digit code.`,
-    '',
-    'There is no password to remember, and nothing to install.',
-    '',
-    `If you were not expecting this, tell the ${brand} office — it means an`,
-    'account was created against your address by mistake.',
-  ].join('\n');
-
-  const html = emailShell([
-    `Hello ${escapeHtml(context.name)},`,
-    `${escapeHtml(context.invitedBy)} has set up your ${escapeHtml(brand)} access as ` +
-      `<strong>${escapeHtml(role)}</strong>.`,
-    emailButton(url, 'Sign in to PlastaGo'),
-    `Enter <strong>${escapeHtml(context.identifier)}</strong> and we will send you a ` +
-      `6-digit code. There is no password to remember, and nothing to install.`,
-    `If you were not expecting this, tell the ${escapeHtml(brand)} office — it means an ` +
-      `account was created against your address by mistake.`,
-  ]);
-
   return {
     to,
-    subject: `Your ${brand} access is ready`,
-    text,
-    html,
+    ...renderTemplate('user-invite', {
+      values: {
+        name: context.name,
+        invitedBy: context.invitedBy,
+        role: ROLE_LABELS[context.role],
+        identifier: context.identifier,
+      },
+      buttonUrl: signInUrl(ROLE_SURFACE[context.role]),
+    }),
   };
 }
 
@@ -192,31 +169,12 @@ export interface LeadAckContext {
  * where the enquiry went into a form and silence is the alternative.
  */
 export function buildLeadAckEmail(to: string, context: LeadAckContext): OutboundEmail {
-  const brand = env.OTP_SENDER_NAME;
-
-  const text = [
-    `Hello ${context.contactName},`,
-    '',
-    `Thanks for your enquiry about plasterboard recycling for ${context.companyName}.`,
-    '',
-    'Someone from our team will call you within one business day to talk through',
-    'volumes, sites and pricing.',
-    '',
-    `If it is urgent, call us on 1300 395 438.`,
-    '',
-    `— The ${brand} team`,
-  ].join('\n');
-
-  const html = emailShell([
-    `Hello ${escapeHtml(context.contactName)},`,
-    `Thanks for your enquiry about plasterboard recycling for ` +
-      `<strong>${escapeHtml(context.companyName)}</strong>.`,
-    'Someone from our team will call you within one business day to talk through volumes, ' +
-      'sites and pricing.',
-    'If it is urgent, call us on <strong>1300 395 438</strong>.',
-  ]);
-
-  return { to, subject: `We have your enquiry, ${context.contactName}`, text, html };
+  return {
+    to,
+    ...renderTemplate('lead-acknowledged', {
+      values: { contactName: context.contactName, companyName: context.companyName },
+    }),
+  };
 }
 
 export interface WelcomeContext {
@@ -236,37 +194,18 @@ export interface WelcomeContext {
  * than being something they have to ring up and ask for.
  */
 export function buildWelcomeEmail(to: string, context: WelcomeContext): OutboundEmail {
-  const brand = env.OTP_SENDER_NAME;
-  const url = signInUrl('portal');
-
-  const text = [
-    `Hello ${context.contactName},`,
-    '',
-    `${context.legalName} is now set up with ${brand}.`,
-    `Your customer code is ${context.customerCode}.`,
-    '',
-    `Sign in here: ${url}`,
-    `Enter ${to} and we will send you a 6-digit code — there is no password.`,
-    '',
-    'From the portal you can book a pickup, follow its progress, download',
-    'recycling certificates and see your invoices.',
-    '',
-    `— The ${brand} team`,
-  ].join('\n');
-
-  const html = emailShell([
-    `Hello ${escapeHtml(context.contactName)},`,
-    `<strong>${escapeHtml(context.legalName)}</strong> is now set up with ` +
-      `${escapeHtml(brand)}. Your customer code is ` +
-      `<strong>${escapeHtml(context.customerCode)}</strong>.`,
-    emailButton(url, 'Open your portal'),
-    `Enter <strong>${escapeHtml(to)}</strong> and we will send you a 6-digit code — there is ` +
-      `no password.`,
-    'From the portal you can book a pickup, follow its progress, download recycling ' +
-      'certificates and see your invoices.',
-  ]);
-
-  return { to, subject: `${context.legalName} is set up with ${brand}`, text, html };
+  return {
+    to,
+    ...renderTemplate('account-welcome', {
+      values: {
+        contactName: context.contactName,
+        legalName: context.legalName,
+        customerCode: context.customerCode,
+        email: to,
+      },
+      buttonUrl: signInUrl('portal'),
+    }),
+  };
 }
 
 /* ── Invoicing (M7.7) ────────────────────────────────────────────────────── */
@@ -307,46 +246,21 @@ export interface InvoiceNoticeContext {
  * the covering email is how they know it will not be.
  */
 export function buildInvoiceEmail(to: string, context: InvoiceNoticeContext): OutboundEmail {
-  const brand = env.OTP_SENDER_NAME;
-  const url = `${portal()}/portal/invoices`;
-  const number = `Invoice ${context.invoiceNumber}`;
-
-  const terms = context.dueOn
-    ? `Due ${context.dueOn}`
-    : `Payment terms ${String(context.paymentTermsDays)} days`;
-
-  const text = [
-    `Hello,`,
-    '',
-    `${number} for ${context.accountName} is ready — $${context.totalIncGst} including GST.`,
-    terms + '.',
-    ...(context.poNumber ? [`Your purchase order: ${context.poNumber}`] : []),
-    ...(context.jobNumber ? [`Pickup: job #${String(context.jobNumber)}`] : []),
-    '',
-    `See it here: ${url}`,
-    '',
-    `Questions about this invoice? Reply to this email or call 1300 395 438.`,
-    '',
-    `— ${brand} accounts`,
-  ].join('\n');
-
-  const html = emailShell([
-    `<strong>${escapeHtml(number)}</strong> for ${escapeHtml(context.accountName)} is ready — ` +
-      `<strong>$${escapeHtml(context.totalIncGst)}</strong> including GST.`,
-    escapeHtml(terms) +
-      (context.poNumber
-        ? `. Your purchase order: <strong>${escapeHtml(context.poNumber)}</strong>`
-        : '') +
-      (context.jobNumber ? `. Pickup: job #${escapeHtml(String(context.jobNumber))}` : ''),
-    emailButton(url, 'View the invoice'),
-    'Questions about this invoice? Reply to this email or call <strong>1300 395 438</strong>.',
-  ]);
-
   return {
     to,
-    subject: `${number} — ${context.accountName} — $${context.totalIncGst}`,
-    text,
-    html,
+    ...renderTemplate('invoice', {
+      values: {
+        accountName: context.accountName,
+        invoiceNumber: context.invoiceNumber,
+        totalIncGst: context.totalIncGst,
+        paymentTerms: context.dueOn
+          ? `Due ${context.dueOn}`
+          : `Payment terms ${String(context.paymentTermsDays)} days`,
+        purchaseOrder: context.poNumber,
+        jobNumber: context.jobNumber,
+      },
+      buttonUrl: `${portal()}/portal/invoices`,
+    }),
     // It asks for a reply, so it comes from where replies are read.
     mailbox: 'accounts',
   };
@@ -357,7 +271,8 @@ export function buildInvoiceEmail(to: string, context: InvoiceNoticeContext): Ou
 export interface CertificateNoticeContext {
   accountName: string;
   reference: string;
-  tonnesDiverted: number;
+  /** Whole kilograms — the unit the certificate itself prints (Matt, 2 Nov). */
+  kgDiverted: number;
   areaM2: number | null;
   siteName: string | null;
   jobNumber: number | null;
@@ -384,57 +299,30 @@ export function buildCertificateEmail(
   context: CertificateNoticeContext,
   pdf: Buffer | null,
 ): OutboundEmail {
-  const brand = env.OTP_SENDER_NAME;
-  const url = `${portal()}/portal/certificates`;
-
-  const tonnes = `${String(context.tonnesDiverted)} tonnes`;
   const where = [
     context.siteName,
     context.jobNumber === null ? null : `pickup #${String(context.jobNumber)}`,
   ]
     .filter((part): part is string => part !== null && part.trim() !== '')
     .join(', ');
-
-  const headline =
-    where === ''
-      ? `${tonnes} of plasterboard waste has been diverted from landfill.`
-      : `${tonnes} of plasterboard waste from ${where} has been diverted from landfill.`;
-
-  const text = [
-    'Hello,',
-    '',
-    `Certificate ${context.reference} for ${context.accountName} has been issued.`,
-    '',
-    headline,
-    ...(context.areaM2 === null ? [] : [`Plasterboard collected: ${String(context.areaM2)} m².`]),
-    '',
-    ...(pdf ? ['The certificate is attached as a PDF.'] : []),
-    `You can also download it here: ${url}`,
-    '',
-    'This certificate can be included in Green Star and NABERS submissions and council',
-    'waste management plans. Its figures are fixed and will not change.',
-    '',
-    `— The ${brand} team`,
-  ].join('\n');
-
-  const html = emailShell([
-    `Certificate <strong>${escapeHtml(context.reference)}</strong> for ` +
-      `${escapeHtml(context.accountName)} has been issued.`,
-    escapeHtml(headline) +
-      (context.areaM2 === null
-        ? ''
-        : ` Plasterboard collected: <strong>${escapeHtml(String(context.areaM2))} m²</strong>.`),
-    ...(pdf ? ['The certificate is attached to this email as a PDF.'] : []),
-    emailButton(url, 'Download the certificate'),
-    'This certificate can be included in Green Star and NABERS submissions and council ' +
-      'waste management plans. Its figures are fixed and will not change.',
-  ]);
+  const filename = `Waste Diversion and Recycling Certificate ${context.reference}.pdf`;
 
   return {
     to,
-    subject: `Certificate of Recycling ${context.reference} — ${tonnes} diverted`,
-    text,
-    html,
+    // The subject names the document as the attachment does (2 Nov).
+    ...renderTemplate('certificate', {
+      values: {
+        accountName: context.accountName,
+        reference: context.reference,
+        weight: `${context.kgDiverted.toLocaleString('en-AU')} kg`,
+        // An account-wide certificate has no one site to name.
+        where: where === '' ? 'your sites' : where,
+        areaM2: context.areaM2,
+        // Empty when the PDF could not be made, so the sentence about it is left out.
+        attachment: pdf ? filename : null,
+      },
+      buttonUrl: `${portal()}/portal/certificates`,
+    }),
     /*
      * ⚠️ Omitted entirely rather than sent empty when the render failed. An
      * empty attachments array makes some clients show a paperclip with nothing
@@ -444,7 +332,7 @@ export function buildCertificateEmail(
       ? {
           attachments: [
             {
-              filename: `Certificate of Recycling ${context.reference}.pdf`,
+              filename,
               contentType: 'application/pdf',
               content: pdf,
             },
@@ -491,32 +379,26 @@ function collectionWindow(context: JobNoticeContext): string {
  * first in both the SMS and the subject line.
  */
 export function buildJobBookedEmail(to: string, context: JobNoticeContext): OutboundEmail {
-  const url = `${portal()}/portal/jobs`;
-  const window = collectionWindow(context);
+  return {
+    to,
+    ...renderTemplate('job-booked', {
+      values: {
+        ...jobValues(context),
+        collectionWindow: collectionWindow(context),
+        dateSummary: context.readyFrom ? `ready from ${context.readyFrom}` : context.when,
+      },
+      buttonUrl: `${portal()}/portal/jobs`,
+    }),
+  };
+}
 
-  const text = [
-    `${context.siteName} — plasterboard pickup ${window}.`,
-    '',
-    `Job #${String(context.jobNumber)} for ${context.accountName}.`,
-    '',
-    'Please have the pile stacked and clear of cars, and the gate accessible.',
-    '',
-    `Track it here: ${url}`,
-  ].join('\n');
-
-  const html = emailShell([
-    `<strong>${escapeHtml(context.siteName)}</strong> — plasterboard pickup ` +
-      `<strong>${escapeHtml(window)}</strong>.`,
-    `Job #${escapeHtml(String(context.jobNumber))} for ${escapeHtml(context.accountName)}.`,
-    'Please have the pile stacked and clear of cars, and the gate accessible.',
-    emailButton(url, 'Track this pickup'),
-  ]);
-
-  const subject = context.readyFrom
-    ? `Pickup booked — ${context.siteName}, ready from ${context.readyFrom}`
-    : `Pickup booked — ${context.siteName}, ${context.when}`;
-
-  return { to, subject, text, html };
+/** The site, the job number and the customer — on every pickup email. */
+function jobValues(context: { siteName: string; jobNumber: number; accountName: string }) {
+  return {
+    siteName: context.siteName,
+    jobNumber: context.jobNumber,
+    accountName: context.accountName,
+  };
 }
 
 export function buildJobBookedSms(to: string, context: JobNoticeContext): OutboundSms {
@@ -544,20 +426,7 @@ function windowSentence(context: JobNoticeContext): string {
 
 /** "The driver is on the way" — the message that stops the "where are they?" call. */
 export function buildJobEnRouteEmail(to: string, context: JobNoticeContext): OutboundEmail {
-  const text = [
-    `Our driver is on the way to ${context.siteName}.`,
-    '',
-    `Job #${String(context.jobNumber)}. If access has changed since booking, call`,
-    '1300 395 438 now rather than after they arrive.',
-  ].join('\n');
-
-  const html = emailShell([
-    `Our driver is on the way to <strong>${escapeHtml(context.siteName)}</strong>.`,
-    `Job #${escapeHtml(String(context.jobNumber))}. If access has changed since booking, call ` +
-      `<strong>1300 395 438</strong> now rather than after they arrive.`,
-  ]);
-
-  return { to, subject: `Driver on the way — ${context.siteName}`, text, html };
+  return { to, ...renderTemplate('job-en-route', { values: jobValues(context) }) };
 }
 
 export function buildJobEnRouteSms(to: string, context: JobNoticeContext): OutboundSms {
@@ -595,42 +464,24 @@ export interface JobCompletedContext extends JobNoticeContext {
  * will repeat back to you.
  */
 export function buildJobCompletedEmail(to: string, context: JobCompletedContext): OutboundEmail {
-  const url = `${portal()}/portal/jobs`;
-
   const recovered = [
     context.areaM2 === null ? null : `${String(context.areaM2)} m²`,
     context.weightKg === null ? null : `${String(Math.round(context.weightKg / 100) / 10)} tonnes`,
     context.bagCount > 0 ? `${String(context.bagCount)} bags` : null,
   ].filter((part): part is string => part !== null);
 
-  const text = [
-    `${context.siteName} — pickup complete.`,
-    '',
-    `Job #${String(context.jobNumber)} for ${context.accountName}.`,
-    ...(recovered.length > 0 ? ['', `Recovered: ${recovered.join(' · ')}`] : []),
-    ...(context.photoCount > 0
-      ? ['', `${String(context.photoCount)} site photos are on the job in your portal.`]
-      : []),
-    '',
-    `See the job: ${url}`,
-    '',
-    'Recycling certificates for this material are available in the portal under Certificates.',
-  ].join('\n');
-
-  const html = emailShell([
-    `<strong>${escapeHtml(context.siteName)}</strong> — pickup complete.`,
-    `Job #${escapeHtml(String(context.jobNumber))} for ${escapeHtml(context.accountName)}.` +
-      (recovered.length > 0
-        ? ` Recovered: <strong>${escapeHtml(recovered.join(' · '))}</strong>.`
-        : ''),
-    ...(context.photoCount > 0
-      ? [`${escapeHtml(String(context.photoCount))} site photos are on the job in your portal.`]
-      : []),
-    emailButton(url, 'See the job and its photos'),
-    'Recycling certificates for this material are available in the portal under Certificates.',
-  ]);
-
-  return { to, subject: `Pickup complete — ${context.siteName}`, text, html };
+  return {
+    to,
+    ...renderTemplate('job-completed', {
+      values: {
+        ...jobValues(context),
+        // Empty — and so its sentence left out — when nothing was measured or photographed.
+        recovered: recovered.join(' · '),
+        photoCount: context.photoCount > 0 ? context.photoCount : null,
+      },
+      buttonUrl: `${portal()}/portal/jobs`,
+    }),
+  };
 }
 
 export function buildJobCompletedSms(to: string, context: JobCompletedContext): OutboundSms {
@@ -661,31 +512,13 @@ export interface ReadinessContext extends JobNoticeContext {
  * parse, fully audited, and identical for email and SMS.
  */
 export function buildReadinessEmail(to: string, context: ReadinessContext): OutboundEmail {
-  const url = `${portal()}/portal/jobs/${context.jobId}`;
-
-  const text = [
-    `Is ${context.siteName} ready for tomorrow's pickup?`,
-    '',
-    `We are booked for ${context.when} — job #${String(context.jobNumber)}.`,
-    '',
-    'If the pile is stacked and accessible, there is nothing to do.',
-    `If it is not ready, move the date here: ${url}`,
-    '',
-    'A truck that arrives to a site that is not ready still has to be charged for,',
-    'so it is worth thirty seconds now.',
-  ].join('\n');
-
-  const html = emailShell([
-    `Is <strong>${escapeHtml(context.siteName)}</strong> ready for tomorrow's pickup?`,
-    `We are booked for <strong>${escapeHtml(context.when)}</strong> — job ` +
-      `#${escapeHtml(String(context.jobNumber))}.`,
-    'If the pile is stacked and accessible, there is nothing to do.',
-    emailButton(url, 'Not ready — move the date'),
-    'A truck that arrives to a site that is not ready still has to be charged for, so it is ' +
-      'worth thirty seconds now.',
-  ]);
-
-  return { to, subject: `Ready for tomorrow? ${context.siteName}`, text, html };
+  return {
+    to,
+    ...renderTemplate('pickup-reminder', {
+      values: { siteName: context.siteName, jobNumber: context.jobNumber, when: context.when },
+      buttonUrl: `${portal()}/portal/jobs/${context.jobId}`,
+    }),
+  };
 }
 
 export function buildReadinessSms(to: string, context: ReadinessContext): OutboundSms {
@@ -719,19 +552,6 @@ export interface JobMessageContext {
 }
 
 /**
- * The message itself, set apart from the sentence that introduces it.
- *
- * Escaped, with line breaks kept as `<br>` rather than left to `pre-wrap`,
- * which some desktop mail clients ignore.
- */
-function quotedMessage(body: string): string {
-  return (
-    '<span style="display:block;padding:12px 16px;border-left:3px solid #c9d3c4;' +
-    `background:#f5f7f4;border-radius:4px">${escapeHtml(body).replace(/\r?\n/g, '<br>')}</span>`
-  );
-}
-
-/**
  * "The office wrote to you about a pickup" (M2.11).
  *
  * ── Why the whole message is in the email ─────────────────────────────────
@@ -748,26 +568,17 @@ export function buildJobMessageToCustomerEmail(
   to: string,
   context: JobMessageContext,
 ): OutboundEmail {
-  const url = `${portal()}/portal/jobs/${context.jobId}#messages`;
-  const job = `job #${String(context.jobNumber)}`;
+  return {
+    to,
+    ...renderTemplate('job-message-to-customer', {
+      values: messageValues(context),
+      buttonUrl: `${portal()}/portal/jobs/${context.jobId}#messages`,
+    }),
+  };
+}
 
-  const text = [
-    `${context.author} at PlastaGo wrote about ${context.siteName} (${job}):`,
-    '',
-    context.body,
-    '',
-    `Reply in the portal so it stays with the pickup: ${url}`,
-  ].join('\n');
-
-  const html = emailShell([
-    `<strong>${escapeHtml(context.author)}</strong> at PlastaGo wrote about ` +
-      `<strong>${escapeHtml(context.siteName)}</strong> (${escapeHtml(job)}):`,
-    quotedMessage(context.body),
-    emailButton(url, 'Reply in the portal'),
-    'Please reply in the portal rather than to this email, so your answer stays with the pickup.',
-  ]);
-
-  return { to, subject: `Message about ${context.siteName} — ${job}`, text, html };
+function messageValues(context: JobMessageContext) {
+  return { ...jobValues(context), author: context.author, message: context.body };
 }
 
 /**
@@ -776,25 +587,13 @@ export function buildJobMessageToCustomerEmail(
  * Links to the job's Customer thread in the console, where the reply belongs.
  */
 export function buildJobMessageToOfficeEmail(to: string, context: JobMessageContext): OutboundEmail {
-  const url = `${publicUrlFor('admin')}/admin/jobs/${context.jobId}?tab=comments&thread=customer`;
-  const job = `job #${String(context.jobNumber)}`;
-
-  const text = [
-    `${context.author} at ${context.accountName} wrote about ${context.siteName} (${job}):`,
-    '',
-    context.body,
-    '',
-    `Answer on the job: ${url}`,
-  ].join('\n');
-
-  const html = emailShell([
-    `<strong>${escapeHtml(context.author)}</strong> at ${escapeHtml(context.accountName)} wrote ` +
-      `about <strong>${escapeHtml(context.siteName)}</strong> (${escapeHtml(job)}):`,
-    quotedMessage(context.body),
-    emailButton(url, 'Answer on the job'),
-  ]);
-
-  return { to, subject: `Message from ${context.accountName} — ${job}`, text, html };
+  return {
+    to,
+    ...renderTemplate('job-message-to-office', {
+      values: messageValues(context),
+      buttonUrl: `${publicUrlFor('admin')}/admin/jobs/${context.jobId}?tab=comments&thread=customer`,
+    }),
+  };
 }
 
 /* ── When a pickup does not go ahead (M2.4 · M2.6) ───────────────────────── */
@@ -819,31 +618,13 @@ export interface JobFutileContext extends JobNoticeContext {
  * anybody has rung them.
  */
 export function buildJobFutileEmail(to: string, context: JobFutileContext): OutboundEmail {
-  const url = `${portal()}/portal/jobs/${context.jobId}`;
-  const job = `Job #${String(context.jobNumber)}`;
-
-  const text = [
-    `We could not collect the plasterboard at ${context.siteName} today.`,
-    '',
-    `Reason: ${context.reason}.`,
-    `${job} for ${context.accountName}.`,
-    '',
-    'The office will be in touch to book a new day. If the site is ready now, call',
-    '1300 395 438.',
-    '',
-    `See the job: ${url}`,
-  ].join('\n');
-
-  const html = emailShell([
-    `We could not collect the plasterboard at <strong>${escapeHtml(context.siteName)}</strong> today.`,
-    `Reason: <strong>${escapeHtml(context.reason)}</strong>. ${escapeHtml(job)} for ` +
-      `${escapeHtml(context.accountName)}.`,
-    'The office will be in touch to book a new day. If the site is ready now, call ' +
-      '<strong>1300 395 438</strong>.',
-    emailButton(url, 'See the job'),
-  ]);
-
-  return { to, subject: `We could not collect today — ${context.siteName}`, text, html };
+  return {
+    to,
+    ...renderTemplate('job-futile', {
+      values: { ...jobValues(context), reason: context.reason },
+      buttonUrl: `${portal()}/portal/jobs/${context.jobId}`,
+    }),
+  };
 }
 
 export function buildJobFutileSms(to: string, context: JobFutileContext): OutboundSms {
@@ -864,24 +645,7 @@ export function buildJobFutileSms(to: string, context: JobFutileContext): Outbou
 
 /** "Your pickup has been cancelled." */
 export function buildJobCancelledEmail(to: string, context: JobNoticeContext): OutboundEmail {
-  const job = `Job #${String(context.jobNumber)}`;
-
-  const text = [
-    `The plasterboard pickup at ${context.siteName} has been cancelled.`,
-    '',
-    `${job} for ${context.accountName}. Nobody will come to the site for it.`,
-    '',
-    'If this is a mistake, call 1300 395 438.',
-  ].join('\n');
-
-  const html = emailShell([
-    `The plasterboard pickup at <strong>${escapeHtml(context.siteName)}</strong> has been ` +
-      '<strong>cancelled</strong>.',
-    `${escapeHtml(job)} for ${escapeHtml(context.accountName)}. Nobody will come to the site for it.`,
-    'If this is a mistake, call <strong>1300 395 438</strong>.',
-  ]);
-
-  return { to, subject: `Pickup cancelled — ${context.siteName}`, text, html };
+  return { to, ...renderTemplate('job-cancelled', { values: jobValues(context) }) };
 }
 
 export function buildJobCancelledSms(to: string, context: JobNoticeContext): OutboundSms {
@@ -903,26 +667,13 @@ export function buildJobMovedEmail(
   to: string,
   context: JobNoticeContext & { jobId: string },
 ): OutboundEmail {
-  const url = `${portal()}/portal/jobs/${context.jobId}`;
-  const window = collectionWindow(context);
-  const job = `Job #${String(context.jobNumber)}`;
-
-  const text = [
-    `The plasterboard pickup at ${context.siteName} has a new date: ${window}.`,
-    '',
-    `${job} for ${context.accountName}.`,
-    '',
-    `Track it here: ${url}`,
-  ].join('\n');
-
-  const html = emailShell([
-    `The plasterboard pickup at <strong>${escapeHtml(context.siteName)}</strong> has a new date: ` +
-      `<strong>${escapeHtml(window)}</strong>.`,
-    `${escapeHtml(job)} for ${escapeHtml(context.accountName)}.`,
-    emailButton(url, 'Track this pickup'),
-  ]);
-
-  return { to, subject: `Pickup date changed — ${context.siteName}`, text, html };
+  return {
+    to,
+    ...renderTemplate('job-moved', {
+      values: { ...jobValues(context), collectionWindow: collectionWindow(context) },
+      buttonUrl: `${portal()}/portal/jobs/${context.jobId}`,
+    }),
+  };
 }
 
 export function buildJobMovedSms(to: string, context: JobNoticeContext): OutboundSms {
@@ -974,12 +725,15 @@ export function buildDriverJobCancelledSms(to: string, context: DriverJobContext
 }
 
 export function buildDriverJobCancelledEmail(to: string, context: DriverJobContext): OutboundEmail {
-  const sms = buildDriverJobCancelledSms(to, context).body;
+  return { to, ...renderTemplate('driver-job-cancelled', { values: driverValues(context) }) };
+}
+
+function driverValues(context: DriverJobContext) {
   return {
-    to,
-    subject: `Job #${String(context.jobNumber)} cancelled — do not collect`,
-    text: sms,
-    html: emailShell([escapeHtml(sms)]),
+    jobNumber: context.jobNumber,
+    siteName: context.siteName,
+    runDay: context.runDay,
+    newDate: context.newReadyFrom,
   };
 }
 
@@ -1002,13 +756,7 @@ export function buildDriverJobMovedSms(to: string, context: DriverJobContext): O
 }
 
 export function buildDriverJobMovedEmail(to: string, context: DriverJobContext): OutboundEmail {
-  const sms = buildDriverJobMovedSms(to, context).body;
-  return {
-    to,
-    subject: `Job #${String(context.jobNumber)} taken off your run — do not collect`,
-    text: sms,
-    html: emailShell([escapeHtml(sms)]),
-  };
+  return { to, ...renderTemplate('driver-job-moved', { values: driverValues(context) }) };
 }
 
 /* ── Asking for a purchase order (M7.3) ──────────────────────────────────── */
@@ -1032,7 +780,6 @@ export interface PoRequestContext {
  * clerk can raise without asking what it covers.
  */
 export function buildPoRequestEmail(to: string, context: PoRequestContext): OutboundEmail {
-  const brand = env.OTP_SENDER_NAME;
   const where = [
     context.jobNumber === null ? null : `job #${String(context.jobNumber)}`,
     context.siteName,
@@ -1040,33 +787,17 @@ export function buildPoRequestEmail(to: string, context: PoRequestContext): Outb
     .filter((part): part is string => part !== null && part.trim() !== '' && part !== '—')
     .join(', ');
 
-  const text = [
-    'Hello,',
-    '',
-    `We need a purchase order for invoice ${context.invoiceNumber} before we can send it.`,
-    '',
-    `${context.chargeSummary} — $${context.totalIncGst} including GST.`,
-    ...(where ? [`For ${where}.`] : []),
-    '',
-    'Please reply to this email with the PO number, or call 1300 395 438.',
-    '',
-    `— ${brand} accounts`,
-  ].join('\n');
-
-  const html = emailShell([
-    `We need a purchase order for invoice <strong>${escapeHtml(context.invoiceNumber)}</strong> ` +
-      'before we can send it.',
-    `${escapeHtml(context.chargeSummary)} — <strong>$${escapeHtml(context.totalIncGst)}</strong> ` +
-      'including GST.' +
-      (where ? ` For ${escapeHtml(where)}.` : ''),
-    'Please reply to this email with the PO number, or call <strong>1300 395 438</strong>.',
-  ]);
-
   return {
     to,
-    subject: `Purchase order needed — invoice ${context.invoiceNumber} — ${context.accountName}`,
-    text,
-    html,
+    ...renderTemplate('po-request', {
+      values: {
+        accountName: context.accountName,
+        invoiceNumber: context.invoiceNumber,
+        totalIncGst: context.totalIncGst,
+        chargeSummary: context.chargeSummary,
+        where,
+      },
+    }),
     // The PO number comes back as a reply, so this goes from accounts@.
     mailbox: 'accounts',
   };
@@ -1097,37 +828,19 @@ export interface SupportTicketContext {
  */
 export function buildSupportTicketEmail(to: string, context: SupportTicketContext): OutboundEmail {
   const named = context.reference !== 'A new ticket';
-  const headline = named
-    ? `Support ticket ${context.reference} from ${context.from} needs a person.`
-    : `A new support ticket from ${context.from} needs a person.`;
-
-  const details: [string, string][] = [
-    ...(context.reason ? ([['Escalated because', context.reason]] as [string, string][]) : []),
-    ...(context.reportedFrom ? ([['Raised from', context.reportedFrom]] as [string, string][]) : []),
-  ];
-
-  const text = [
-    headline,
-    '',
-    ...(context.summary ? [context.summary, ''] : []),
-    ...details.map(([label, value]) => `${label}: ${value}`),
-    ...(details.length > 0 ? [''] : []),
-    ...(context.sortdUrl ? [`Answer it in Sortd: ${context.sortdUrl}`] : []),
-  ].join('\n');
-
-  const html = emailShell([
-    escapeHtml(headline),
-    ...(context.summary ? [escapeHtml(context.summary)] : []),
-    ...details.map(([label, value]) => `<strong>${escapeHtml(label)}:</strong> ${escapeHtml(value)}`),
-    ...(context.sortdUrl ? [emailButton(context.sortdUrl, 'Answer it in Sortd')] : []),
-  ]);
 
   return {
     to,
-    subject: named
-      ? `Support ticket ${context.reference} — ${context.from}`
-      : `New support ticket — ${context.from}`,
-    text,
-    html,
+    ...renderTemplate('support-ticket', {
+      values: {
+        ticket: named ? `Support ticket ${context.reference}` : 'A new support ticket',
+        from: context.from,
+        summary: context.summary,
+        reason: context.reason,
+        reportedFrom: context.reportedFrom,
+      },
+      // No Sortd address configured: no button, and its line is left out.
+      buttonUrl: context.sortdUrl,
+    }),
   };
 }

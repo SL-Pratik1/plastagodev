@@ -357,7 +357,7 @@ export const portalAccountService = {
         postcode: account.postcode,
         accountsContactName: accounts?.name ?? null,
         accountsContactEmail: accounts?.email ?? null,
-        certificateEmail: account.certificateEmail,
+        certificateEmails: account.certificateEmails,
       },
     };
   },
@@ -389,7 +389,8 @@ export const portalAccountService = {
       suburb: input.suburb,
       postcode: input.postcode,
       // Matt, 31:04 — certificates often go to a different team from invoices.
-      certificateEmail: input.certificateEmail.trim().toLowerCase() || null,
+      // Several since 2 Nov, already a clean list from the schema.
+      certificateEmails: input.certificateEmails,
     });
 
     await portalAccountRepository.upsertAccountsContact({

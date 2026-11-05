@@ -1,7 +1,9 @@
 import {
+  BrandIdSchema,
   CertificateScopeSchema,
   IsoDateSchema,
   ObjectIdSchema,
+  PICKUP_VOLUME_MAX_CUSTOMERS,
 } from '@plastago/shared';
 import * as z from 'zod';
 
@@ -36,6 +38,41 @@ export const ReportFiltersQuerySchema = z
   })
   .meta({ id: 'ReportFiltersQuery' });
 
+const TOO_MANY_CUSTOMERS = `Choose up to ${String(PICKUP_VOLUME_MAX_CUSTOMERS)} customers at a time`;
+
+/**
+ * Matt's Pickup Volumes report (2 Nov) — the same filters, with SEVERAL
+ * customers.
+ *
+ * `accountIds` is one comma-separated parameter (`a,b,c`) rather than a
+ * repeated one, so the report's address stays a link the office can send. A
+ * repeat of the same customer counts once; none at all means every customer.
+ */
+export const PickupVolumeQuerySchema = z
+  .object({
+    from: IsoDateSchema,
+    to: IsoDateSchema,
+    accountIds: z
+      .string()
+      .trim()
+      // Room for the cap plus spaces, so the count below is what answers first.
+      .max(PICKUP_VOLUME_MAX_CUSTOMERS * 30, TOO_MANY_CUSTOMERS)
+      .default('')
+      .transform((value) => [
+        ...new Set(
+          value
+            .split(',')
+            .map((id) => id.trim())
+            .filter(Boolean),
+        ),
+      ])
+      .pipe(z.array(ObjectIdSchema).max(PICKUP_VOLUME_MAX_CUSTOMERS, TOO_MANY_CUSTOMERS)),
+    suburb: z.string().trim().max(80).nullable().default(null),
+    zoneId: z.string().trim().max(40).nullable().default(null),
+    driverId: ObjectIdSchema.nullable().default(null),
+  })
+  .meta({ id: 'PickupVolumeQuery' });
+
 export const CertificateIdParamsSchema = z
   .object({ id: ObjectIdSchema })
   .meta({ id: 'CertificateIdParams' });
@@ -65,3 +102,8 @@ export const PrepareCertificateSchema = z
     siteName: z.string().trim().max(120).nullable().default(null),
   })
   .meta({ id: 'PrepareCertificate' });
+
+/** A sample certificate on one brand — its letterhead, badge and outcome wording (2 Nov). */
+export const CertificatePreviewSchema = z
+  .object({ brandId: BrandIdSchema })
+  .meta({ id: 'CertificatePreview' });

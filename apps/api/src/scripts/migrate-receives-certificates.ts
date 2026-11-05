@@ -41,7 +41,11 @@ async function main(): Promise<void> {
       ...unset,
       _id: { $in: issuedTo },
       captureMode: 'area-and-weight',
-      certificateEmail: { $nin: [null, ''] },
+      // Either spelling: the 2 Nov boot migration turns the one address into a list.
+      $or: [
+        { certificateEmail: { $nin: [null, ''] } },
+        { 'certificateEmails.0': { $exists: true } },
+      ],
     },
     { $set: { receivesCertificates: true } },
   );

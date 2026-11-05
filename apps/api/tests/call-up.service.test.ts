@@ -92,6 +92,10 @@ const nextId = (): string => {
   return idCounter.toString(16).padStart(24, '0');
 };
 
+vi.mock('../src/domains/freight-items/freight-item.repository.js', async () => {
+  const { createFakeFreightItemRepository } = await import('./helpers/fake-freight-items.js');
+  return { freightItemRepository: createFakeFreightItemRepository().repository };
+});
 vi.mock('../src/domains/queues/call-up.repository.js', () => ({
   callUpRepository: {
     record: (input: Record<string, unknown>) => {

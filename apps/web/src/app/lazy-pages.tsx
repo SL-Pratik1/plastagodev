@@ -275,3 +275,16 @@ export const DriverTipOffPage = lazy(async () => ({
 export const DriverReportDefectPage = lazy(async () => ({
   default: (await import('@/pages/driver/report-defect')).DriverReportDefectPage,
 }));
+
+// ── Public (no sign-in) ─────────────────────────────────────────────────────
+export const PublicJobPhotosPage = lazy(async () => ({
+  default: (await import('@/pages/public/job-photos')).PublicJobPhotosPage,
+}));
+
+// ── Office staff passwords (2 Nov) — reached from an email, so not in the boot bundle ──
+export const ForgotPasswordPage = lazy(async () => ({
+  default: (await import('@/pages/auth/forgot-password')).ForgotPasswordPage,
+}));
+export const SetPasswordPage = lazy(async () => ({
+  default: (await import('@/pages/auth/set-password')).SetPasswordPage,
+}));

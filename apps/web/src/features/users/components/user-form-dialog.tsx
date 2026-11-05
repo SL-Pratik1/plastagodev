@@ -1,12 +1,9 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
-  BRAND_IDS,
-  BRAND_LABELS,
   isAustralianMobile,
   ROLE_LABELS,
   ROLE_PRIMARY_CHANNEL,
   ROLES,
-  type BrandId,
   type Role,
   type User,
 } from '@plastago/shared';
@@ -25,7 +22,7 @@ import {
 import { useEffect } from 'react';
 import { useForm, useWatch } from 'react-hook-form';
 import * as z from 'zod';
-import { CONFIGURED_BRAND_IDS, IS_MULTI_BRAND } from '@/config/brands';
+import { useActiveBrands, useBrandLookup } from '@/features/brands/queries';
 import { useAuth } from '@/features/auth/auth-context';
 import { assignableRoles, isCustomerRole as isCustomerRoleName } from '@/features/users/roles';
 import { useAccountOptions } from '@/features/lookups/queries';
@@ -66,7 +63,8 @@ const FormSchema = z
      */
     alsoDrives: z.boolean(),
     jobTitle: z.string().trim().max(80, 'Keep the job title under 80 characters'),
-    brandIds: z.array(z.enum(BRAND_IDS)).min(1, 'Choose at least one brand'),
+    // Checked on submit, not here: with one brand the picker is hidden and fills itself in.
+    brandIds: z.array(z.string()),
     accountId: z.string(),
     notes: z.string().trim().max(500, 'Keep notes under 500 characters'),
   })
@@ -134,7 +132,7 @@ const EMPTY: FormValues = {
   role: 'office-staff',
   alsoDrives: false,
   jobTitle: '',
-  brandIds: ['plastago'],
+  brandIds: [],
   accountId: '',
   notes: '',
 };
@@ -214,7 +212,36 @@ export function UserFormDialog({ open, onClose, user }: UserFormDialogProps) {
   const isCustomerRole = role.startsWith('customer-');
   const channel = ROLE_PRIMARY_CHANNEL[role];
 
+  /*
+   * The brands offered: every trading brand, plus any archived one this person
+   * is still on — shown so it can be unticked, because the server refuses an
+   * archived brand on save.
+   */
+  const activeBrands = useActiveBrands();
+  const { byId: brandsById } = useBrandLookup();
+  const brandOptions = [
+    ...activeBrands,
+    ...brandIds
+      .map((id) => brandsById.get(id))
+      .filter((brand) => brand !== undefined && !brand.active),
+  ].filter((brand) => brand !== undefined);
+  // A checkbox you must tick is not a choice: with one trading brand the picker hides.
+  const isMultiBrand = activeBrands.length > 1;
+
   const onSubmit = async (values: FormValues) => {
+    /*
+     * With one trading brand the picker is hidden, so a new person is put on
+     * that brand here. With several, at least one must be ticked.
+     */
+    const chosenBrands =
+      values.brandIds.length > 0 || isMultiBrand
+        ? values.brandIds
+        : activeBrands.map((brand) => brand.id);
+    if (chosenBrands.length === 0) {
+      setError('brandIds', { type: 'manual', message: 'Choose at least one brand' });
+      return;
+    }
+
     // Belt and braces for the narrowed seat: the dropdown cannot offer a staff
     // role, but a stale form or a devtools edit should fail on the field rather
     // than reach the service.
@@ -230,7 +257,7 @@ export function UserFormDialog({ open, onClose, user }: UserFormDialogProps) {
     const draft = {
       ...rest,
       accountId: values.accountId || null,
-      brandIds: values.brandIds,
+      brandIds: chosenBrands,
       // Only meaningful for an allocator — see `alsoDrives`.
       additionalRoles: alsoDrives && values.role === 'allocator' ? (['driver'] as const).slice() : [],
     };
@@ -281,7 +308,7 @@ export function UserFormDialog({ open, onClose, user }: UserFormDialogProps) {
     }
   };
 
-  const toggleBrand = (brand: BrandId) => {
+  const toggleBrand = (brand: string) => {
     setValue(
       'brandIds',
       brandIds.includes(brand) ? brandIds.filter((id) => id !== brand) : [...brandIds, brand],
@@ -440,11 +467,11 @@ export function UserFormDialog({ open, onClose, user }: UserFormDialogProps) {
         </div>
 
         {/*
-          Hidden while one brand is configured: a checkbox you must tick is not
-          a choice. The value still goes with the submission — an existing user
+          Hidden while one brand is trading: a checkbox you must tick is not a
+          choice. The value still goes with the submission — an existing user
           keeps whatever brands their record already names.
         */}
-        {IS_MULTI_BRAND && (
+        {isMultiBrand && (
           <fieldset className="space-y-2">
             <legend className="flex items-center gap-1 text-sm font-medium">
               Brands
@@ -456,15 +483,18 @@ export function UserFormDialog({ open, onClose, user }: UserFormDialogProps) {
               Brand is a dimension on every account, job and invoice — not a setting.
             </p>
             <div className="flex flex-wrap gap-4">
-              {CONFIGURED_BRAND_IDS.map((brand) => (
-                <label key={brand} className="flex items-center gap-2 text-sm">
+              {brandOptions.map((brand) => (
+                <label key={brand.id} className="flex items-center gap-2 text-sm">
                   <Checkbox
-                    checked={brandIds.includes(brand)}
+                    checked={brandIds.includes(brand.id)}
                     onChange={() => {
-                      toggleBrand(brand);
+                      toggleBrand(brand.id);
                     }}
                   />
-                  {BRAND_LABELS[brand]}
+                  {brand.name}
+                  {!brand.active && (
+                    <span className="text-xs text-muted-foreground">(archived)</span>
+                  )}
                 </label>
               ))}
             </div>

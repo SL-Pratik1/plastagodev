@@ -16,7 +16,7 @@ export interface AuthMessage {
   /** Shown against the field, or as the form-level error. */
   message: string;
   /** Which field to attach it to, when it belongs to one. */
-  field?: 'identifier' | 'code';
+  field?: 'identifier' | 'code' | 'password';
   /** True when the user has to go back and request a new code. */
   restart?: boolean;
 }
@@ -75,6 +75,26 @@ export function describeAuthError(error: unknown): AuthMessage {
 
     case 'RESEND_TOO_SOON':
       return { message: 'Hold on a moment before requesting another code.' };
+
+    // Office staff passwords (2 Nov). One message for a wrong address or a wrong
+    // password, deliberately — the form must not confirm which addresses are staff.
+    case 'PASSWORD_INCORRECT':
+      return {
+        field: 'password',
+        message: 'That email or password isn’t right. Check them, or use “Forgot password?”.',
+      };
+
+    case 'PASSWORD_REQUIRED':
+      return {
+        field: 'identifier',
+        message: 'Office staff sign in with their email and password on the console sign-in page.',
+      };
+
+    case 'PASSWORD_LINK_INVALID':
+      return {
+        restart: true,
+        message: 'This link has expired or has already been used. Ask for a new one.',
+      };
 
     case 'RATE_LIMITED':
       return {

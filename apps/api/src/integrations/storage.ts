@@ -163,7 +163,9 @@ export function buildKey(input: {
     | 'purchase-orders'
     | 'settings'
     // A customer's signed terms and drawn signatures (21 Oct).
-    | 'accounts';
+    | 'accounts'
+    // A brand's logo and GBCA badge (2 Nov).
+    | 'brands';
   ownerId: string;
   kind: string;
   contentType: string;

@@ -29,8 +29,16 @@ export interface AuthContextValue {
   identifier: string | null;
 
   requestCode: (identifier: string) => Promise<OtpChallenge>;
+  /**
+   * Office staff, step one (Matt, 2 Nov): the password. Resolves `null` when
+   * the emailed code is next — the challenge is held for the verify screen, as
+   * `requestCode` does — or the SESSION when this PC was trusted in the last 7
+   * days and there is no code to enter.
+   */
+  signInWithPassword: (email: string, password: string) => Promise<Session | null>;
   resendCode: () => Promise<OtpChallenge>;
-  verifyCode: (code: string) => Promise<Session>;
+  /** `trustDevice` — "Trust this PC for 7 days", honoured after a password only. */
+  verifyCode: (code: string, options?: { trustDevice?: boolean }) => Promise<Session>;
   signOut: () => Promise<void>;
   abandonChallenge: () => void;
 

@@ -8,7 +8,7 @@ import {
   NonEmptyStringSchema,
   ObjectIdSchema,
 } from './primitives.js';
-import { AccountTypeSchema, ZoneSchema } from './party.js';
+import { AccountTypeSchema, CertificateEmailsSchema, ZoneSchema } from './party.js';
 import {
   JobPhotoSchema,
   JobStatusSchema,
@@ -616,20 +616,15 @@ export const AccountOnboardingSchema = z
      * Matt, 31:04: *"invoices get sent to the accounts department… and I need a
      * section where we could say that certificates are sent to this specific
      * email address."* Asked here because the customer knows the answer and the
-     * office does not.
+     * office does not. Several since 2 Nov, separated by commas.
      */
-    certificateEmail: z
-      .string()
-      .trim()
-      .max(160)
-      .refine(
-        (value) => value === '' || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value),
-        'Enter a valid email address, or leave it blank',
-      ),
+    certificateEmails: CertificateEmailsSchema,
   })
   .meta({ id: 'AccountOnboarding' });
 
 export type AccountOnboarding = z.infer<typeof AccountOnboardingSchema>;
+/** What the welcome form holds — the certificate addresses are one typed box until parsed. */
+export type AccountOnboardingInput = z.input<typeof AccountOnboardingSchema>;
 
 /**
  * What the details screen needs to render.
@@ -658,7 +653,7 @@ export const OnboardingInviteSchema = z
         postcode: z.string().nullable(),
         accountsContactName: z.string().nullable(),
         accountsContactEmail: z.string().nullable(),
-        certificateEmail: z.string().nullable(),
+        certificateEmails: z.array(z.string()),
       })
       .nullable(),
   })

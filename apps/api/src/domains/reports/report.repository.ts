@@ -1,9 +1,11 @@
-import type {
-  Certificate,
-  CertificateScope,
-  CertificateWeightBasis,
-  PageMeta,
-  ReportFilters,
+import {
+  PICKUP_VOLUME_MAX_ROWS,
+  type Certificate,
+  type CertificateScope,
+  type CertificateWeightBasis,
+  type PageMeta,
+  type PickupVolumeFilters,
+  type ReportFilters,
 } from '@plastago/shared';
 import mongoose from 'mongoose';
 import { startOfSydneyDay, todayInSydney } from '../../lib/business-day.js';
@@ -51,6 +53,28 @@ export interface ZoneAggregate {
   jobs: number;
   areaM2: number;
   revenueCents: number;
+}
+
+/** The Pickup Volumes report, before rounding — see `reportRepository.pickupVolumes`. */
+export interface PickupVolumeAggregate {
+  rows: Array<{
+    jobId: string;
+    jobNumber: number;
+    customer: string;
+    zone: string;
+    pickedUpOn: string;
+    jobRef: string | null;
+    address: string;
+    suburb: string;
+    areaM2: number | null;
+    weightKg: number | null;
+  }>;
+  truncated: boolean;
+  byDay: Array<{ date: string; jobs: number; weightKg: number }>;
+  byZone: Array<{ zoneId: string; label: string; jobs: number; weightKg: number }>;
+  totalJobs: number;
+  totalAreaM2: number;
+  totalWeightKg: number | null;
 }
 
 export interface FinancialAggregate {
@@ -272,6 +296,167 @@ export const reportRepository = {
   },
 
   /**
+   * Matt's Pickup Volumes report (2 Nov): every completed pickup, for one
+   * customer or several, with the daily and per-zone weight totals.
+   *
+   * ⚠️ SYDNEY day boundaries — `startOfSydneyDay`, as the certificates use —
+   * not the UTC ones `matchStage` applies. A pickup at 8am on the 1st is 22:00
+   * UTC on the 31st; on a monthly report that is the difference between the
+   * job being in August and being missing from it.
+   *
+   * One round trip: a `$facet` returns the rows (capped), the two chart series
+   * and the totals together. The series and totals cover EVERY matching job,
+   * so a capped table never makes the charts lie.
+   */
+  async pickupVolumes(filters: PickupVolumeFilters): Promise<PickupVolumeAggregate> {
+    const match: Record<string, unknown> = {
+      status: { $in: COMPLETED },
+      completedAt: {
+        $gte: startOfSydneyDay(filters.from),
+        $lt: startOfSydneyDay(dayAfter(filters.to)),
+      },
+    };
+    const accountIds = filters.accountIds
+      .filter((id) => mongoose.isValidObjectId(id))
+      .map((id) => new mongoose.Types.ObjectId(id));
+    if (accountIds.length > 0) match.accountId = { $in: accountIds };
+    const zoneFilter = filters.zoneId ? toObjectId(filters.zoneId) : null;
+    if (zoneFilter) match.zoneId = zoneFilter;
+    if (filters.suburb) match.suburb = filters.suburb;
+    if (filters.driverId && mongoose.isValidObjectId(filters.driverId)) {
+      match.driverId = new mongoose.Types.ObjectId(filters.driverId);
+    }
+
+    const sydneyDay = {
+      $dateToString: { format: '%Y-%m-%d', date: '$completedAt', timezone: 'Australia/Sydney' },
+    };
+    // `$isNumber` rather than `$ne: null`: a field that was never written is
+    // "missing", not null, and `$ne` counts it as weighed.
+    const weight = { $cond: [{ $isNumber: '$recoveredWeightKg' }, '$recoveredWeightKg', 0] };
+
+    const [[result], zones] = await Promise.all([
+      JobModel.aggregate<{
+        rows: Array<{
+          _id: mongoose.Types.ObjectId;
+          jobNumber: number;
+          accountName?: string | null;
+          zoneId?: mongoose.Types.ObjectId | null;
+          poNumber?: string | null;
+          addressLine?: string | null;
+          suburb?: string | null;
+          expectedAreaM2?: number | null;
+          recoveredWeightKg?: number | null;
+          day: string;
+        }>;
+        byDay: Array<{ _id: string; jobs: number; weightKg: number }>;
+        byZone: Array<{ _id: mongoose.Types.ObjectId | null; jobs: number; weightKg: number }>;
+        totals: Array<{ jobs: number; areaM2: number; weightKg: number; weighedJobs: number }>;
+      }>([
+        { $match: match },
+        {
+          $facet: {
+            rows: [
+              { $sort: { accountName: 1, completedAt: 1, _id: 1 } },
+              // One past the cap, so "there were more" is known without a count.
+              { $limit: PICKUP_VOLUME_MAX_ROWS + 1 },
+              {
+                $project: {
+                  jobNumber: 1,
+                  accountName: 1,
+                  zoneId: 1,
+                  poNumber: 1,
+                  addressLine: 1,
+                  suburb: 1,
+                  expectedAreaM2: 1,
+                  recoveredWeightKg: 1,
+                  day: sydneyDay,
+                },
+              },
+            ],
+            byDay: [
+              { $group: { _id: sydneyDay, jobs: { $sum: 1 }, weightKg: { $sum: weight } } },
+              { $sort: { _id: 1 } },
+            ],
+            byZone: [{ $group: { _id: '$zoneId', jobs: { $sum: 1 }, weightKg: { $sum: weight } } }],
+            totals: [
+              {
+                $group: {
+                  _id: null,
+                  jobs: { $sum: 1 },
+                  areaM2: { $sum: { $ifNull: ['$expectedAreaM2', 0] } },
+                  weightKg: { $sum: weight },
+                  weighedJobs: {
+                    $sum: { $cond: [{ $isNumber: '$recoveredWeightKg' }, 1, 0] },
+                  },
+                },
+              },
+            ],
+          },
+        },
+      ]),
+      orderedZones(),
+    ]);
+
+    const order = new Map(zones.map((zone, index) => [zone.id, index]));
+    const names = new Map(zones.map((zone) => [zone.id, zone.label]));
+    const zoneName = (id: mongoose.Types.ObjectId | null | undefined) =>
+      id ? (names.get(id.toString()) ?? UNKNOWN_ZONE_LABEL) : 'No zone';
+
+    const raw = result?.rows ?? [];
+    const totals = result?.totals[0];
+
+    const rows = raw.slice(0, PICKUP_VOLUME_MAX_ROWS).map((row) => ({
+      jobId: row._id.toHexString(),
+      jobNumber: row.jobNumber,
+      customer: row.accountName ?? '',
+      zone: zoneName(row.zoneId),
+      pickedUpOn: row.day,
+      jobRef: (row.poNumber ?? '').trim() || null,
+      address: row.addressLine ?? '',
+      suburb: row.suburb ?? '',
+      areaM2: typeof row.expectedAreaM2 === 'number' ? row.expectedAreaM2 : null,
+      weightKg: typeof row.recoveredWeightKg === 'number' ? row.recoveredWeightKg : null,
+    }));
+
+    // Customer, then zone, then day — Matt's order. Zone NAMES only exist out
+    // here, so the final sort is in memory; at most `PICKUP_VOLUME_MAX_ROWS`.
+    const byName = new Intl.Collator('en-AU', { sensitivity: 'base', numeric: true });
+    rows.sort(
+      (a, b) =>
+        byName.compare(a.customer, b.customer) ||
+        byName.compare(a.zone, b.zone) ||
+        a.pickedUpOn.localeCompare(b.pickedUpOn) ||
+        a.jobNumber - b.jobNumber,
+    );
+
+    return {
+      rows,
+      truncated: raw.length > PICKUP_VOLUME_MAX_ROWS,
+      byDay: (result?.byDay ?? []).map((day) => ({
+        date: day._id,
+        jobs: day.jobs,
+        weightKg: day.weightKg,
+      })),
+      byZone: (result?.byZone ?? [])
+        .map((zone) => ({
+          zoneId: zone._id ? zone._id.toString() : '',
+          label: zoneName(zone._id),
+          jobs: zone.jobs,
+          weightKg: zone.weightKg,
+        }))
+        .sort(
+          (a, b) =>
+            (order.get(a.zoneId) ?? Number.MAX_SAFE_INTEGER) -
+            (order.get(b.zoneId) ?? Number.MAX_SAFE_INTEGER),
+        ),
+      totalJobs: totals?.jobs ?? 0,
+      totalAreaM2: totals?.areaM2 ?? 0,
+      // Null, not zero, when nothing was weighed — see `VolumeAggregate.weightKg`.
+      totalWeightKg: totals && totals.weighedJobs > 0 ? totals.weightKg : null,
+    };
+  },
+
+  /**
    * M9.6 — revenue split into base and additional services.
    *
    * Split at the source rather than subtracted afterwards: the margin question
@@ -412,7 +597,7 @@ export const reportRepository = {
   /**
    * The figures a certificate is built from.
    *
-   * ⚠️ `tonnesDiverted` comes from `recoveredWeightKg` — the reconciled
+   * ⚠️ `kgDiverted` comes from `recoveredWeightKg` — the reconciled
    * weighbridge figure (M4.4) — never from the priced m². A builder's Green
    * Star submission is audited against what actually reached the facility.
    */
@@ -523,19 +708,30 @@ export const reportRepository = {
     jobNumber: number | null;
     siteName: string | null;
     siteAddress: string | null;
+    poNumber: string | null;
     collectedOn: string | null;
+    collectedAt: Date | null;
     docketNumber: string | null;
     tippedOffAt: Date | null;
   } | null> {
     if (!mongoose.isValidObjectId(jobId)) return null;
 
     const job = await JobModel.findById(jobId)
-      .select({ jobNumber: 1, siteName: 1, addressLine: 1, suburb: 1, completedAt: 1, runId: 1 })
+      .select({
+        jobNumber: 1,
+        siteName: 1,
+        addressLine: 1,
+        suburb: 1,
+        poNumber: 1,
+        completedAt: 1,
+        runId: 1,
+      })
       .lean<{
         jobNumber: number | null;
         siteName: string | null;
         addressLine: string | null;
         suburb: string | null;
+        poNumber: string | null;
         completedAt: Date | null;
         runId: mongoose.Types.ObjectId | null;
       }>();
@@ -555,9 +751,11 @@ export const reportRepository = {
       siteAddress:
         [job.addressLine, job.suburb].filter((part) => (part ?? '').trim() !== '').join(', ') ||
         null,
+      poNumber: (job.poNumber ?? '').trim() || null,
       // ⚠️ The SYDNEY date. A pickup at 8am on the 3rd is 22:00 UTC on the
       // 2nd, and this date is printed on the document as "Collected".
       collectedOn: job.completedAt ? todayInSydney(job.completedAt) : null,
+      collectedAt: job.completedAt ?? null,
       docketNumber: docket?.docketNumber ?? null,
       tippedOffAt: docket?.tippedOffAt ?? null,
     };
@@ -611,16 +809,20 @@ export const reportRepository = {
     scope: CertificateScope;
     accountId: string;
     accountName: string;
+    accountAddress: string | null;
+    brandId: string;
     siteName: string | null;
     siteAddress: string | null;
     jobId: string | null;
     jobNumber: number | null;
+    poNumber: string | null;
     collectedOn: string | null;
+    collectedAt: Date | null;
     periodFrom: string;
     periodTo: string;
     jobs: number;
     areaM2: number | null;
-    tonnesDiverted: number;
+    kgDiverted: number;
     weightBasis: CertificateWeightBasis;
     docketNumber: string | null;
     tippedOffAt: Date | null;
@@ -628,6 +830,7 @@ export const reportRepository = {
     const created = await CertificateModel.create({
       ...input,
       accountId: new mongoose.Types.ObjectId(input.accountId),
+      brandId: new mongoose.Types.ObjectId(input.brandId),
       jobId: input.jobId ? new mongoose.Types.ObjectId(input.jobId) : null,
       state: 'draft',
     });
@@ -728,15 +931,19 @@ interface RawCertificate {
   state: Certificate['state'];
   accountId: mongoose.Types.ObjectId;
   accountName: string;
+  accountAddress?: string | null;
+  brandId: mongoose.Types.ObjectId;
   siteName: string | null;
   siteAddress: string | null;
   jobNumber: number | null;
+  poNumber?: string | null;
   collectedOn: string | null;
+  collectedAt?: Date | null;
   periodFrom: string;
   periodTo: string;
   jobs: number;
   areaM2: number | null;
-  tonnesDiverted: number;
+  kgDiverted: number;
   weightBasis: CertificateWeightBasis | null;
   docketNumber: string | null;
   tippedOffAt: Date | null;
@@ -767,15 +974,20 @@ function toCertificate(row: RawCertificate): Certificate {
     state: row.state,
     accountId: row.accountId.toHexString(),
     accountName: row.accountName,
+    // Coalesced: certificates prepared before 2 Nov never recorded these three.
+    accountAddress: row.accountAddress ?? null,
+    brandId: row.brandId.toHexString(),
     siteName: row.siteName,
     siteAddress: row.siteAddress ?? null,
     jobNumber: row.jobNumber,
+    poNumber: row.poNumber ?? null,
     collectedOn: row.collectedOn ?? null,
+    collectedAt: row.collectedAt ? row.collectedAt.toISOString() : null,
     periodFrom: row.periodFrom,
     periodTo: row.periodTo,
     jobs: row.jobs,
     areaM2: row.areaM2,
-    tonnesDiverted: row.tonnesDiverted,
+    kgDiverted: row.kgDiverted,
     /*
      * Defaulted for rows written before the basis was recorded. `weighed` is
      * the safe direction: every certificate that existed then was prepared

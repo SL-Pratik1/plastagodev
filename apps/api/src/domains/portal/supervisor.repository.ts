@@ -159,6 +159,11 @@ export const supervisorRepository = {
     mobile: string | null;
     awaitingApproval: boolean;
   }): Promise<string> {
+    // Their account's brand — what every customer login carries (see `accountService.provision`).
+    const account = await AccountModel.findById(input.accountId)
+      .select({ brandId: 1 })
+      .lean<{ brandId: mongoose.Types.ObjectId } | null>();
+
     const created = await UserModel.create({
       name: input.name,
       email: input.email,
@@ -172,7 +177,7 @@ export const supervisorRepository = {
       accountId: new mongoose.Types.ObjectId(input.accountId),
       awaitingApproval: input.awaitingApproval,
       lastSignedInAt: null,
-      brandIds: ['plastago'],
+      brandIds: account ? [account.brandId] : [],
     });
 
     return created._id.toHexString();
@@ -366,7 +371,7 @@ export const portalAccountRepository = {
       addressLine: string;
       suburb: string;
       postcode: string;
-      certificateEmail: string | null;
+      certificateEmails: string[];
     },
   ): Promise<boolean> {
     const result = await AccountModel.updateOne(
@@ -379,7 +384,7 @@ export const portalAccountRepository = {
           addressLine: input.addressLine,
           suburb: input.suburb,
           postcode: input.postcode,
-          certificateEmail: input.certificateEmail,
+          certificateEmails: input.certificateEmails,
           detailsCompletedAt: new Date(),
         },
       },

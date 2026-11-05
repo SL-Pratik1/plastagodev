@@ -4,8 +4,8 @@
  * ── Why this exists as a script and not a test ────────────────────────────
  * Every call it makes is BILLED, so it must never run in a suite. It answers
  * the one question no stubbed test can — "is this key, on this project, with
- * these APIs enabled, able to do the two things the platform needs?" — and it
- * spends at most two requests doing it.
+ * these APIs enabled, able to do the things the platform needs?" — and it
+ * spends a handful of requests doing it (one address-suggestion session among them).
  *
  *   npm run probe:maps                                   # all three
  *   npm run probe:maps -- "2 Macquarie St|Sydney|2000"   # one geocode only
@@ -14,6 +14,7 @@
  * "Which house did it actually find?" is the question worth asking of a
  * geocoder, and a bare latitude does not answer it.
  */
+import { randomUUID } from 'node:crypto';
 import { env } from '../config/env.js';
 import { getMapsProvider } from '../integrations/maps.js';
 
@@ -60,6 +61,27 @@ async function main(): Promise<void> {
     { id: 'baulkham-hills', latitude: -33.7614, longitude: 150.9926 },
   ]);
   console.log(ordered ?? 'null — the warning logged above says why');
+
+  /*
+   * The booking forms' address suggestions (Matt, 2 Nov). Its own API —
+   * "Places API (New)" — switched on separately, so the three checks above
+   * passing says nothing about this one. One session: a suggestion request
+   * and the lookup of its first answer.
+   */
+  console.log('\n── address suggestions + 1 lookup (the booking forms) ───────');
+  const sessionToken = randomUUID();
+  const suggestions = await maps.suggestAddresses({
+    input: '46 Allambie Circuit Kel',
+    sessionToken,
+  });
+  console.log(suggestions ?? 'null — the warning logged above says why');
+  const first = suggestions?.[0];
+  if (first) {
+    console.log(
+      (await maps.lookUpAddress({ id: first.id, sessionToken })) ??
+        'null — the warning logged above says why',
+    );
+  }
 }
 
 void main().then(

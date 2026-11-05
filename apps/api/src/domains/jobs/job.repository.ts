@@ -7,7 +7,6 @@ import type {
   ChargeCode,
   ChargeSource,
   ExceptionReason,
-  FreightItem,
   Job,
   JobCharge,
   JobComment,
@@ -29,6 +28,7 @@ import { toJobPhotoViews } from './job-photo.view.js';
 import { InvoiceLineModel } from '../invoices/invoice.model.js';
 // Read for the run's DATE — the day a truck is booked — and nothing else.
 import { RunModel } from '../dispatch/run.model.js';
+import { freightItemRepository } from '../freight-items/freight-item.repository.js';
 import {
   JobChargeModel,
   JobCommentModel,
@@ -131,7 +131,8 @@ export interface CreateJobInput {
   readyDate: string;
   targetDate: string;
   serviceLevel: ServiceLevel;
-  freightItem: FreightItem;
+  /** A reference into the freight items (Matt, 2 Nov). */
+  freightItemId: string;
   expectedAreaM2: number | null;
   bagCount: number;
   notes: string;
@@ -180,7 +181,7 @@ interface RawJob {
   status: JobStatus;
   accountId: mongoose.Types.ObjectId;
   accountName: string;
-  brandId: BrandId;
+  brandId: mongoose.Types.ObjectId;
   builderName: string;
   siteName: string;
   lotNumber: string | null;
@@ -213,7 +214,7 @@ interface RawJob {
   recoveredWeightBasis: WeightBasis | null;
   bagCount: number;
   collectedBagCount: number | null;
-  freightItem: FreightItem;
+  freightItemId: mongoose.Types.ObjectId;
   totalExGst: mongoose.Types.Decimal128;
   gst: mongoose.Types.Decimal128;
   totalIncGst: mongoose.Types.Decimal128;
@@ -228,7 +229,7 @@ interface RawJob {
   completedAt: Date | null;
   riskAssessmentRequired: boolean;
   createdAt: Date;
-  appliedRate?: { weightChargeKind?: 'per-m2' | 'fixed' | 'hook-bin' } | null;
+  appliedRate?: { weightChargeKind?: 'per-m2' | 'fixed' | 'hook-bin' | 'set-price' } | null;
 }
 
 /**
@@ -371,7 +372,7 @@ export const jobRepository = {
      * Seven collections, fetched in parallel. In sequence this one screen would
      * be seven round trips deep, and the detail page is opened constantly.
      */
-    const [charges, events, photos, documents, comments, preStart, riskAssessment] =
+    const [charges, events, photos, documents, comments, preStart, riskAssessment, freightItem] =
       await Promise.all([
         JobChargeModel.find({ jobId: row._id }).sort({ raisedAt: 1 }).lean<RawJobCharge[]>(),
         JobEventModel.find({ jobId: row._id }).sort({ at: 1 }).lean(),
@@ -380,6 +381,7 @@ export const jobRepository = {
         JobCommentModel.find({ jobId: row._id }).sort({ at: 1 }).lean(),
         preStartForJob(row),
         JobRiskAssessmentModel.findOne({ jobId: row._id }).lean(),
+        freightItemRepository.findById(row.freightItemId.toHexString()),
       ]);
 
     /*
@@ -396,7 +398,9 @@ export const jobRepository = {
         charges.some((charge) => charge.approvalState === 'pending'),
         await zoneLabels(),
       ),
-      freightItem: row.freightItem,
+      freightItemId: row.freightItemId.toHexString(),
+      // Today's name. What the invoice printed is frozen on its charge lines.
+      freightItemName: freightItem?.name ?? 'Unknown freight item',
       // A job priced before rate snapshots existed was priced per m².
       areaPriced: (row.appliedRate?.weightChargeKind ?? 'per-m2') === 'per-m2',
       notes: row.notes,
@@ -773,7 +777,7 @@ export const jobRepository = {
       // happened is a claim about a measurement nobody has taken.
       recoveredWeightBasis: null,
       bagCount: input.bagCount,
-      freightItem: input.freightItem,
+      freightItemId: new mongoose.Types.ObjectId(input.freightItemId),
       totalExGst: toDecimal128(input.totalExGst),
       gst: toDecimal128(input.gst),
       totalIncGst: toDecimal128(input.totalIncGst),
@@ -1280,7 +1284,7 @@ function toListItem(
     id: row._id.toHexString(),
     jobNumber: row.jobNumber,
     status: row.status,
-    brandId: row.brandId,
+    brandId: row.brandId.toHexString(),
     accountId: row.accountId.toHexString(),
     accountName: row.accountName,
     builderName: row.builderName,
@@ -1557,7 +1561,7 @@ export interface JobPricingInputs {
   zoneId: string;
   expectedAreaM2: number | null;
   bagCount: number;
-  freightItem: FreightItem;
+  freightItemId: string;
   readyDate: string;
   totalExGst: string;
 }
@@ -1567,7 +1571,7 @@ const PRICING_PROJECTION = {
   zoneId: 1,
   expectedAreaM2: 1,
   bagCount: 1,
-  freightItem: 1,
+  freightItemId: 1,
   readyDate: 1,
   totalExGst: 1,
 } as const;
@@ -1578,7 +1582,7 @@ function toPricingInputs(row: {
   zoneId: mongoose.Types.ObjectId;
   expectedAreaM2: number | null;
   bagCount: number;
-  freightItem: FreightItem;
+  freightItemId: mongoose.Types.ObjectId;
   readyDate: string;
   totalExGst: mongoose.Types.Decimal128;
 }): JobPricingInputs {
@@ -1588,7 +1592,7 @@ function toPricingInputs(row: {
     zoneId: row.zoneId.toHexString(),
     expectedAreaM2: row.expectedAreaM2,
     bagCount: row.bagCount,
-    freightItem: row.freightItem,
+    freightItemId: row.freightItemId.toHexString(),
     readyDate: row.readyDate,
     totalExGst: fromDecimal128(row.totalExGst),
   };
@@ -1657,6 +1661,7 @@ const QUOTED_CHARGE_CODES: readonly ChargeCode[] = [
   'area-charge',
   'weight-charge',
   'hook-bin',
+  'freight-item',
   'recycling-bags',
 ];
 

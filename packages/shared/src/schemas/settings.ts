@@ -5,6 +5,7 @@ import {
   NonEmptyStringSchema,
   NonNegativeMoneySchema,
 } from './primitives.js';
+import { FreightItemIdSchema, FreightItemPriceSchema, FreightItemSchema } from './freight-items.js';
 import { BrandIdSchema, RateCardIdSchema, ZoneSchema, ZoneSlugSchema } from './party.js';
 
 /**
@@ -43,19 +44,6 @@ export const WEIGHT_CHARGE_KINDS = ['per-m2', 'fixed'] as const;
 export const WeightChargeKindSchema = z.enum(WEIGHT_CHARGE_KINDS).meta({ id: 'WeightChargeKind' });
 export type WeightChargeKind = z.infer<typeof WeightChargeKindSchema>;
 
-/**
- * Which zone-rate field holds each hook bin's price.
- *
- * Hook bins are a set price per zone (Matt, 21 Oct), so a hook-bin job is the
- * service charge plus this price, never m² × rate.
- */
-export const HOOK_BIN_RATE_FIELDS = {
-  'hook-bin-5': 'hookBin5',
-  'hook-bin-10': 'hookBin10',
-  'hook-bin-15': 'hookBin15',
-} as const;
-export type HookBinRateField = (typeof HOOK_BIN_RATE_FIELDS)[keyof typeof HOOK_BIN_RATE_FIELDS];
-
 export const ZoneRateSchema = z
   .object({
     zoneId: ZoneSchema,
@@ -74,10 +62,12 @@ export const ZoneRateSchema = z
     /** Whether the second charge is m² × `ratePerM2` or the flat `fixedWeightCharge`. */
     weightChargeKind: WeightChargeKindSchema,
     fixedWeightCharge: MoneySchema.nullable(),
-    /** A hook bin's set price in this zone. Null means the card does not offer it. */
-    hookBin5: MoneySchema.nullable(),
-    hookBin10: MoneySchema.nullable(),
-    hookBin15: MoneySchema.nullable(),
+    /**
+     * Each set-price freight item's price in this zone — a hook bin, say
+     * (Matt, 21 Oct; any item since 2 Nov). An item missing here is not
+     * offered on this card in this zone.
+     */
+    itemPrices: z.array(FreightItemPriceSchema),
   })
   .meta({ id: 'ZoneRate' });
 
@@ -133,10 +123,11 @@ export const AppliedRateSchema = z
     ratePerM2: MoneySchema,
     /**
      * What priced the second charge: m² × rate, the card's fixed weight
-     * charge, or a hook bin's set price. `weightCharge` is that flat amount,
-     * and null for `per-m2`.
+     * charge, or a set-price freight item. `weightCharge` is that flat amount,
+     * and null for `per-m2`. `hook-bin` is on jobs priced before 3 Nov, when
+     * hook bins were the only set-price items.
      */
-    weightChargeKind: z.enum(['per-m2', 'fixed', 'hook-bin']),
+    weightChargeKind: z.enum(['per-m2', 'fixed', 'hook-bin', 'set-price']),
     weightCharge: MoneySchema.nullable(),
   })
   .meta({ id: 'AppliedRate' });
@@ -254,12 +245,32 @@ export const ZoneRateInputSchema = z
     weightChargeKind: WeightChargeKindSchema.default('per-m2'),
     /** Required when `weightChargeKind` is `fixed`; ignored otherwise. */
     fixedWeightCharge: NonNegativeMoneySchema.nullable().default(null),
-    /** Empty means this card does not offer that bin in this zone. */
-    hookBin5: NonNegativeMoneySchema.nullable().default(null),
-    hookBin10: NonNegativeMoneySchema.nullable().default(null),
-    hookBin15: NonNegativeMoneySchema.nullable().default(null),
+    /**
+     * Set-price freight items offered in this zone, with their price. An item
+     * left out — or at $0.00 — is not offered on this card here.
+     */
+    itemPrices: z
+      .array(
+        z.object({
+          freightItemId: FreightItemIdSchema,
+          price: NonNegativeMoneySchema,
+        }),
+      )
+      .max(100)
+      .default([]),
   })
   .superRefine((rate, ctx) => {
+    const seen = new Set<string>();
+    rate.itemPrices.forEach((itemPrice, index) => {
+      if (seen.has(itemPrice.freightItemId)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['itemPrices', index, 'freightItemId'],
+          message: 'That freight item is priced twice in this zone',
+        });
+      }
+      seen.add(itemPrice.freightItemId);
+    });
     if (rate.weightChargeKind === 'fixed' && rate.fixedWeightCharge === null) {
       ctx.addIssue({
         code: 'custom',
@@ -617,6 +628,11 @@ export const PricingSettingsSchema = z
      * schedule prices one row per zone and the server refuses a partial one.
      */
     zones: z.array(ZoneSummarySchema),
+    /**
+     * What a pickup can collect (Matt, 2 Nov), archived included — the rate
+     * table names the set-price ones as its price columns.
+     */
+    freightItems: z.array(FreightItemSchema),
     rateCards: z.array(RateCardSummarySchema),
     additionalServices: z.array(AdditionalServiceSettingSchema),
     /**
@@ -678,6 +694,7 @@ export const InvoiceTemplateSchema = z
      * Per template rather than per brand: EasyLift and PlastaGo differ, but so
      * can two PlastaGo templates — a builder on an RCTI arrangement gets a
      * visibly different document on purpose, so nobody files it as an invoice.
+     * A new template starts from its brand's colour; the screen fills it in.
      */
     accentColour: z.string(),
     assignedAccountCount: z.number().int().nonnegative(),
@@ -706,82 +723,17 @@ export const InvoiceTemplateWriteSchema = z
 export const InvoicingSettingsSchema = z
   .object({
     templates: z.array(InvoiceTemplateSchema),
-    /**
-     * Printed in front of every invoice number — "PGA-104312".
-     *
-     * Matt, 7:07: *"customisable invoice number prefixes. In the settings of the
-     * app, select the prefix like, for example, if we had PGA, it would put PGA
-     * dash in front of the invoice number."*
-     *
-     * ── Why it is a prefix and not part of the number ─────────────────────
-     * The number itself is a sequence that must never collide or restart — it
-     * continues from ~104,100 (M1.4) and Xero matches on it. The prefix is
-     * presentation: changing it must not renumber a single existing invoice, and
-     * keeping the two apart is what guarantees that.
-     *
-     * Empty is valid and means bare numbers, which is what they use today.
-     */
-    invoiceNumberPrefix: z
-      .string()
-      .trim()
-      .max(8, 'Keep it short — it sits in front of every invoice number')
-      .regex(/^[A-Za-z0-9-]*$/, 'Letters, digits and hyphens only'),
     /** M7.2 — base invoice now, additional charges on their own PO later. */
     splitAdditionalCharges: z.boolean(),
-    /**
-     * ⚠️ The bounds carry their own words.
-     *
-     * Unlabelled, Zod answered a mistyped figure with "Too small: expected
-     * number to be >=0" and "Too big: expected number to be <=90" — raw
-     * validator output on a screen whose every other message is written in the
-     * office's language. 0 is deliberately allowed: due on receipt.
-     */
-    defaultPaymentTermsDays: z
-      .number()
-      .int('Whole days only')
-      .min(0, 'Payment terms cannot be negative — use 0 for due on receipt')
-      .max(90, 'Ninety days is the longest term we invoice on — check the figure'),
 
     /*
-     * ── Branding, which is what Scope Call 1 puts in scope ────────────────
+     * ⚠️ The letterhead is not here any more.
      *
-     * Everything the invoice PDF prints that is not the invoice itself. All of
-     * it is optional and every field degrades to "leave it off the page"
-     * rather than to a placeholder: a document that says "Company Name Here"
-     * has gone to a customer, and that is worse than one with a gap.
+     * Company name, ABN, address, phone, email, logo, bank details, invoice
+     * prefix, payment terms, footer and the GBCA badge all moved onto the BRAND
+     * (Matt, 2 Nov) — one set per brand rather than one set shared by every
+     * brand. See `brands.ts`.
      */
-
-    /**
-     * Storage key for the logo — NOT a URL.
-     *
-     * The renderer reads the bytes through `StorageProvider.get`, so nothing
-     * about invoice generation depends on a public bucket or a signed URL that
-     * might have expired. Empty means print the company name as text instead.
-     */
-    logoKey: z.string(),
-
-    /** The legal entity, as it must appear on a tax invoice. */
-    companyName: z.string(),
-    /**
-     * ⚠️ Required on a valid Australian tax invoice over $82.50.
-     *
-     * Stored as typed — formatting is the renderer's job — but its ABSENCE is
-     * what matters: an invoice without one is not a tax invoice, and the
-     * customer's accounts department is entitled to reject it.
-     */
-    companyAbn: z.string(),
-    companyAddress: z.string(),
-    companyPhone: z.string(),
-    companyEmail: z.string(),
-
-    /** Payment terms wording, printed under the totals. */
-    termsText: z.string(),
-    footerText: z.string(),
-    bankBsb: z.string(),
-    bankAccount: z.string(),
-    /** The account NAME the payment goes to. A BSB and number alone are not enough. */
-    bankAccountName: z.string(),
-    showGbcaBadge: z.boolean(),
 
     /*
      * ── The certificate signature block (M9.5 · F52) ──────────────────────
@@ -802,8 +754,8 @@ export const InvoicingSettingsSchema = z
     /** Their title, under the name. "Director". */
     certificateSignatureTitle: z.string(),
     /**
-     * Storage key for a scanned signature image — NOT a URL, exactly like
-     * `logoKey`, and for the same reason.
+     * Storage key for a scanned signature image — NOT a URL, exactly like a
+     * brand's logo key, and for the same reason.
      *
      * Optional even when a name is set: with no image the name prints over a
      * rule, which is what most of these documents carry anyway.
@@ -816,19 +768,17 @@ export const InvoicingSettingsSchema = z
  * What the settings SCREEN receives, as opposed to what it sends back.
  *
  * ── Why the read and the write are not the same shape ─────────────────────
- * `logoUrl` is derived — a short-lived link minted from `logoKey` so the screen
- * can show the mark that is actually on the invoices. It must not be part of
- * the write: a client echoing back a URL that expired ten minutes ago would be
- * asking the server to store a dead link as the logo.
+ * `certificateSignatureUrl` is derived — a short-lived link minted from the
+ * stored key so the screen can show the signature the certificates actually
+ * print. It must not be part of the write: a client echoing back a URL that
+ * expired ten minutes ago would be asking the server to store a dead link.
  *
  * So the write stays `InvoicingSettingsSchema` and this is read-only. The
  * server ignores the field if a client sends it, which is what Zod's default
  * stripping already does.
  */
 export const InvoicingSettingsReadSchema = InvoicingSettingsSchema.extend({
-  /** Null when no logo has been uploaded, or when the stored one cannot be read. */
-  logoUrl: z.string().nullable(),
-  /** The same arrangement for the certificate signature image. */
+  /** Null when no signature has been uploaded, or when the stored one cannot be read. */
   certificateSignatureUrl: z.string().nullable(),
 }).meta({ id: 'InvoicingSettingsRead' });
 

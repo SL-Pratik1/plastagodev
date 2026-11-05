@@ -255,6 +255,20 @@ const EnvSchema = z
       .default('false')
       .transform((value) => value === 'true'),
 
+    /**
+     * ⚠️ SECURITY. Office staff sign in with a password AND an emailed code
+     * (Matt, 2 Nov); a code alone gives them no console access.
+     *
+     * `false` restores code-only sign-in for office staff — for a local
+     * database whose scripts sign in that way. Forced ON in production
+     * regardless of this value; see `staffPasswordRequired` in
+     * `auth/staff-login-policy.ts`.
+     */
+    AUTH_STAFF_PASSWORD_REQUIRED: z
+      .enum(['true', 'false'])
+      .default('true')
+      .transform((value) => value === 'true'),
+
     // ─── Outbound channels (I5 email · I2 SMS) ────────────────────────────────
 
     /**
@@ -557,8 +571,12 @@ const EnvSchema = z
      * a job takes the pin of its chosen suburb, and `optimiseRun` groups stops
      * by suburb without claiming to have computed a route. Turning it on is
      * this variable plus the key — never a code change (§8).
+     *
+     * `stub` is `off` plus a few made-up street addresses for the booking
+     * forms' suggestions, so they can be developed and tested without a
+     * billed key. Refused in production.
      */
-    MAPS_PROVIDER: z.enum(['off', 'google']).default('off'),
+    MAPS_PROVIDER: z.enum(['off', 'google', 'stub']).default('off'),
 
     /**
      * ⚠️ Named for the value the client sent us, not for what it does — it is a
@@ -566,8 +584,9 @@ const EnvSchema = z
      * means the client re-sending a credential, which is the more expensive
      * mistake of the two.
      *
-     * ⚠️ Needs Geocoding API *and* Routes API enabled on the Google project.
-     * Route Optimization API is deliberately NOT used: it authenticates by
+     * ⚠️ Needs Geocoding API, Routes API *and* Places API (New) enabled on the
+     * Google project — Places feeds the address suggestions on the booking
+     * forms. Route Optimization API is deliberately NOT used: it authenticates by
      * service account and IAM only, and rejects an API key outright.
      */
     GOOGLE_MAPS_EMBED_API_SERVER: z.string().min(1).optional(),
@@ -843,6 +862,13 @@ const EnvSchema = z
         code: 'custom',
         path: ['SMS_PROVIDER'],
         message: 'Cannot be "stub" in production — drivers sign in by SMS (§9 A2)',
+      });
+    }
+    if (isProd && value.MAPS_PROVIDER === 'stub') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['MAPS_PROVIDER'],
+        message: 'Cannot be "stub" in production — it suggests made-up addresses',
       });
     }
 

@@ -32,16 +32,52 @@ export function escapeHtml(value: string): string {
  * messages need a bold figure or a link inside a sentence, and escaping at the
  * call site is what keeps that possible without a template language.
  */
-export function emailShell(paragraphs: readonly string[]): string {
+export function emailShell(
+  paragraphs: readonly string[],
+  /**
+   * The footer line, already HTML — the "Footer" email template since 2 Nov.
+   * Empty for none.
+   */
+  footer = 'PlastaGo — plasterboard recycling',
+): string {
   const body = paragraphs
     .map((paragraph) => `  <p style="margin:0 0 16px">${paragraph}</p>`)
     .join('\n');
+  const foot =
+    footer === ''
+      ? ''
+      : `\n  <p style="margin:24px 0 0;color:${MUTED};font-size:14px">${footer}</p>`;
 
   return `
 <div style="font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:16px;line-height:1.5;color:${INK};max-width:520px">
-${body}
-  <p style="margin:24px 0 0;color:${MUTED};font-size:14px">PlastaGo — plasterboard recycling</p>
+${body}${foot}
 </div>`.trim();
+}
+
+/** A sign-in code, large and spaced, so it is read and typed rather than misread. */
+export function emailCode(code: string): string {
+  return (
+    `<span style="display:block;font-size:34px;font-weight:700;letter-spacing:6px;color:${INK}">` +
+    `${escapeHtml(code)}</span>`
+  );
+}
+
+/** A link shown as its own address — for a page the reader may want to bookmark. */
+export function emailLink(url: string): string {
+  return `<a href="${escapeHtml(url)}" style="color:${INK}">${escapeHtml(url)}</a>`;
+}
+
+/**
+ * Somebody's message, set apart from the sentence that introduces it.
+ *
+ * Escaped, with line breaks kept as `<br>` rather than left to `pre-wrap`,
+ * which some desktop mail clients ignore.
+ */
+export function emailQuote(message: string): string {
+  return (
+    '<span style="display:block;padding:12px 16px;border-left:3px solid #c9d3c4;' +
+    `background:#f5f7f4;border-radius:4px">${escapeHtml(message).replace(/\r?\n/g, '<br>')}</span>`
+  );
 }
 
 /**

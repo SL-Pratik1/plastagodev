@@ -1,3 +1,4 @@
+import { BRAND } from './helpers/fake-brands.js';
 import type { LeadConversion, LeadCreate, Role } from '@plastago/shared';
 import { SEED_ZONES, ZONE } from './helpers/fake-settings.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -142,6 +143,12 @@ vi.mock('../src/domains/users/user.repository.js', () => ({
  */
 const knownRateCards = new Set<string>(['default', 'tier-1', 'tier-2', 'clarendon-domaine']);
 
+// Brands are records now (2 Nov): creating an account checks its brand exists and trades.
+vi.mock('../src/domains/brands/brand.repository.js', async () => {
+  const { createFakeBrandRepository } = await import('./helpers/fake-brands.js');
+  return { brandRepository: createFakeBrandRepository().repository };
+});
+
 vi.mock('../src/domains/settings/settings.repository.js', () => ({
   settingsRepository: {
     findRateCard: (id: string) =>
@@ -245,7 +252,7 @@ function conversion(overrides: Partial<LeadConversion> = {}): LeadConversion {
     legalName: 'Newlands Constructions Pty Ltd',
     abn: '12345678901',
     accountType: 'builder',
-    brandId: 'plastago',
+    brandId: BRAND.plastago,
     rateCardId: 'default',
     poPolicy: 'required-before-invoice',
     captureMode: 'area-only',
@@ -261,7 +268,8 @@ function conversion(overrides: Partial<LeadConversion> = {}): LeadConversion {
     notes: '',
     sendInvitation: true,
     receivesCertificates: false,
-    certificateEmail: '',
+    certificateDelivery: 'email',
+    certificateEmails: [],
     ...overrides,
   };
 }

@@ -6,6 +6,7 @@ import {
   NonEmptyStringSchema,
   ObjectIdSchema,
 } from './primitives.js';
+import { FreightItemIdSchema } from './freight-items.js';
 import { normaliseMobile } from './identity.js';
 import { BrandIdSchema, ZoneSchema } from './party.js';
 
@@ -94,17 +95,6 @@ export const SERVICE_LEVELS = ['standard', 'urgent'] as const;
 export const ServiceLevelSchema = z.enum(SERVICE_LEVELS).meta({ id: 'ServiceLevel' });
 export type ServiceLevel = z.infer<typeof ServiceLevelSchema>;
 
-/** The freight items in current use, including the hooklift bins. */
-export const FREIGHT_ITEMS = [
-  'plasterboard-bagged',
-  'plasterboard-hand-load',
-  'hook-bin-5',
-  'hook-bin-10',
-  'hook-bin-15',
-] as const;
-export const FreightItemSchema = z.enum(FREIGHT_ITEMS).meta({ id: 'FreightItem' });
-export type FreightItem = z.infer<typeof FreightItemSchema>;
-
 /**
  * A pickup's name, built from its lot and street.
  *
@@ -120,18 +110,31 @@ export function pickupName(lotNumber: string, addressLine: string): string {
   return name.slice(0, 120);
 }
 
+/**
+ * A site written out once — "Lot 17, 7 Gledswood Road, Catherine Field".
+ *
+ * Since a pickup's NAME is built from its lot and street (21 Oct), joining the
+ * name to the street again printed the street twice. Each part is split at
+ * its commas, and a piece already said is not said again.
+ */
+export function siteLine(parts: readonly (string | null | undefined)[]): string {
+  const seen = new Set<string>();
+  const pieces: string[] = [];
+  for (const part of parts) {
+    for (const piece of (part ?? '').split(',')) {
+      const trimmed = piece.trim();
+      if (trimmed === '' || seen.has(trimmed.toLowerCase())) continue;
+      seen.add(trimmed.toLowerCase());
+      pieces.push(trimmed);
+    }
+  }
+  return pieces.join(', ');
+}
+
 /** An m² figure to the hundredth at most — "972.62", never "972.625". */
 export function hasAtMostTwoDecimals(value: number): boolean {
   return Math.abs(value * 100 - Math.round(value * 100)) < 1e-6;
 }
-
-export const FREIGHT_ITEM_LABELS: Record<FreightItem, string> = {
-  'plasterboard-bagged': 'Plasterboard — bagged',
-  'plasterboard-hand-load': 'Plasterboard — hand load',
-  'hook-bin-5': 'Hook bin 5 m³',
-  'hook-bin-10': 'Hook bin 10 m³',
-  'hook-bin-15': 'Hook bin 15 m³',
-};
 
 /**
  * M2.5 — structured reason codes, never free text, so delays become reportable
@@ -186,8 +189,10 @@ export const CHARGE_CODES = [
   'area-charge',
   /** The flat weight charge on a fixed-price zone line — "Weight charge" on the invoice. */
   'weight-charge',
-  /** A hook bin's set price for the zone. */
+  /** A hook bin's set price for the zone — on jobs priced before 3 Nov. */
   'hook-bin',
+  /** A set-price freight item's price for the zone (Matt, 2 Nov) — hook bins included. */
+  'freight-item',
   'recycling-bags',
   /**
    * Bags collected beyond what the purchase order allowed for (Matt, 07:37).
@@ -218,6 +223,7 @@ export const CHARGE_CODE_LABELS: Record<ChargeCode, string> = {
   'area-charge': 'Weight charge (per m²)',
   'weight-charge': 'Weight charge (fixed)',
   'hook-bin': 'Hook bin',
+  'freight-item': 'Freight item (set price)',
   'recycling-bags': 'Recycling bags',
   'extra-bags': 'Extra bags (not on the original PO)',
   contamination: 'Contamination charge',
@@ -742,7 +748,10 @@ export const JobListItemSchema = z
   .meta({ id: 'JobListItem' });
 
 export const JobSchema = JobListItemSchema.extend({
-  freightItem: FreightItemSchema,
+  /** What is being collected — a reference into the freight items (Matt, 2 Nov). */
+  freightItemId: FreightItemIdSchema,
+  /** The item's name as it reads today, for showing. Invoices keep their own frozen wording. */
+  freightItemName: z.string(),
   /**
    * True when the job's price is m² × rate — so it cannot be invoiced without
    * its m² (23 Oct). False on a fixed weight charge or a hook bin, where any
@@ -882,7 +891,8 @@ export const JobDraftSchema = z
     purchaseOrderId: ObjectIdSchema.nullable().default(null),
     readyDate: IsoDateSchema,
     serviceLevel: ServiceLevelSchema,
-    freightItem: FreightItemSchema,
+    /** A reference into the freight items — the server refuses one that is switched off. */
+    freightItemId: FreightItemIdSchema,
     /**
      * ⚠️ IGNORED when `purchaseOrderId` is set — see that field.
      *

@@ -1,4 +1,6 @@
 import { DRIVER_LIST_DEFAULTS, PROTECTED_SERVICE_CODES } from '@plastago/shared';
+import { BRAND } from './fake-brands.js';
+import { SEED_FREIGHT_ITEMS } from './fake-freight-items.js';
 import type {
   AdditionalServiceCreate,
   AdditionalServiceSetting,
@@ -129,9 +131,7 @@ function seededZoneRates() {
     // The read shape the real repository gives a row from before fixed prices.
     weightChargeKind: 'per-m2' as const,
     fixedWeightCharge: null,
-    hookBin5: null,
-    hookBin10: null,
-    hookBin15: null,
+    itemPrices: [],
   }));
 }
 
@@ -300,6 +300,8 @@ export function createFakeSettingsRepository() {
    * money for the same card and zone.
    */
   const scheduledRates = new Map<string, { serviceCharge: string; ratePerM2: string }>();
+  /** Set-price item prices, by the zone-rate row id `resolveRate` hands out. */
+  const scheduledItemPrices = new Map<string, Map<string, string>>();
 
   /** How many job charges carry a code — blocks deleting a used charge. */
   const chargeUsage = new Map<string, number>();
@@ -323,9 +325,6 @@ export function createFakeSettingsRepository() {
     Object.entries(SEED_SERVICES).map(([code, service]) => [code, { ...service }]),
   );
 
-  /** The stored logo key, as `setLogoKey` last left it. */
-  let logoKey = '';
-
   const calls = {
     resolveRate: [] as Array<{ rateCardId: RateCardId; zoneId: Zone; onDate: string }>,
     createdZones: [] as Array<{ slug: string; label: string; copyRatesFromZoneId: string }>,
@@ -337,7 +336,6 @@ export function createFakeSettingsRepository() {
     createdRateCards: [] as Array<{ id: RateCardId; effectiveFrom: string }>,
     issuedSchedules: [] as Array<{ id: RateCardId; effectiveFrom: string }>,
     deletedSchedules: [] as Array<{ id: RateCardId; effectiveFrom: string }>,
-    logoKeys: [] as string[],
     deletedRateCards: [] as RateCardId[],
     createdServices: [] as AdditionalServiceCreate[],
     updatedServices: [] as Array<{ code: string; patch: AdditionalServiceUpdate }>,
@@ -385,15 +383,25 @@ export function createFakeSettingsRepository() {
         zoneLabel: zones.find((zone) => zone.id === zoneId)?.label ?? 'Unknown zone',
         serviceCharge: override?.serviceCharge ?? seeded.serviceCharge,
         ratePerM2: override?.ratePerM2 ?? seeded.ratePerM2,
-        // Every seeded card is per m² and offers no hook bins — the real
-        // repository's reading of a row written before fixed pricing.
+        // Every seeded card is per m² — the real repository's reading of a row
+        // written before fixed pricing. Item prices come from a schedule issued.
         weightChargeKind: 'per-m2',
         fixedWeightCharge: null,
-        hookBin5: null,
-        hookBin10: null,
-        hookBin15: null,
+        zoneRateId: `${resolved}:${inForce}:${zoneId}`,
         scheduleFrom: inForce,
       });
+    },
+
+    async itemPrice(zoneRateId: string, freightItemId: string): Promise<string | null> {
+      return Promise.resolve(scheduledItemPrices.get(zoneRateId)?.get(freightItemId) ?? null);
+    },
+
+    async itemPricesOf(zoneRateId: string) {
+      return Promise.resolve(
+        [...(scheduledItemPrices.get(zoneRateId) ?? new Map<string, string>())].map(
+          ([freightItemId, price]) => ({ freightItemId, price }),
+        ),
+      );
     },
 
     /* ── Zones (M6.3) ────────────────────────────────────────────────────── */
@@ -735,16 +743,6 @@ export function createFakeSettingsRepository() {
       return Promise.resolve(true);
     },
 
-    async setLogoKey(key: string): Promise<void> {
-      calls.logoKeys.push(key);
-      logoKey = key;
-      return Promise.resolve();
-    },
-
-    async logoKey(): Promise<string> {
-      return Promise.resolve(logoKey);
-    },
-
     async deleteRateCard(id: RateCardId): Promise<void> {
       calls.deletedRateCards.push(id);
       existingCards = new Set([...existingCards].filter((card) => card !== id));
@@ -801,10 +799,16 @@ export function createFakeSettingsRepository() {
     zones: readonly ZoneRateInput[],
   ): void {
     for (const zone of zones) {
-      scheduledRates.set(`${id}:${effectiveFrom}:${zone.zoneId}`, {
+      const row = `${id}:${effectiveFrom}:${zone.zoneId}`;
+      scheduledRates.set(row, {
         serviceCharge: zone.serviceCharge,
         ratePerM2: zone.ratePerM2,
       });
+      scheduledItemPrices.set(
+        row,
+        // Older tests write rows without item prices — the API's validation would default them.
+        new Map((zone.itemPrices ?? []).map((itemPrice) => [itemPrice.freightItemId, itemPrice.price])),
+      );
     }
   }
 
@@ -1057,6 +1061,7 @@ function baseSettings(): Settings {
         // `default` is never deletable — `resolveRate` falls back to it.
         deletable: id !== 'default',
       })),
+      freightItems: [...SEED_FREIGHT_ITEMS],
       additionalServices: Object.values(SEED_SERVICES).map(toContractService),
       assumedCostPerJob: '100.00',
     },
@@ -1073,7 +1078,7 @@ function baseSettings(): Settings {
         {
           id: 'pg-m2',
           name: 'PlastaGo Recycling Invoice (m²)',
-          brandId: 'plastago',
+          brandId: BRAND.plastago,
           showsWeight: false,
           layout: 'standard',
           accentColour: '#1a4d3a',
@@ -1081,30 +1086,15 @@ function baseSettings(): Settings {
           deletable: true,
         },
       ],
-      invoiceNumberPrefix: '',
       splitAdditionalCharges: true,
-      defaultPaymentTermsDays: 7,
-      logoKey: '',
-      companyName: 'PlastaGo Pty Ltd',
-      companyAbn: '51824753556',
-      companyAddress: '1 Recycling Way, Smithfield NSW 2164',
-      companyPhone: '02 9000 0000',
-      companyEmail: 'accounts@plastago.com.au',
-      termsText: 'Payment due within 7 days.',
-      footerText: '',
-      bankBsb: '082-343',
-      bankAccount: '45 327 0863',
-      bankAccountName: 'PlastaGo Pty Ltd',
-      showGbcaBadge: true,
+      // The letterhead is on the brand now (2 Nov) — see `fake-brands.ts`.
       certificateSignatureName: 'Matt Ryan',
       certificateSignatureTitle: 'Director',
       certificateSignatureKey: '',
       /*
-       * Derived on read from `logoKey`, so the fake states it directly. Null is
-       * the honest default: no logo has been uploaded in a test.
+       * Derived on read from the key, so the fake states it directly. Null is
+       * the honest default: no signature has been uploaded in a test.
        */
-      logoUrl: null,
-      /** The same, for the certificate signature image (M9.5). */
       certificateSignatureUrl: null,
     },
   };

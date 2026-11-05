@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { JobChargeModel, JobModel } from '../src/domains/jobs/job.model.js';
 import { reportRepository } from '../src/domains/reports/report.repository.js';
 import { ZONE } from './helpers/fake-settings.js';
+import { FREIGHT } from './helpers/fake-freight-items.js';
 
 /**
  * The zone report's revenue must come from the CHARGES on a job, not from the
@@ -72,7 +73,7 @@ async function seedJob() {
     readyDate: '2026-07-14',
     targetDate: '2026-07-21',
     serviceLevel: 'standard',
-    freightItem: 'plasterboard-bagged',
+    freightItemId: new mongoose.Types.ObjectId(FREIGHT.bagged),
     expectedAreaM2: 100,
     bagCount: 0,
     inductionRequired: false,

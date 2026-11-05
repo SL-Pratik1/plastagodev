@@ -15,6 +15,7 @@ import { AppError } from '../../lib/app-error.js';
 import { todayInSydney } from '../../lib/business-day.js';
 import { logger } from '../../lib/logger.js';
 import { placeRepository } from '../places/place.repository.js';
+import { freightItemService } from '../freight-items/freight-item.service.js';
 import { jobService, type Caller, type JobBookingSource } from '../jobs/job.service.js';
 import { callUpRepository, type MatchedOrder } from './call-up.repository.js';
 
@@ -381,7 +382,8 @@ export const callUpService = {
       purchaseOrderId: order.id,
       readyDate: input.readyDate,
       serviceLevel: 'standard',
-      freightItem: 'plasterboard-bagged',
+      // An emailed call-up books bagged plasterboard, as it always has.
+      freightItemId: (await freightItemService.forRole('bagged')).id,
       expectedAreaM2: 0,
       bagCount: 0,
       notes: input.note,

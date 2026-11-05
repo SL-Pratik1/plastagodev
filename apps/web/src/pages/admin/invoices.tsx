@@ -31,7 +31,7 @@ import {
 } from '@/features/invoices/queries';
 import { useInvoiceDownloads } from '@/features/invoices/use-invoice-downloads';
 import { useAccountOptions } from '@/features/lookups/queries';
-import { useSettings } from '@/features/settings/queries';
+import { useBrandLookup } from '@/features/brands/queries';
 import { describeError } from '@/lib/error-message';
 import { formatDate, formatInvoiceNumber, formatMoney } from '@/lib/format';
 
@@ -97,7 +97,10 @@ const STATIC_FILTERS: readonly FilterDefinition[] = [
   },
 ];
 
-function columns(prefix: string): readonly DataTableColumn<InvoiceListItem>[] {
+/** Each row prints its OWN brand's prefix (2 Nov) — one list can span brands. */
+function columns(
+  prefixOf: (brandId: string) => string,
+): readonly DataTableColumn<InvoiceListItem>[] {
   return [
   {
     id: 'invoiceNumber',
@@ -107,7 +110,7 @@ function columns(prefix: string): readonly DataTableColumn<InvoiceListItem>[] {
     cell: (row) => (
       <span className="block">
         <span className="font-mono font-medium">
-          {formatInvoiceNumber(row.invoiceNumber, prefix)}
+          {formatInvoiceNumber(row.invoiceNumber, prefixOf(row.brandId))}
         </span>
         <span className="block text-xs text-muted-foreground">{INVOICE_KIND_LABELS[row.kind]}</span>
       </span>
@@ -184,8 +187,8 @@ export function AdminInvoicesPage() {
   const controller = useListQuery({ filterKeys: FILTER_KEYS, defaultSort: '-invoiceNumber' });
   const { data, error, isPending, isFetching, refetch } = useInvoiceList(controller.query);
   const accounts = useAccountOptions();
-  // Presentation only (Matt, 7:07). Empty until the office sets one.
-  const prefix = useSettings().data?.invoicing.invoiceNumberPrefix ?? '';
+  // Presentation only (Matt, 7:07) — and per brand since 2 Nov.
+  const brands = useBrandLookup();
 
   const [selected, setSelected] = useState<string[]>([]);
   const [confirm, setConfirm] = useState<'send' | 'approve' | null>(null);
@@ -310,7 +313,7 @@ export function AdminInvoicesPage() {
 
         <DataTable
           caption="Invoices"
-          columns={columns(prefix)}
+          columns={columns(brands.prefixOf)}
           rows={data?.data ?? []}
           getRowId={(row) => row.id}
           isPending={isPending}

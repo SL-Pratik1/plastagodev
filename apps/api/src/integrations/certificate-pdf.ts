@@ -1,9 +1,6 @@
 import { PDFDocument, StandardFonts } from 'pdf-lib';
-import {
-  CERTIFICATE_WEIGHT_BASIS_LABELS,
-  type Certificate,
-  type Settings,
-} from '@plastago/shared';
+import { CERTIFICATE_WEIGHT_BASIS_LABELS, siteLine, type Certificate } from '@plastago/shared';
+import { todayInSydney } from '../lib/business-day.js';
 import { logger } from '../lib/logger.js';
 import {
   A4,
@@ -14,56 +11,65 @@ import {
   MUTED,
   PAPER_TINT,
   advance,
+  drawLetterheadHeader,
+  embedFooterBadge,
   embedImage,
   formatDate,
   parseHex,
-  paragraph,
+  richParagraph,
   rule,
   text,
+  wrap,
   type Ctx,
+  type Letterhead,
 } from './pdf-primitives.js';
 
 const log = logger.child({ module: 'certificate-pdf' });
 
 /**
- * The Certificate of Recycling (M9.5 · F52 · W15).
+ * The Waste Diversion and Recycling Certificate (M9.5 · F52 · W15).
  *
  * ── What this document is for ─────────────────────────────────────────────
  * It is evidence in somebody else's audit. Builders put it into Green Star and
  * NABERS submissions and council Waste Management Plans, and the scope calls it
  * *"the single highest-value differentiator in the build"* — worth more to the
  * customer than the recycling itself. That value is entirely a function of
- * being believed, which is why the method, the docket and the issuer are on the
- * page and not only in the database.
+ * being believed, which is why the method and the docket are on the page and
+ * not only in the database.
  *
- * ── One fixed layout, deliberately ────────────────────────────────────────
- * There is no certificate template and no layout picker. Scope Call 1 keeps
- * branding in scope and puts layout AUTHORING in v1.1, and Risk 5 names the
- * WYSIWYG designer as *"the biggest single scope trap"* in the project. So the
- * company details come from settings and the arrangement of them does not.
+ * ── The layout is Matt's (2 Nov) ──────────────────────────────────────────
+ * Drawn from his mark-up: the invoice's letterhead, "ISSUED TO" beside
+ * "COLLECTION", the job size beside the weight in KILOGRAMS, his "Material &
+ * recycling outcome" wording, the measurement rows, the signer, and the GBCA
+ * badge in the footer. There is still no layout picker — Risk 5 names the
+ * WYSIWYG designer *"the biggest single scope trap"* — so a brand chooses the
+ * letterhead, colour, badge and wording, and never the arrangement.
  *
  * ⚠️ Like the invoice renderer, this draws what it is GIVEN. It looks nothing
  * up and re-derives nothing. Every figure arrives frozen from the certificate
- * record, because a document that recomputed its own tonnage could disagree
+ * record, because a document that recomputed its own weight could disagree
  * with the copy an assessor is holding.
  */
 
-/**
- * The heading rule and the figure band.
- *
- * A constant rather than a setting: with no certificate template there is
- * nothing to hang a per-document colour off, and inventing a second colour
- * field for one document is the first step onto the path Risk 5 describes. It
- * matches the default invoice accent so the two documents read as a pair.
- */
-const ACCENT = '#1a4d3a';
+/** The document type, as Matt set it — two lines on the left of the letterhead. */
+const TITLE_LINES = ['WASTE DIVERSION AND', 'RECYCLING CERTIFICATE'] as const;
 
 export interface CertificatePdfInput {
   certificate: Certificate;
-  /** The invoicing settings, which is where the shared branding block lives. */
-  branding: Settings['invoicing'];
+  /** The brand the certificate was issued under — its letterhead and colour. */
+  branding: Letterhead;
   /** PNG or JPEG bytes, or null to print the company name as text instead. */
   logo: Uint8Array | null;
+  /** This year's GBCA badge. Printed only while the brand has it switched on. */
+  gbcaBadge: Uint8Array | null;
+  /**
+   * The "Material & recycling outcome", already resolved — the brand's own
+   * wording, or the standard wording in its name. `- ` starts a bullet and
+   * `**…**` is bold.
+   */
+  outcomeText: string;
+  /** Who signs, from Settings → Invoicing. An empty name prints no signature block. */
+  signer: { name: string; title: string };
   /** An optional scanned signature. Null prints the name over a rule. */
   signature: Uint8Array | null;
 }
@@ -72,8 +78,8 @@ export async function renderCertificatePdf(input: CertificatePdfInput): Promise<
   const { certificate } = input;
 
   const doc = await PDFDocument.create();
-  doc.setTitle(`Certificate of Recycling ${certificate.reference}`);
-  doc.setSubject(`${String(certificate.tonnesDiverted)} tonnes diverted from landfill`);
+  doc.setTitle(`Waste Diversion and Recycling Certificate ${certificate.reference}`);
+  doc.setSubject(`${formatNumber(certificate.kgDiverted)} kg diverted from landfill`);
   doc.setProducer('PlastaGo');
   doc.setCreator('PlastaGo');
 
@@ -85,17 +91,28 @@ export async function renderCertificatePdf(input: CertificatePdfInput): Promise<
     y: A4.height - MARGIN,
     regular: await doc.embedFont(StandardFonts.Helvetica),
     bold: await doc.embedFont(StandardFonts.HelveticaBold),
-    accent: parseHex(ACCENT),
+    // The brand's colour (2 Nov) — the heading, the rule and the weight.
+    accent: parseHex(input.branding.colour),
     pages: [page],
   };
 
-  await drawHeader(ctx, input);
+  await drawLetterheadHeader(ctx, {
+    titleLines: TITLE_LINES,
+    reference: certificate.reference,
+    subline:
+      certificate.issuedAt === null
+        ? 'Draft — not issued'
+        : // The SYDNEY date: an issue at 9am on the 3rd is 22:00 UTC on the 2nd.
+          `Issued ${formatDate(todayInSydney(new Date(certificate.issuedAt)))}`,
+    letterhead: input.branding,
+    logo: input.logo,
+  });
   drawParties(ctx, input);
   drawFigures(ctx, input);
-  drawStatement(ctx, input);
+  drawOutcome(ctx, input);
   drawMethod(ctx, input);
   await drawSignature(ctx, input);
-  drawFooter(ctx, input);
+  await drawFooter(ctx, input);
 
   const bytes = await doc.save();
   log.info(
@@ -106,107 +123,77 @@ export async function renderCertificatePdf(input: CertificatePdfInput): Promise<
   return Buffer.from(bytes);
 }
 
-async function drawHeader(ctx: Ctx, input: CertificatePdfInput): Promise<void> {
-  const { branding, certificate } = input;
-
-  const headingTop = ctx.y;
-
-  /*
-   * The logo, or the company name set in type — never a placeholder frame. A
-   * document that reached a builder with an empty box where a logo belongs
-   * looks broken in a way a plain wordmark does not.
-   */
-  const image = input.logo ? await embedImage(ctx.doc, input.logo) : null;
-
-  if (image) {
-    const height = 34;
-    const scaled = image.scale(height / image.height);
-    ctx.page.drawImage(image, { x: MARGIN, y: ctx.y - height + 8, width: scaled.width, height });
-  } else {
-    if (input.logo) log.warn({ certificateId: certificate.id }, 'logo unreadable — using text');
-    text(ctx, branding.companyName || 'PlastaGo', { size: 18, font: ctx.bold });
-  }
-
-  /* The document type, right-aligned against the logo. */
-  ctx.y = headingTop;
-  text(ctx, 'CERTIFICATE OF RECYCLING', {
-    size: 13,
-    font: ctx.bold,
-    colour: ctx.accent,
-    rightAt: MARGIN + CONTENT_WIDTH,
-  });
-
-  advance(ctx, 16);
-  text(ctx, certificate.reference, {
-    size: 11,
-    font: ctx.bold,
-    rightAt: MARGIN + CONTENT_WIDTH,
-  });
-
-  advance(ctx, 13);
-  text(ctx, `Issued ${formatDate((certificate.issuedAt ?? '').slice(0, 10) || null)}`, {
-    size: 8.5,
-    colour: MUTED,
-    rightAt: MARGIN + CONTENT_WIDTH,
-  });
-
-  advance(ctx, 20);
-  rule(ctx, ctx.accent, 2);
-  advance(ctx, 20);
-}
-
+/**
+ * "ISSUED TO" — the customer and their own address — beside "COLLECTION" —
+ * where, when and against which PO the material was collected.
+ *
+ * Every line is optional and simply omitted when absent. A period-scoped
+ * certificate has no single site and no one collection time, and printing a
+ * dash against a label on a document going to an assessor reads as missing
+ * data rather than as not applicable.
+ */
 function drawParties(ctx: Ctx, input: CertificatePdfInput): void {
-  const { branding, certificate } = input;
+  const { certificate } = input;
 
   const top = ctx.y;
+  const half = CONTENT_WIDTH / 2;
+  const leftWidth = half - 16;
+  const right = MARGIN + half;
 
-  /* Who issued it. */
-  text(ctx, 'ISSUED BY', { size: 7.5, font: ctx.bold, colour: MUTED });
+  /* ── Left: who it is for ─────────────────────────────────────────────── */
+  text(ctx, 'ISSUED TO', { size: 7.5, font: ctx.bold, colour: MUTED });
   advance(ctx, 12);
-
-  const fromLines = [
-    branding.companyName,
-    branding.companyAbn === '' ? '' : `ABN ${branding.companyAbn}`,
-    branding.companyAddress,
-    branding.companyPhone,
-    branding.companyEmail,
-  ].filter((line) => line.trim() !== '');
-
-  for (const line of fromLines) {
+  for (const line of wrap(certificate.accountName, ctx.bold, 10, leftWidth)) {
+    text(ctx, line, { size: 10, font: ctx.bold });
+    advance(ctx, 13);
+  }
+  for (const line of wrap(certificate.accountAddress ?? '', ctx.regular, 9, leftWidth)) {
+    if (line === '') continue;
     text(ctx, line, { size: 9 });
     advance(ctx, 12);
   }
-
   const leftBottom = ctx.y;
 
-  /* Who it is for, in a second column on the same rows. */
-  const column = MARGIN + CONTENT_WIDTH / 2;
+  /* ── Right: the collection ───────────────────────────────────────────── */
   ctx.y = top;
-
-  text(ctx, 'ISSUED TO', { size: 7.5, font: ctx.bold, colour: MUTED, x: column });
+  text(ctx, 'COLLECTION', { size: 7.5, font: ctx.bold, colour: MUTED, x: right });
   advance(ctx, 12);
 
-  text(ctx, certificate.accountName, { size: 10, font: ctx.bold, x: column });
-  advance(ctx, 13);
+  // The name already holds the street (21 Oct), so it is said once.
+  const site = siteLine([certificate.siteName, certificate.siteAddress]);
+  for (const line of wrap(site, ctx.regular, 9, half)) {
+    if (line === '') continue;
+    text(ctx, line, { size: 9, x: right });
+    advance(ctx, 12);
+  }
 
-  /*
-   * Every one of these is optional and simply omitted when absent. A
-   * period-scoped certificate has no single site and no one collection date,
-   * and printing a dash against a label on a document going to an assessor
-   * reads as missing data rather than as not applicable.
-   */
-  const toLines = [
-    certificate.siteName,
-    certificate.siteAddress,
-    certificate.jobNumber === null ? null : `Pickup #${String(certificate.jobNumber)}`,
-    certificate.collectedOn === null ? null : `Collected ${formatDate(certificate.collectedOn)}`,
-    certificate.scope === 'job'
-      ? null
-      : `${String(certificate.jobs)} pickups · ${formatDate(certificate.periodFrom)} to ${formatDate(certificate.periodTo)}`,
-  ].filter((line): line is string => line !== null && line.trim() !== '');
+  if (certificate.scope === 'job') {
+    const when = [
+      certificate.collectedOn === null ? null : formatDate(certificate.collectedOn),
+      certificate.collectedAt === null ? null : sydneyTime(certificate.collectedAt),
+    ].filter((part): part is string => part !== null);
+    if (when.length > 0) {
+      text(ctx, `Collected ${when.join('  ·  ')}`, { size: 9, colour: MUTED, x: right });
+      advance(ctx, 12);
+    }
 
-  for (const line of toLines) {
-    text(ctx, line, { size: 9, x: column });
+    const pickup =
+      certificate.jobNumber === null ? null : `Pickup #${String(certificate.jobNumber)}`;
+    const po = certificate.poNumber === null ? null : `PO: ${certificate.poNumber}`;
+    if (pickup !== null || po !== null) {
+      if (pickup !== null) text(ctx, pickup, { size: 9, x: right });
+      if (po !== null) {
+        const after = pickup === null ? 0 : ctx.regular.widthOfTextAtSize(pickup, 9) + 18;
+        text(ctx, po, { size: 9, x: right + after });
+      }
+      advance(ctx, 12);
+    }
+  } else {
+    text(
+      ctx,
+      `${String(certificate.jobs)} pickups  ·  ${formatDate(certificate.periodFrom)} to ${formatDate(certificate.periodTo)}`,
+      { size: 9, x: right },
+    );
     advance(ctx, 12);
   }
 
@@ -218,7 +205,7 @@ function drawParties(ctx: Ctx, input: CertificatePdfInput): void {
  * The two figures, side by side.
  *
  * ⚠️ BOTH appear, and that is Matt's own requirement (`[C2 18:03]`): *"Your job
- * of X amount of square metres had X amount of waste."* Only the tonnage is
+ * of X amount of square metres had X amount of waste."* Only the weight is
  * auditable — it came off a scale — but the m² is how the builder recognises
  * which of their jobs this is.
  */
@@ -241,7 +228,7 @@ function drawFigures(ctx: Ctx, input: CertificatePdfInput): void {
   const half = CONTENT_WIDTH / 2;
 
   ctx.y = boxTop - 22;
-  text(ctx, 'PLASTERBOARD COLLECTED', {
+  text(ctx, certificate.scope === 'job' ? 'JOB SIZE' : 'TOTAL JOB SIZE', {
     size: 7.5,
     font: ctx.bold,
     colour: MUTED,
@@ -274,52 +261,58 @@ function drawFigures(ctx: Ctx, input: CertificatePdfInput): void {
     },
   );
 
-  text(ctx, `${formatNumber(certificate.tonnesDiverted)} tonnes`, {
+  // Kilograms, not tonnes (Matt, 2 Nov).
+  text(ctx, `${formatNumber(certificate.kgDiverted)} kg`, {
     size: 20,
     font: ctx.bold,
     colour: ctx.accent,
     x: MARGIN + half + 18,
   });
 
-  ctx.y = boxTop - boxHeight - 22;
+  ctx.y = boxTop - boxHeight - 24;
 }
 
-/** Matt's own sentence, with the figures substituted in. */
-function drawStatement(ctx: Ctx, input: CertificatePdfInput): void {
-  const { certificate } = input;
+/**
+ * "Material & recycling outcome" — the brand's own wording (Matt, 2 Nov).
+ *
+ * Read line by line: a line starting `- ` is a bullet, a blank line is a gap,
+ * any other line is a paragraph; `**…**` is bold anywhere. Validated on the way
+ * in to characters the font can print, so this never meets one it cannot.
+ */
+function drawOutcome(ctx: Ctx, input: CertificatePdfInput): void {
+  text(ctx, 'Material & recycling outcome', { size: 10.5, font: ctx.bold });
+  advance(ctx, 18);
 
-  const subject =
-    certificate.scope === 'job'
-      ? certificate.areaM2 === null
-        ? 'This job'
-        : `This job of ${formatNumber(certificate.areaM2)} square metres`
-      : certificate.areaM2 === null
-        ? `These ${String(certificate.jobs)} pickups`
-        : `These ${String(certificate.jobs)} pickups, totalling ${formatNumber(certificate.areaM2)} square metres,`;
+  for (const line of input.outcomeText.split(/\r?\n/)) {
+    if (line.trim() === '') {
+      advance(ctx, 4);
+      continue;
+    }
 
-  paragraph(
-    ctx,
-    `${subject} had ${formatNumber(certificate.tonnesDiverted)} tonnes of plasterboard waste, and that has been successfully diverted from landfill and recycled.`,
-    { size: 10.5, colour: INK, leading: 15, font: ctx.bold },
-  );
+    const bullet = /^\s*[-•]\s+(.*)$/.exec(line);
+    if (bullet) {
+      text(ctx, '•', { size: 10, x: MARGIN + 14 });
+      richParagraph(ctx, bullet[1] ?? '', { x: MARGIN + 30, size: 10, leading: 14 });
+      advance(ctx, 4);
+    } else {
+      richParagraph(ctx, line.trim(), { size: 10, leading: 14 });
+    }
+  }
 
-  advance(ctx, 12);
+  advance(ctx, 14);
 }
 
 /**
  * How the figure was arrived at.
  *
- * ── Why this block exists at all ──────────────────────────────────────────
- * Without it the tonnage is an assertion. The crane scale says what left the
+ * ── Why these rows exist at all ───────────────────────────────────────────
+ * Without them the weight is an assertion. The crane scale says what left the
  * site and the weighbridge docket says what reached the facility; an assessor
  * who wants to check can quote the docket number. This is the difference
  * between a certificate and a compliment.
  */
 function drawMethod(ctx: Ctx, input: CertificatePdfInput): void {
   const { certificate } = input;
-
-  text(ctx, 'HOW THIS WAS MEASURED', { size: 7.5, font: ctx.bold, colour: MUTED });
-  advance(ctx, 14);
 
   const rows: Array<[string, string]> = [
     ['Method', CERTIFICATE_WEIGHT_BASIS_LABELS[certificate.weightBasis]],
@@ -329,7 +322,7 @@ function drawMethod(ctx: Ctx, input: CertificatePdfInput): void {
     rows.push(['Weighbridge docket', certificate.docketNumber]);
   }
   if (certificate.tippedOffAt !== null) {
-    rows.push(['Tipped', formatDate(certificate.tippedOffAt.slice(0, 10))]);
+    rows.push(['Tipped', formatDate(todayInSydney(new Date(certificate.tippedOffAt)))]);
   }
 
   for (const [label, value] of rows) {
@@ -340,7 +333,7 @@ function drawMethod(ctx: Ctx, input: CertificatePdfInput): void {
 
   advance(ctx, 10);
   rule(ctx);
-  advance(ctx, 18);
+  advance(ctx, 56);
 }
 
 /**
@@ -351,9 +344,9 @@ function drawMethod(ctx: Ctx, input: CertificatePdfInput): void {
  * sign, which is worse than one that does not claim a signature.
  */
 async function drawSignature(ctx: Ctx, input: CertificatePdfInput): Promise<void> {
-  const { branding } = input;
+  const { signer } = input;
 
-  if (branding.certificateSignatureName.trim() === '') return;
+  if (signer.name.trim() === '') return;
 
   const image = input.signature ? await embedImage(ctx.doc, input.signature) : null;
 
@@ -381,25 +374,29 @@ async function drawSignature(ctx: Ctx, input: CertificatePdfInput): Promise<void
   });
 
   advance(ctx, 12);
-  text(ctx, branding.certificateSignatureName, { size: 9, font: ctx.bold });
+  text(ctx, signer.name, { size: 9, font: ctx.bold });
 
-  if (branding.certificateSignatureTitle.trim() !== '') {
+  if (signer.title.trim() !== '') {
     advance(ctx, 11);
-    text(ctx, branding.certificateSignatureTitle, { size: 8.5, colour: MUTED });
+    text(ctx, signer.title, { size: 8.5, colour: MUTED });
   }
 
   advance(ctx, 16);
 }
 
-function drawFooter(ctx: Ctx, input: CertificatePdfInput): void {
+/**
+ * The GBCA badge on the left; on the right, the freeze stated on the document.
+ *
+ * Drawn at a FIXED height on every page rather than after the content, so a
+ * certificate that ever runs to two pages does not end with a footer floating
+ * in the middle of page two.
+ */
+async function drawFooter(ctx: Ctx, input: CertificatePdfInput): Promise<void> {
   const { branding, certificate } = input;
 
-  /*
-   * Fixed height on every page rather than after the content, so a certificate
-   * that ever runs to two pages does not end with a footer floating in the
-   * middle of page two.
-   */
   const footerY = 56;
+  const right = MARGIN + CONTENT_WIDTH;
+  const drawBadge = await embedFooterBadge(ctx, branding.showGbcaBadge ? input.gbcaBadge : null);
 
   /*
    * ⚠️ The freeze, stated on the document itself.
@@ -408,63 +405,66 @@ function drawFooter(ctx: Ctx, input: CertificatePdfInput): void {
    * what makes the copy in an assessor's pack checkable against ours — and
    * warns anybody holding an altered one that it is not our certificate.
    */
-  const issuer =
-    certificate.issuedByName === null || certificate.issuedByName.trim() === ''
-      ? ''
-      : ` by ${certificate.issuedByName}`;
+  const notes = [
+    'These figures are fixed at issue and cannot be amended.',
+    `Quote ${certificate.reference} to verify this certificate.`,
+  ];
 
   for (const [index, page] of ctx.pages.entries()) {
     page.drawLine({
-      start: { x: MARGIN, y: footerY + 30 },
-      end: { x: MARGIN + CONTENT_WIDTH, y: footerY + 30 },
+      start: { x: MARGIN, y: footerY + 22 },
+      end: { x: right, y: footerY + 22 },
       thickness: 0.5,
       color: HAIRLINE,
     });
 
-    page.drawText(
-      `Issued${issuer} against reconciled weighbridge records. These figures are fixed at issue and cannot be amended.`,
-      { x: MARGIN, y: footerY + 16, size: 7, font: ctx.regular, color: MUTED },
-    );
+    drawBadge?.(page, footerY + 16);
 
-    page.drawText(`Quote ${certificate.reference} to verify this certificate.`, {
-      x: MARGIN,
-      y: footerY + 6,
-      size: 7,
-      font: ctx.regular,
-      color: MUTED,
-    });
+    /*
+     * Matt's footer has no page number — a certificate is one page. One that
+     * runs on (very long outcome wording) still says so, because a recipient
+     * needs to know nothing was lost in a scan or a print.
+     */
+    const lines =
+      ctx.pages.length > 1
+        ? [...notes, `Page ${String(index + 1)} of ${String(ctx.pages.length)}`]
+        : notes;
 
-    if (branding.showGbcaBadge) {
-      page.drawText('Green Building Council of Australia member', {
-        x: MARGIN,
-        y: footerY - 6,
-        size: 7,
+    for (const [row, line] of lines.entries()) {
+      page.drawText(line, {
+        x: right - ctx.regular.widthOfTextAtSize(line, 7.5),
+        y: footerY + 8 - row * 10,
+        size: 7.5,
         font: ctx.regular,
         color: MUTED,
       });
     }
-
-    /*
-     * "Page 1 of 1" even on a single page, on purpose — it is how a recipient
-     * knows nothing was lost in a scan or a print, which is still how a
-     * proportion of these are handled.
-     */
-    const stamp = `Page ${String(index + 1)} of ${String(ctx.pages.length)}`;
-    page.drawText(stamp, {
-      x: MARGIN + CONTENT_WIDTH - ctx.regular.widthOfTextAtSize(stamp, 8),
-      y: footerY + 6,
-      size: 8,
-      font: ctx.regular,
-      color: MUTED,
-    });
   }
 }
 
 /**
- * `2.4` → `2.4`, `1240` → `1,240`, `1240.5` → `1,240.5`.
+ * `2026-08-31T05:25:00Z` → `3:25 PM`, in SYDNEY time — the time printed
+ * beside the collection date. Built from parts, because `en-AU` separates the
+ * "pm" with a narrow no-break space the document's font cannot print.
+ */
+function sydneyTime(iso: string): string {
+  const parts = new Intl.DateTimeFormat('en-AU', {
+    timeZone: 'Australia/Sydney',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  }).formatToParts(new Date(iso));
+  const part = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((candidate) => candidate.type === type)?.value ?? '';
+
+  return `${part('hour')}:${part('minute')} ${part('dayPeriod').toUpperCase()}`;
+}
+
+/**
+ * `1840` → `1,840`, `1240.5` → `1,240.5`.
  *
  * Grouped for readability but never padded to a fixed precision: these are
- * measurements, not money, and `2.40 tonnes` implies a scale that reported
+ * measurements, not money, and `180.00 m²` implies a tape that reported
  * hundredths.
  */
 function formatNumber(value: number): string {

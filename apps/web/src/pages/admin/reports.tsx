@@ -1,4 +1,9 @@
-import type { Certificate, FinancialRow, ReportFilters, VolumeRow } from '@plastago/shared';
+import type {
+  Certificate,
+  FinancialRow,
+  PickupVolumeFilters,
+  ReportFilters,
+} from '@plastago/shared';
 import {
   Alert,
   Badge,
@@ -32,14 +37,15 @@ import {
   useCertificates,
   useFinancialReport,
   useIssueCertificate,
-  useMonthlyVolumeReport,
   useResendCertificate,
   useZoneVolumeReport,
 } from '@/features/reports/queries';
+import { CustomerMultiPicker } from '@/features/reports/components/customer-multi-picker';
+import { PickupVolumesTab } from '@/features/reports/components/pickup-volumes-tab';
 import { useAccountOptions, useDriverOptions, useZoneOptions } from '@/features/lookups/queries';
 import { firstOfMonthsAgo, todayInSydney } from '@/lib/business-day';
 import { describeError } from '@/lib/error-message';
-import { formatArea, formatDate, formatMoney, formatWeight } from '@/lib/format';
+import { formatDate, formatKilograms, formatMoney } from '@/lib/format';
 
 const TABS = ['volumes', 'zones', 'financial', 'certificates'] as const;
 type TabKey = (typeof TABS)[number];
@@ -95,13 +101,37 @@ export function AdminReportsPage() {
     [params],
   );
 
+  /*
+   * The Pickup volumes tab takes SEVERAL customers (Matt, 2 Nov), so it has its
+   * own `accounts` parameter — a comma-separated list — beside the other tabs'
+   * single `account`. Each tab keeps its own choice when you switch between them.
+   */
+  const pickedAccountIds = useMemo(
+    () => (params.get('accounts') ?? '').split(',').filter(Boolean),
+    [params],
+  );
+  const pickupFilters = useMemo<PickupVolumeFilters>(
+    () => ({
+      from: filters.from,
+      to: filters.to,
+      accountIds: pickedAccountIds,
+      suburb: filters.suburb,
+      zoneId: filters.zoneId,
+      driverId: filters.driverId,
+    }),
+    [filters, pickedAccountIds],
+  );
+  const pickedCustomerNames = useMemo(() => {
+    const names = new Map((accounts.data ?? []).map((option) => [option.value, option.label]));
+    return pickedAccountIds.map((id) => names.get(id) ?? 'Unknown customer');
+  }, [accounts.data, pickedAccountIds]);
+
   const certificateQuery = useListQuery({
     paramPrefix: 'cert',
     filterKeys: ['state', 'account'],
     defaultPageSize: 10,
   });
 
-  const monthly = useMonthlyVolumeReport(filters, tab === 'volumes');
   const zones = useZoneVolumeReport(filters, tab === 'zones');
   /*
    * The zone REGISTER, for the filter dropdown — distinct from `zones` above,
@@ -151,22 +181,36 @@ export function AdminReportsPage() {
                 className="w-auto"
               />
             </label>
-            <label className="flex flex-col gap-1 text-xs text-muted-foreground sm:w-56">
-              Customer
-              <Select
-                value={filters.accountId ?? ''}
-                onChange={(event) => {
-                  setParam('account', event.target.value);
-                }}
-              >
-                <option value="">All customers</option>
-                {(accounts.data ?? []).map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </Select>
-            </label>
+            {tab === 'volumes' ? (
+              <div className="flex flex-col gap-1 text-xs text-muted-foreground sm:w-56">
+                <span id="report-customers-label">Customers</span>
+                <CustomerMultiPicker
+                  labelId="report-customers-label"
+                  options={accounts.data ?? []}
+                  value={pickedAccountIds}
+                  onChange={(ids) => {
+                    setParam('accounts', ids.join(','));
+                  }}
+                />
+              </div>
+            ) : (
+              <label className="flex flex-col gap-1 text-xs text-muted-foreground sm:w-56">
+                Customer
+                <Select
+                  value={filters.accountId ?? ''}
+                  onChange={(event) => {
+                    setParam('account', event.target.value);
+                  }}
+                >
+                  <option value="">All customers</option>
+                  {(accounts.data ?? []).map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </Select>
+              </label>
+            )}
             <label className="flex flex-col gap-1 text-xs text-muted-foreground sm:w-40">
               Zone
               <Select
@@ -213,7 +257,16 @@ export function AdminReportsPage() {
                 setParams(
                   (current) => {
                     const next = new URLSearchParams(current);
-                    for (const key of ['from', 'to', 'account', 'suburb', 'zone', 'driver']) {
+                    for (const key of [
+                      'from',
+                      'to',
+                      'account',
+                      'accounts',
+                      'suburb',
+                      // `zoneId` is the parameter the zone filter writes; `zone` never matched it.
+                      'zoneId',
+                      'driver',
+                    ]) {
                       next.delete(key);
                     }
                     return next;
@@ -241,83 +294,15 @@ export function AdminReportsPage() {
           <TabsTrigger value="certificates">Certificates</TabsTrigger>
         </TabsList>
 
-        {/* ── M9.1 ─────────────────────────────────────────────────────── */}
+        {/*
+          ── Matt's Pickup Volumes (2 Nov) ───────────────────────────────────
+          Replaced the per-customer summary that sat here. Revenue by customer
+          is still on the Financial tab; this is the report his customers get.
+        */}
         <TabsPanel value="volumes">
-          {monthly.error ? (
-            <Card>
-              <ErrorState
-                title={describeError(monthly.error).title}
-                description={describeError(monthly.error).detail}
-                onRetry={() => void monthly.refetch()}
-              />
-            </Card>
-          ) : monthly.isPending ? (
-            <ReportSkeleton />
-          ) : monthly.data ? (
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <StatCard label="Jobs" value={monthly.data.totalJobs} />
-                <StatCard label="Square metres" value={formatArea(monthly.data.totalAreaM2)} />
-                <StatCard
-                  label="Charges ex GST"
-                  value={formatMoney(monthly.data.totalChargesExGst)}
-                />
-              </div>
-
-              <Card className="overflow-hidden p-0">
-                <div className="border-b border-border px-4 py-3">
-                  <p className="text-sm font-medium">
-                    {filters.accountId ? 'By suburb' : 'By customer'}
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    {filters.accountId
-                      ? 'Suburbs for the selected customer — the next question a customer asks.'
-                      : 'Select a customer above to break this down by suburb.'}
-                  </p>
-                </div>
-                <SimpleTable<VolumeRow>
-                  caption="Pickup volumes"
-                  rows={monthly.data.rows}
-                  getRowId={(row) => row.key}
-                  columns={[
-                    {
-                      id: 'label',
-                      header: filters.accountId ? 'Site' : 'Customer',
-                      priority: 'primary',
-                      cell: (row) => row.label,
-                    },
-                    { id: 'jobs', header: 'Jobs', numeric: true, cell: (row) => row.jobs },
-                    {
-                      id: 'area',
-                      header: 'm²',
-                      numeric: true,
-                      cell: (row) => row.areaM2.toLocaleString('en-AU'),
-                    },
-                    {
-                      id: 'weight',
-                      header: 'Recovered',
-                      numeric: true,
-                      // Blank, not zero, for m²-only accounts: a zero would read
-                      // as "nothing recovered", which is a different claim.
-                      cell: (row) => (row.weightKg === null ? '—' : formatWeight(row.weightKg)),
-                    },
-                    { id: 'bags', header: 'Bags', numeric: true, cell: (row) => row.bags },
-                    {
-                      id: 'charges',
-                      header: 'Charges ex GST',
-                      numeric: true,
-                      cell: (row) => formatMoney(row.chargesExGst),
-                    },
-                  ]}
-                  emptyTitle="No completed jobs in this period"
-                />
-              </Card>
-
-              <Alert variant="info" title="Customers rely on this report">
-                It is the volume report sent to customers, and at least one customer requires it.
-              </Alert>
-            </div>
-          ) : null}
+          {tab === 'volumes' && (
+            <PickupVolumesTab filters={pickupFilters} customerNames={pickedCustomerNames} />
+          )}
         </TabsPanel>
 
         {/* ── M9.3 ─────────────────────────────────────────────────────── */}
@@ -547,8 +532,8 @@ function CertificatesTab({
       toast.success(
         `Certificate ${result.reference} issued`,
         result.issuedTo === null
-          ? `${result.tonnesDiverted.toFixed(2)} tonnes diverted. No certificate email is set on this account — it is in their portal.`
-          : `${result.tonnesDiverted.toFixed(2)} tonnes diverted, emailed to ${result.issuedTo}.`,
+          ? `${formatKilograms(result.kgDiverted)} diverted. Not emailed — it is in their portal.`
+          : `${formatKilograms(result.kgDiverted)} diverted, emailed to ${result.issuedTo}.`,
       );
     } catch (caught) {
       const described = describeError(caught);
@@ -635,12 +620,12 @@ function CertificatesTab({
       cell: (row) => row.areaM2?.toLocaleString('en-AU') ?? '—',
     },
     {
-      id: 'tonnes',
-      header: 'Tonnes diverted',
-      sortKey: 'tonnesDiverted',
+      id: 'kg',
+      header: 'Diverted (kg)',
+      sortKey: 'kgDiverted',
       numeric: true,
       priority: 'secondary',
-      cell: (row) => <span className="font-medium">{row.tonnesDiverted.toFixed(2)}</span>,
+      cell: (row) => <span className="font-medium">{row.kgDiverted.toLocaleString('en-AU')}</span>,
     },
     {
       id: 'action',
@@ -694,10 +679,10 @@ function CertificatesTab({
         management plans and their own ESG reporting, and neither TransVirtual nor
         REGYP offers it.
       */}
-      <Alert variant="info" title="Both square metres and tonnage, and the tonnage is measured">
-        The tonnes figure is the recovered weight reconciled against the tip-off weighbridge total —
-        not derived from the m² used for pricing. These go into builders’ Green Star submissions and
-        have to be defensible under audit.
+      <Alert variant="info" title="Both square metres and weight, and the weight is measured">
+        The kilograms figure is the recovered weight reconciled against the tip-off weighbridge
+        total — not derived from the m² used for pricing. These go into builders’ Green Star
+        submissions and have to be defensible under audit.
       </Alert>
 
       <Card className="overflow-hidden p-0">

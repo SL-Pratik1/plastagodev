@@ -10,6 +10,7 @@ import mongoose from 'mongoose';
 import { connectMongo, disconnectMongo, isMongoConnected } from '../db/mongo.js';
 import { SEQUENCE_STARTS } from '../domains/settings/settings.model.js';
 import { settingsRepository } from '../domains/settings/settings.repository.js';
+import { seedBrandIds, type SeedBrandKey } from '../domains/brands/brand.seed.js';
 import { startOfSydneyDay } from '../lib/business-day.js';
 import { logger } from '../lib/logger.js';
 
@@ -30,7 +31,10 @@ type SeededService = Omit<AdditionalServiceSetting, 'deletable'>;
  * on read — the seed states what a template is, not how many accounts happen
  * to name it today.
  */
-type SeededTemplate = Omit<InvoiceTemplate, 'assignedAccountCount' | 'deletable'>;
+/** A template as written below — its brand by seed key, resolved to an id at run time. */
+type SeededTemplate = Omit<InvoiceTemplate, 'assignedAccountCount' | 'deletable' | 'brandId'> & {
+  brand: SeedBrandKey;
+};
 
 /**
  * When the seeded schedule opens (M6.2).
@@ -210,7 +214,7 @@ const INVOICE_TEMPLATES: SeededTemplate[] = [
   {
     id: 'pg-m2',
     name: 'PlastaGo Recycling Invoice (m²)',
-    brandId: 'plastago',
+    brand: 'plastago',
     showsWeight: false,
     layout: 'standard',
     accentColour: '#1a4d3a',
@@ -218,7 +222,7 @@ const INVOICE_TEMPLATES: SeededTemplate[] = [
   {
     id: 'pg-kg-m2',
     name: 'PlastaGo Recycling Invoice (kg & m²)',
-    brandId: 'plastago',
+    brand: 'plastago',
     showsWeight: true,
     // The detailed drawing, because an account billed by weight is one whose
     // accounts department reconciles against a docket — so the site and the
@@ -229,7 +233,7 @@ const INVOICE_TEMPLATES: SeededTemplate[] = [
   {
     id: 'el-m2',
     name: 'EasyLift Recycling Invoice (m²)',
-    brandId: 'easylift',
+    brand: 'easylift',
     showsWeight: false,
     layout: 'standard',
     accentColour: '#0f5c7a',
@@ -237,7 +241,7 @@ const INVOICE_TEMPLATES: SeededTemplate[] = [
   {
     id: 'el-kg',
     name: 'EasyLift Recycling Invoice (kg)',
-    brandId: 'easylift',
+    brand: 'easylift',
     showsWeight: true,
     layout: 'detailed',
     accentColour: '#0f5c7a',
@@ -245,7 +249,7 @@ const INVOICE_TEMPLATES: SeededTemplate[] = [
   {
     id: 'rcti',
     name: 'RCTI — recipient created tax invoice',
-    brandId: 'plastago',
+    brand: 'plastago',
     showsWeight: false,
     layout: 'rcti',
     /*
@@ -266,6 +270,9 @@ async function main(): Promise<void> {
   if (!isMongoConnected()) {
     throw new Error('Could not reach MongoDB — is it running?');
   }
+
+  // The templates below name a brand; the brand has to exist first to have an id.
+  const brandIds = await seedBrandIds();
 
   /*
    * ⚠️ Zones are written FIRST, and their ids read back, because every rate row
@@ -330,7 +337,10 @@ async function main(): Promise<void> {
     })),
     zoneRates,
     additionalServices: ADDITIONAL_SERVICES,
-    invoiceTemplates: INVOICE_TEMPLATES,
+    invoiceTemplates: INVOICE_TEMPLATES.map(({ brand, ...template }) => ({
+      ...template,
+      brandId: brandIds[brand],
+    })),
     // M6.8 — a placeholder until real cost data exists, which is exactly why it
     // is a setting rather than a constant.
     assumedCostPerJob: '100.00',

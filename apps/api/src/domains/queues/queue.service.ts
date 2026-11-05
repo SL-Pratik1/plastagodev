@@ -23,7 +23,7 @@ import { buildPoRequestEmail } from '../../integrations/notice-messages.js';
 import { notificationService } from '../notifications/notification.service.js';
 import { outboundService } from '../notifications/outbound.service.js';
 import { pricingService } from '../settings/pricing.service.js';
-import { settingsRepository } from '../settings/settings.repository.js';
+import { brandRepository } from '../brands/brand.repository.js';
 import {
   FUTILE_CHARGE_CODE,
   queueRepository,
@@ -428,7 +428,7 @@ export const queueService = {
       );
     }
 
-    const prefix = await invoiceNumberPrefix();
+    const prefixOf = await invoiceNumberPrefixes(invoices.map((invoice) => invoice.brandId));
     let emailed = 0;
     let noBillingEmail = 0;
     let failed = 0;
@@ -441,7 +441,7 @@ export const queueService = {
 
       const context = {
         accountName: invoice.accountName,
-        invoiceNumber: `${prefix}${String(invoice.invoiceNumber)}`,
+        invoiceNumber: `${prefixOf(invoice.brandId)}${String(invoice.invoiceNumber)}`,
         totalIncGst: invoice.totalIncGst,
         chargeSummary: invoice.chargeSummary,
         jobNumber: invoice.jobNumber,
@@ -515,17 +515,24 @@ async function futileFee(): Promise<string> {
 }
 
 /**
- * The invoice number as the customer's copy prints it — "PGA-104234", or the
- * bare "104234" when no prefix is set. The PO request quotes the number they
+ * Each brand's prefix as the customer's copy prints it — "PGA-104234", or the
+ * bare "104234" when the brand has none. The PO request quotes the number they
  * will find on the PDF they already hold, not a variant of it.
+ *
+ * One read for every brand in the batch, not one per invoice.
  */
-async function invoiceNumberPrefix(): Promise<string> {
+async function invoiceNumberPrefixes(
+  brandIds: readonly string[],
+): Promise<(brandId: string) => string> {
   try {
-    const prefix = (await settingsRepository.get()).invoicing.invoiceNumberPrefix.trim();
-    return prefix === '' ? '' : `${prefix}-`;
+    const letterheads = await brandRepository.findLetterheads(brandIds);
+    return (brandId) => {
+      const prefix = letterheads.get(brandId)?.invoicePrefix.trim() ?? '';
+      return prefix === '' ? '' : `${prefix}-`;
+    };
   } catch {
-    // A settings read that fails must not stop the reminders going out.
-    return '';
+    // A brand read that fails must not stop the reminders going out.
+    return () => '';
   }
 }
 

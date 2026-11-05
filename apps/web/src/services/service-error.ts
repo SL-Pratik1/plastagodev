@@ -36,6 +36,10 @@ export const SERVICE_ERROR_CODES = [
   'CODE_EXPIRED',
   'CODE_ATTEMPTS_EXCEEDED',
   'RESEND_TOO_SOON',
+  // Office staff passwords (2 Nov)
+  'PASSWORD_INCORRECT',
+  'PASSWORD_REQUIRED',
+  'PASSWORD_LINK_INVALID',
 ] as const;
 
 export type ServiceErrorCode = (typeof SERVICE_ERROR_CODES)[number];

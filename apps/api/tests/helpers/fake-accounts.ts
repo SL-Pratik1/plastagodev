@@ -1,4 +1,5 @@
 import type { Account, AccountListItem, AccountType, PageMeta } from '@plastago/shared';
+import { BRAND } from './fake-brands.js';
 import { ZONE } from './fake-settings.js';
 import type {
   AccountScope,
@@ -46,7 +47,7 @@ function listItemOf(id: string, code: string, accountType: AccountType): Account
     id,
     code,
     name: `${code} Pty Ltd`,
-    brandId: 'plastago',
+    brandId: BRAND.plastago,
     rateCardId: 'tier-1',
     accountType,
     poPolicy: 'not-required',
@@ -64,8 +65,9 @@ function accountOf(id: string, row: StoredAccount): Account {
     // render path resolves rather than reads.
     invoiceTemplateId: null,
     riskAssessmentRequired: row.riskAssessmentRequired,
-    certificateEmail: null,
+    certificateEmails: [],
     receivesCertificates: false,
+    certificateDelivery: 'email',
     termsRequired: false,
     termsSignature: null,
     termsPending: false,

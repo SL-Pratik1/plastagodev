@@ -1,5 +1,6 @@
 import { OtpChallengeSchema, SessionSchema } from '@plastago/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { BRAND } from './helpers/fake-brands.js';
 import { AUTH_REASON_PATH, type AuthReason } from '../src/lib/auth-error.js';
 import { createFakeAuth, createFakeRepository, VALID_CODE } from './helpers/fake-auth.js';
 
@@ -48,7 +49,16 @@ vi.mock('../src/auth/better-auth.js', () => ({
   initAuth: () => Promise.resolve(),
 }));
 
+/** "Trust this PC" writes to Mongo; here it only has to hand back its cookie. */
+vi.mock('../src/auth/trusted-device.js', () => ({
+  trustThisDevice: (userId: string) =>
+    Promise.resolve(`plastago.trusted_device=for-${userId}; Path=/; HttpOnly`),
+}));
+
 const { authService } = await import('../src/domains/auth/auth.service.js');
+const { overrideStaffPasswordRequiredForTests } = await import(
+  '../src/auth/staff-login-policy.js'
+);
 
 const ctx = { ip: '203.0.113.10', headers: new Headers() };
 
@@ -72,6 +82,12 @@ async function expectReason(call: Promise<unknown>, reason: AuthReason): Promise
 beforeEach(() => {
   repo = createFakeRepository();
   auth = createFakeAuth();
+  /*
+   * The code state machine below is the one drivers and customers use, and it
+   * is the same machine whoever is signing in — so it runs with the staff
+   * password rule OFF. The rule itself is the last describe in this file.
+   */
+  overrideStaffPasswordRequiredForTests(false);
 });
 
 describe('requestCode', () => {
@@ -167,7 +183,7 @@ describe('verifyCode', () => {
     expect(() => SessionSchema.parse(result.session)).not.toThrow();
     expect(result.session.user.id).toBe(user.id);
     expect(result.session.user.role).toBe('office-staff');
-    expect(result.session.user.brandIds).toEqual(['plastago']);
+    expect(result.session.user.brandIds).toEqual([BRAND.plastago]);
     // The cookie has to reach our response or the browser stays signed out.
     expect(result.setCookie[0]).toContain('HttpOnly');
     expect(repo.signedIn).toHaveLength(1);
@@ -504,5 +520,151 @@ describe('setActiveRole', () => {
     // the next session starts on his usual role.
     onDevice(user.id, OFFICE_PC);
     expect((await authService.getSession(ctx))?.user.role).toBe('allocator');
+  });
+});
+
+/*
+ * ⚠️ Office staff sign in with a password AND an emailed code (Matt, 2 Nov).
+ * The single choke point is the roles a session carries: only one opened with
+ * a password holds an office role. These run with the rule ON, as production
+ * always does.
+ */
+describe('office staff need a password (2 Nov)', () => {
+  const SESSION = 'c0000000000000000000000c';
+
+  beforeEach(() => {
+    overrideStaffPasswordRequiredForTests(true);
+  });
+
+  function onSession(userId: string) {
+    auth.setSession({
+      user: { id: userId },
+      session: { id: SESSION, createdAt: new Date(), expiresAt: new Date(Date.now() + 3_600_000) },
+    });
+  }
+
+  it('sends an office-only account no code — a code alone would open nothing', async () => {
+    repo.addUser({ email: 'renee@plastago.com.au', role: 'office-staff' });
+
+    // Development names the reason; production answers with a decoy instead.
+    await expectReason(
+      authService.requestCode({ identifier: 'renee@plastago.com.au' }, ctx),
+      'PASSWORD_REQUIRED',
+    );
+    expect(auth.emailsSent).toHaveLength(0);
+  });
+
+  it('lets a customer or a driver sign in with a code exactly as before', async () => {
+    repo.addUser({ email: null, mobile: '0412345678', role: 'driver' });
+
+    const challenge = await authService.requestCode({ identifier: '0412345678' }, ctx);
+    const { session } = await authService.verifyCode(
+      { challengeId: challenge.challengeId, code: VALID_CODE },
+      ctx,
+    );
+
+    expect(session.user.roles).toEqual(['driver']);
+  });
+
+  it('gives an allocator who drives the DRIVER role only, from an SMS code', async () => {
+    const user = repo.addUser({ email: null, mobile: '0412345678', role: 'allocator' });
+    repo.setUserRoles(user.id, 'allocator', ['allocator', 'driver']);
+
+    const challenge = await authService.requestCode({ identifier: '0412345678' }, ctx);
+    const { session } = await authService.verifyCode(
+      { challengeId: challenge.challengeId, code: VALID_CODE },
+      ctx,
+    );
+
+    // The console needs his password; on the driver app he is a driver.
+    expect(session.user.roles).toEqual(['driver']);
+    expect(session.user.role).toBe('driver');
+  });
+
+  it('opens the console from a code that follows the password, and marks the session', async () => {
+    const user = repo.addUser({ email: 'renee@plastago.com.au', role: 'office-staff' });
+
+    const challenge = await authService.issueSecondFactor(user, ctx);
+    expect(challenge.purpose).toBe('second-factor');
+    expect(auth.emailsSent).toEqual([{ email: 'renee@plastago.com.au', type: 'sign-in' }]);
+
+    const { session, setCookie } = await authService.verifyCode(
+      { challengeId: challenge.challengeId, code: VALID_CODE },
+      ctx,
+    );
+
+    expect(session.user.roles).toEqual(['office-staff']);
+    expect(repo.verifiedTokens).toHaveLength(1);
+    // Not ticked — no trusted PC.
+    expect(setCookie.some((cookie) => cookie.startsWith('plastago.trusted_device='))).toBe(false);
+  });
+
+  it('trusts the PC when ticked — after a password, never from a code alone', async () => {
+    const office = repo.addUser({ email: 'renee@plastago.com.au', role: 'office-staff' });
+    const second = await authService.issueSecondFactor(office, ctx);
+    const trusted = await authService.verifyCode(
+      { challengeId: second.challengeId, code: VALID_CODE, trustDevice: true },
+      ctx,
+    );
+    expect(trusted.setCookie.some((c) => c.startsWith('plastago.trusted_device='))).toBe(true);
+
+    repo.addUser({ email: null, mobile: '0412345678', role: 'driver' });
+    const codeOnly = await authService.requestCode({ identifier: '0412345678' }, ctx);
+    const driver = await authService.verifyCode(
+      { challengeId: codeOnly.challengeId, code: VALID_CODE, trustDevice: true },
+      ctx,
+    );
+    expect(driver.setCookie.some((c) => c.startsWith('plastago.trusted_device='))).toBe(false);
+  });
+
+  it('drops office roles from every request on a session opened without a password', async () => {
+    const user = repo.addUser({ email: 'allocations@plastago.com.au', role: 'allocator' });
+    repo.setUserRoles(user.id, 'allocator', ['allocator', 'driver']);
+    onSession(user.id);
+
+    expect((await authService.getSession(ctx))?.user.roles).toEqual(['driver']);
+
+    repo.verifySession(SESSION);
+    expect((await authService.getSession(ctx))?.user.roles).toEqual(['allocator', 'driver']);
+  });
+
+  it('still refuses an inconsistent record, rather than quietly repairing it', async () => {
+    // Main role super-admin, held roles driver: the password rule must not
+    // "fall back" to driver and hide the bug — it is refused as it always was.
+    const user = repo.addUser({ email: null, mobile: '0412345678', role: 'driver' });
+    repo.setUserRoles(user.id, 'super-admin', ['driver']);
+
+    const challenge = await authService.requestCode({ identifier: '0412345678' }, ctx);
+    await expect(
+      authService.verifyCode({ challengeId: challenge.challengeId, code: VALID_CODE }, ctx),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('signs an office-only account out of a session opened without a password', async () => {
+    const user = repo.addUser({ email: 'renee@plastago.com.au', role: 'office-staff' });
+    onSession(user.id);
+
+    expect(await authService.getSession(ctx)).toBeNull();
+  });
+
+  it('will not switch a code-only session to an office role', async () => {
+    const user = repo.addUser({ email: 'allocations@plastago.com.au', role: 'allocator' });
+    repo.setUserRoles(user.id, 'allocator', ['allocator', 'driver']);
+    onSession(user.id);
+
+    await expect(authService.setActiveRole('allocator', ctx)).rejects.toMatchObject({
+      status: 403,
+    });
+  });
+
+  it('opens a password-verified session on a trusted PC without sending a code', async () => {
+    const user = repo.addUser({ email: 'renee@plastago.com.au', role: 'office-staff' });
+
+    const { session } = await authService.signInTrusted(user, ctx);
+
+    expect(session.user.roles).toEqual(['office-staff']);
+    expect(auth.codesCreated).toEqual(['renee@plastago.com.au']);
+    expect(auth.emailsSent).toHaveLength(0);
+    expect(repo.verifiedTokens).toHaveLength(1);
   });
 });

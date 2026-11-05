@@ -1,13 +1,16 @@
 import { ZoneRateInputSchema, hasAtMostTwoDecimals, pickupName } from '@plastago/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { FREIGHT } from './helpers/fake-freight-items.js';
 
 /**
- * Fixed prices on a rate card (show-and-tell, 21 Oct 2026).
+ * Fixed prices on a rate card (show-and-tell, 21 Oct 2026), and set-price
+ * freight items (Matt, 2 Nov).
  *
  * Matt: *"it's still a two-part charge"* — a service fee, then a weight charge
  * that is either m² × rate or a fixed amount per zone (Wisdom: $190 + $112).
- * Hook bins are a set price per zone. These tests pin the three ways the
- * second charge is priced, and what reaches the job and its invoice.
+ * Hook bins — and any set-price freight item since 2 Nov — are a set price per
+ * zone. These tests pin the three ways the second charge is priced, and what
+ * reaches the job and its invoice.
  */
 
 type Rate = {
@@ -19,24 +22,37 @@ type Rate = {
   ratePerM2: string;
   weightChargeKind: 'per-m2' | 'fixed';
   fixedWeightCharge: string | null;
-  hookBin5: string | null;
-  hookBin10: string | null;
-  hookBin15: string | null;
+  zoneRateId: string;
   scheduleFrom: string;
 };
 
 const SYDNEY = '000000000000000000000001';
+const ROW = '0000000000000000000000c1';
+const SKIP_BIN = '0000000000000000000000b1';
 
 let rate: Rate;
+/** The set-price item prices on `ROW`: item id → price. */
+let itemPrices: Map<string, string>;
 
 vi.mock('../src/domains/settings/settings.repository.js', () => ({
   settingsRepository: {
     resolveRate: () => Promise.resolve(rate),
+    itemPrice: (zoneRateId: string, freightItemId: string) =>
+      Promise.resolve(zoneRateId === ROW ? (itemPrices.get(freightItemId) ?? null) : null),
     findZoneLabel: () => Promise.resolve('Sydney'),
     findAdditionalService: () =>
       Promise.resolve({ code: 'recycling-bags', label: 'Recycling bags', value: '30.00' }),
   },
 }));
+
+const freight = vi.hoisted(() => ({ fake: null as null | { items: Map<string, unknown> } }));
+
+vi.mock('../src/domains/freight-items/freight-item.repository.js', async () => {
+  const { createFakeFreightItemRepository } = await import('./helpers/fake-freight-items.js');
+  const fake = createFakeFreightItemRepository();
+  freight.fake = fake;
+  return { freightItemRepository: fake.repository };
+});
 
 const { pricingService } = await import('../src/domains/settings/pricing.service.js');
 
@@ -46,7 +62,7 @@ function quote(overrides: Partial<Parameters<typeof pricingService.quote>[0]> = 
     zoneId: SYDNEY,
     expectedAreaM2: 823.41,
     bagCount: 0,
-    freightItem: 'plasterboard-bagged',
+    freightItemId: FREIGHT.bagged,
     onDate: '2026-10-22',
     ...overrides,
   });
@@ -62,11 +78,14 @@ beforeEach(() => {
     ratePerM2: '0.16',
     weightChargeKind: 'per-m2',
     fixedWeightCharge: null,
-    hookBin5: '350.00',
-    hookBin10: null,
-    hookBin15: '0.00',
+    zoneRateId: ROW,
     scheduleFrom: '2026-10-01',
   };
+  // 5 m³ offered; 10 m³ not on this card at all; 15 m³ at $0.00.
+  itemPrices = new Map([
+    [FREIGHT.hookBin5, '350.00'],
+    [FREIGHT.hookBin15, '0.00'],
+  ]);
 });
 
 describe('a per-m² zone line', () => {
@@ -80,6 +99,12 @@ describe('a per-m² zone line', () => {
     expect(preview.subtotalExGst).toBe('321.75');
     expect(preview.areaPriced).toBe(true);
     expect(appliedRate).toMatchObject({ weightChargeKind: 'per-m2', weightCharge: null });
+  });
+
+  it('prices hand load the same way — both are the plasterboard rate', async () => {
+    const { preview } = await quote({ freightItemId: FREIGHT.handLoad });
+
+    expect(preview.subtotalExGst).toBe('321.75');
   });
 });
 
@@ -130,42 +155,87 @@ describe('a fixed zone line', () => {
   });
 });
 
-describe('a hook bin', () => {
-  it('charges the service fee plus the bin’s set price for the zone', async () => {
-    const { preview, appliedRate } = await quote({ freightItem: 'hook-bin-5' });
+describe('a set-price item — a hook bin', () => {
+  it('charges the service fee plus the item’s set price for the zone, named on the line', async () => {
+    const { preview, appliedRate } = await quote({ freightItemId: FREIGHT.hookBin5 });
 
     expect(preview.lines.map((line) => [line.code, line.description, line.amount])).toEqual([
       ['service-fee', 'Service fee — Sydney', '190.00'],
-      ['hook-bin', 'Hook bin 5 m³', '350.00'],
+      ['freight-item', 'Hook bin 5 m³', '350.00'],
     ]);
     expect(preview.areaPriced).toBe(false);
-    expect(appliedRate).toMatchObject({ weightChargeKind: 'hook-bin', weightCharge: '350.00' });
+    expect(appliedRate).toMatchObject({ weightChargeKind: 'set-price', weightCharge: '350.00' });
   });
 
-  it('ignores the card’s fixed weight charge — the bin is the second charge', async () => {
+  it('ignores the card’s fixed weight charge — the item is the second charge', async () => {
     rate.weightChargeKind = 'fixed';
     rate.fixedWeightCharge = '112.00';
 
-    const { preview } = await quote({ freightItem: 'hook-bin-5' });
+    const { preview } = await quote({ freightItemId: FREIGHT.hookBin5 });
 
     expect(preview.subtotalExGst).toBe('540.00');
   });
 
-  it('refuses a bin the card does not offer, naming the field', async () => {
-    await expect(quote({ freightItem: 'hook-bin-10' })).rejects.toMatchObject({
+  it('refuses an item the card does not offer, naming the field', async () => {
+    await expect(quote({ freightItemId: FREIGHT.hookBin10 })).rejects.toMatchObject({
       status: 422,
-      issues: [{ path: 'freightItem' }],
+      issues: [{ path: 'freightItemId' }],
     });
   });
 
   /* Matt: *"if they're on the rate card as $0.00, then that's not an option."* */
-  it('treats a $0.00 bin as not offered', async () => {
-    await expect(quote({ freightItem: 'hook-bin-15' })).rejects.toMatchObject({ status: 422 });
+  it('treats a $0.00 item as not offered', async () => {
+    await expect(quote({ freightItemId: FREIGHT.hookBin15 })).rejects.toMatchObject({ status: 422 });
+  });
+});
+
+describe('a freight item the office added (Matt, 2 Nov)', () => {
+  beforeEach(() => {
+    freight.fake?.items.set(SKIP_BIN, {
+      id: SKIP_BIN,
+      name: 'Skip bin 6 m³',
+      pricing: 'set-price',
+      role: null,
+      archived: false,
+    });
+    itemPrices.set(SKIP_BIN, '275.00');
+  });
+
+  it('is priced at its own set price, under its own name', async () => {
+    const { preview } = await quote({ freightItemId: SKIP_BIN });
+
+    expect(preview.lines.at(-1)).toMatchObject({
+      code: 'freight-item',
+      description: 'Skip bin 6 m³',
+      amount: '275.00',
+    });
+    expect(preview.subtotalExGst).toBe('465.00');
+  });
+
+  it('still prices once switched off — a job that has it can be re-priced', async () => {
+    freight.fake?.items.set(SKIP_BIN, {
+      id: SKIP_BIN,
+      name: 'Skip bin 6 m³',
+      pricing: 'set-price',
+      role: null,
+      archived: true,
+    });
+
+    const { preview } = await quote({ freightItemId: SKIP_BIN });
+
+    expect(preview.subtotalExGst).toBe('465.00');
+  });
+
+  it('refuses an item that does not exist, naming the field', async () => {
+    await expect(quote({ freightItemId: '0000000000000000000000dd' })).rejects.toMatchObject({
+      status: 422,
+      issues: [{ path: 'freightItemId' }],
+    });
   });
 });
 
 describe('writing a zone line', () => {
-  it('keeps an older caller working — no kind means per m², no bins', () => {
+  it('keeps an older caller working — no kind means per m², no items', () => {
     const parsed = ZoneRateInputSchema.parse({
       zoneId: SYDNEY,
       serviceCharge: '220.00',
@@ -175,9 +245,7 @@ describe('writing a zone line', () => {
     expect(parsed).toMatchObject({
       weightChargeKind: 'per-m2',
       fixedWeightCharge: null,
-      hookBin5: null,
-      hookBin10: null,
-      hookBin15: null,
+      itemPrices: [],
     });
   });
 
@@ -193,15 +261,30 @@ describe('writing a zone line', () => {
     expect(result.error?.issues[0]?.path).toEqual(['fixedWeightCharge']);
   });
 
-  it('refuses a negative hook-bin price', () => {
+  it('refuses a negative item price', () => {
     expect(
       ZoneRateInputSchema.safeParse({
         zoneId: SYDNEY,
         serviceCharge: '190.00',
         ratePerM2: '0.16',
-        hookBin5: '-10.00',
+        itemPrices: [{ freightItemId: FREIGHT.hookBin5, price: '-10.00' }],
       }).success,
     ).toBe(false);
+  });
+
+  it('refuses the same item priced twice in one zone', () => {
+    const result = ZoneRateInputSchema.safeParse({
+      zoneId: SYDNEY,
+      serviceCharge: '190.00',
+      ratePerM2: '0.16',
+      itemPrices: [
+        { freightItemId: FREIGHT.hookBin5, price: '300.00' },
+        { freightItemId: FREIGHT.hookBin5, price: '350.00' },
+      ],
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0]?.path).toEqual(['itemPrices', 1, 'freightItemId']);
   });
 });
 

@@ -25,8 +25,9 @@ import { fileURLToPath } from 'node:url';
 import { connectMongo, disconnectMongo, isMongoConnected } from '../db/mongo.js';
 import { AccountModel } from '../domains/accounts/account.model.js';
 import { accountService } from '../domains/accounts/account.service.js';
-import { authRepository } from '../domains/auth/auth.repository.js';
+import { migrateBrands } from '../domains/brands/brand.migration.js';
 import { settingsRepository } from '../domains/settings/settings.repository.js';
+import { ensureBrand } from '../domains/brands/brand.seed.js';
 import { DEFAULT_RATE_CARD_ID } from '@plastago/shared';
 import { assertTargetMatchesConnection, parseMigrationCli } from './transvirtual/cli.js';
 import { MigrationReport } from './transvirtual/report.js';
@@ -55,7 +56,7 @@ async function main(): Promise<void> {
     dryRun: cli.dryRun,
   });
 
-  if (!cli.dryRun) await authRepository.seedBrands();
+  if (!cli.dryRun) await migrateBrands();
 
   const defaultZone = await settingsRepository.findZoneBySlug(DEFAULT_ZONE_SLUG);
   if (!defaultZone) {
@@ -120,7 +121,7 @@ async function main(): Promise<void> {
             legalName: name,
             abn,
             accountType: 'builder',
-            brandId: 'plastago',
+            brandId: await ensureBrand('PlastaGo'),
             rateCardId: DEFAULT_RATE_CARD_ID,
             poPolicy: 'not-required',
             captureMode: 'area-only',
@@ -137,7 +138,8 @@ async function main(): Promise<void> {
              * that decision is made, against who has actually been issued one.
              */
             receivesCertificates: false,
-            certificateEmail: '',
+            certificateDelivery: 'email',
+            certificateEmails: [],
           });
           if (status !== 'active') {
             // provision()/accountRepository.create() hardcodes 'active' — see

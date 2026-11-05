@@ -34,6 +34,7 @@ import { useMemo, useState } from 'react';
 import { Controller, useForm, useWatch } from 'react-hook-form';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import * as z from 'zod';
+import { AddressAutocomplete } from '@/components/address-autocomplete';
 import { PlacePicker } from '@/components/place-picker';
 import { useHideSupportBubble } from '@/components/support/use-hide-support-bubble';
 import { usePortalBook, usePortalQuote, usePortalScope } from '@/features/portal/queries';
@@ -167,6 +168,8 @@ export function PortalBookPage() {
    * show the label and the zone back to the person booking.
    */
   const [place, setPlace] = useState<Place | null>(null);
+  /** A picked address in a suburb we do not service — said beside the suburb. */
+  const [unservicedSuburb, setUnservicedSuburb] = useState<string | null>(null);
 
   const today = todayInSydney(now);
   const poRequired = scope.data?.poRequired ?? false;
@@ -184,6 +187,7 @@ export function PortalBookPage() {
     handleSubmit,
     control,
     setError,
+    setValue,
     formState: { errors, isSubmitting },
   } = useForm<FormValues>({
     resolver: zodResolver(FormSchema),
@@ -335,7 +339,8 @@ export function PortalBookPage() {
 
       toast.success(
         `Pickup #${String(created.jobNumber)} booked`,
-        'We will text you when a driver is assigned.',
+        // What actually follows: a notice when the driver sets off (and when it is done).
+        'We will let you know when the driver is on the way.',
       );
       await navigate(`/portal/jobs/${created.id}`);
     } catch (caught) {
@@ -405,21 +410,42 @@ export function PortalBookPage() {
                 )}
               </Field>
 
-              <Field
-                id="book-address"
-                label="Street address"
-                required
-                error={errors.addressLine?.message}
-                className="sm:col-span-2"
-              >
-                {(control) => (
-                  <Input
-                    {...control}
-                    placeholder="e.g. 46 Allambie Circuit"
-                    {...register('addressLine')}
-                  />
+              {/*
+                Google suggestions (Matt, 2 Nov). Picking one fills the street
+                and picks the suburb below; typing still works.
+              */}
+              <Controller
+                control={control}
+                name="addressLine"
+                render={({ field }) => (
+                  <Field
+                    id="book-address"
+                    label="Street address"
+                    required
+                    error={errors.addressLine?.message}
+                    className="sm:col-span-2"
+                  >
+                    {(aria) => (
+                      <AddressAutocomplete
+                        {...aria}
+                        name={field.name}
+                        value={field.value}
+                        onChange={field.onChange}
+                        onBlur={field.onBlur}
+                        placeholder="e.g. 46 Allambie Circuit"
+                        onPick={(address) => {
+                          setValue('addressLine', address.addressLine, { shouldValidate: true });
+                          setPlace(address.place);
+                          setValue('placeId', address.place?.id ?? '', { shouldValidate: true });
+                          setUnservicedSuburb(
+                            address.place ? null : `${address.suburb} ${address.postcode}`,
+                          );
+                        }}
+                      />
+                    )}
+                  </Field>
                 )}
-              </Field>
+              />
             </div>
 
             {/*
@@ -451,7 +477,11 @@ export function PortalBookPage() {
                   label="Suburb"
                   required
                   error={errors.placeId?.message}
-                  hint="Start typing — we only service Sydney, Wollongong and Newcastle."
+                  hint={
+                    unservicedSuburb && !place
+                      ? `That address is in ${unservicedSuburb} — we do not service it yet. Call the office on 1300 395 438.`
+                      : 'Start typing — we only service Sydney, Wollongong and Newcastle.'
+                  }
                 >
                   {(aria) => (
                     <PlacePicker
@@ -459,6 +489,7 @@ export function PortalBookPage() {
                       value={place}
                       onChange={(next) => {
                         setPlace(next);
+                        setUnservicedSuburb(null);
                         field.onChange(next?.id ?? '');
                       }}
                     />

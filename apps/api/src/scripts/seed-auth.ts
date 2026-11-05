@@ -1,9 +1,11 @@
-import { ROLE_LABELS, type BrandId, type Role, type UserStatus } from '@plastago/shared';
+import { ROLE_LABELS, type Role, type UserStatus } from '@plastago/shared';
 import mongoose from 'mongoose';
-import { connectMongo, disconnectMongo, isMongoConnected } from '../db/mongo.js';
+import { connectMongo, disconnectMongo, isMongoConnected, settleModelInit } from '../db/mongo.js';
 import { AccountModel } from '../domains/accounts/account.model.js';
 import { authRepository } from '../domains/auth/auth.repository.js';
 import { UserModel } from '../domains/auth/auth.model.js';
+import { migrateBrands } from '../domains/brands/brand.migration.js';
+import { seedBrandIds, type SeedBrandKey } from '../domains/brands/brand.seed.js';
 import { logger } from '../lib/logger.js';
 
 const log = logger.child({ module: 'seed-auth' });
@@ -32,7 +34,8 @@ interface SeedUser {
   role: Role;
   roles: Role[];
   jobTitle: string;
-  brandIds: BrandId[];
+  /** Seed keys, turned into the brands' real ids at run time. */
+  brandIds: SeedBrandKey[];
   status?: UserStatus;
   /**
    * The customer account this login is scoped to, by code.
@@ -137,9 +140,12 @@ async function main(): Promise<void> {
     throw new Error('Could not reach MongoDB — is it running?');
   }
 
-  await authRepository.createIndexes();
+  // Validators, then brands, then indexes — the order the API boots in. See `index.ts`.
+  await settleModelInit();
   await authRepository.ensureSchemaValidators();
-  await authRepository.seedBrands();
+  await migrateBrands();
+  await authRepository.createIndexes();
+  const brandIds = await seedBrandIds();
   log.info('brands seeded');
 
   for (const seed of SEED_USERS) {
@@ -179,7 +185,7 @@ async function main(): Promise<void> {
           roles: seed.roles,
           status: seed.status ?? 'active',
           jobTitle: seed.jobTitle,
-          brandIds: seed.brandIds,
+          brandIds: seed.brandIds.map((key) => new mongoose.Types.ObjectId(brandIds[key])),
           accountId,
         },
         $setOnInsert: {

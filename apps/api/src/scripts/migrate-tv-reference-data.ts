@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { DEFAULT_RATE_CARD_ID } from '@plastago/shared';
 import { connectMongo, disconnectMongo, isMongoConnected } from '../db/mongo.js';
 import { settingsRepository } from '../domains/settings/settings.repository.js';
+import { ensureBrand } from '../domains/brands/brand.seed.js';
 import { assertTargetMatchesConnection, parseMigrationCli } from './transvirtual/cli.js';
 import { resolveChargeCode } from './transvirtual/charge-code-map.js';
 import { MigrationReport } from './transvirtual/report.js';
@@ -210,7 +211,7 @@ async function main(): Promise<void> {
     {
       id: 'default',
       name: 'Standard',
-      brandId: 'plastago' as const,
+      brandId: await ensureBrand('PlastaGo'),
       showsWeight: false,
       layout: 'standard' as const,
       accentColour: '#1a4d3a',

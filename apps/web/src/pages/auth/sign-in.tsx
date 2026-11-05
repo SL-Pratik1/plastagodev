@@ -1,6 +1,13 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { AuthIdentifierSchema, channelForIdentifier } from '@plastago/shared';
 import {
+  AuthIdentifierSchema,
+  PasswordSignInSchema,
+  ROLE_LABELS,
+  channelForIdentifier,
+  type PasswordSignIn,
+} from '@plastago/shared';
+import {
+  Alert,
   Button,
   Card,
   CardContent,
@@ -10,32 +17,232 @@ import {
   Field,
   Input,
   Spinner,
+  useToast,
 } from '@plastago/ui';
-import { ArrowRightIcon, MailIcon, SmartphoneIcon } from 'lucide-react';
+import { ArrowRightIcon, EyeIcon, EyeOffIcon, MailIcon, SmartphoneIcon } from 'lucide-react';
+import { useState } from 'react';
 import { useForm, useWatch } from 'react-hook-form';
-import { useLocation, useNavigate } from 'react-router';
+import { Link, useLocation, useNavigate } from 'react-router';
 import * as z from 'zod';
+import { CURRENT_SURFACE, leaveForSurface } from '@/config/surfaces';
 import { useAuth } from '@/features/auth/auth-context';
 import { describeAuthError } from '@/features/auth/auth-messages';
+import { signInTarget } from '@/features/auth/route-access';
 
 /**
- * Step 1 of 2 — identify yourself (§9 A1/A2).
+ * Step 1 — who are you (§9 A1/A2), and, for office staff, your password.
  *
+ * ── Two ways in (Matt, 2 Nov) ──────────────────────────────────────────────
+ * Office staff sign in to the console with their email and a PASSWORD, then a
+ * code we email them (*"username and password with an email code 2FA"*).
+ * Customers and drivers keep the code alone. So the console opens on the
+ * password form, with a way across for a customer who has landed there; the
+ * portal and the driver app open on the code form, as they always have. The
+ * development build, which serves every surface, starts on the password form.
+ */
+const STAFF_FIRST = CURRENT_SURFACE === 'admin' || CURRENT_SURFACE === 'all';
+
+export function SignInPage() {
+  const [withCode, setWithCode] = useState(!STAFF_FIRST);
+
+  return withCode ? (
+    <CodeSignIn
+      onUsePassword={
+        STAFF_FIRST
+          ? () => {
+              setWithCode(false);
+            }
+          : undefined
+      }
+    />
+  ) : (
+    <PasswordSignInForm
+      onUseCode={() => {
+        setWithCode(true);
+      }}
+    />
+  );
+}
+
+/* ── Office staff: email + password, then the emailed code ──────────────── */
+
+function PasswordSignInForm({ onUseCode }: { onUseCode: () => void }) {
+  const { signInWithPassword } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const toast = useToast();
+  const [showPassword, setShowPassword] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  // Carried by RequireAuth so a deep link survives the round trip through here.
+  const from = (location.state as { from?: string } | null)?.from;
+
+  const {
+    register,
+    handleSubmit,
+    setError,
+    setValue,
+    formState: { errors, isSubmitting },
+  } = useForm<PasswordSignIn>({
+    resolver: zodResolver(PasswordSignInSchema),
+    defaultValues: { email: '', password: '' },
+    mode: 'onTouched',
+  });
+
+  const onSubmit = async (values: PasswordSignIn) => {
+    setFormError(null);
+    try {
+      const session = await signInWithPassword(values.email, values.password);
+
+      // The usual case: the code is on its way.
+      if (!session) {
+        await navigate('/auth/verify', { state: from ? { from } : null });
+        return;
+      }
+
+      // A PC trusted in the last 7 days — straight in.
+      const destination = signInTarget(session.user.role, from);
+      toast.success(
+        `Signed in as ${session.user.name}`,
+        `${ROLE_LABELS[session.user.role]} · trusted PC, no code needed`,
+      );
+      if (destination.href !== null) {
+        leaveForSurface(destination.href);
+        return;
+      }
+      await navigate(destination.path, { replace: true });
+    } catch (error) {
+      const described = describeAuthError(error);
+      // A wrong password is retyped, not edited.
+      setValue('password', '');
+      if (described.field === 'password') {
+        setError('password', { type: 'server', message: described.message });
+      } else {
+        setFormError(described.message);
+      }
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <Card className="p-1.5 shadow-[0_1px_2px_rgb(16_24_16/0.04),0_12px_32px_-8px_rgb(16_24_16/0.12)]">
+        <CardHeader className="gap-1.5 p-5 pb-4">
+          <CardTitle className="text-xl tracking-tight">Sign in</CardTitle>
+          <CardDescription className="text-[0.9375rem]">
+            Your work email and password, then a code we email you.
+          </CardDescription>
+        </CardHeader>
+
+        <CardContent>
+          <form
+            onSubmit={(event) => void handleSubmit(onSubmit)(event)}
+            className="space-y-5"
+            noValidate
+          >
+            {formError && <Alert variant="destructive">{formError}</Alert>}
+
+            <Field id="email" label="Email" required error={errors.email?.message}>
+              {(aria) => (
+                <Input
+                  {...aria}
+                  {...register('email')}
+                  type="email"
+                  autoComplete="username"
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  placeholder="you@plastago.com.au"
+                  className="h-11 text-[0.9375rem]"
+                />
+              )}
+            </Field>
+
+            <Field id="password" label="Password" required error={errors.password?.message}>
+              {(aria) => (
+                <div className="relative">
+                  <Input
+                    {...aria}
+                    {...register('password')}
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    enterKeyHint="go"
+                    className="h-11 pr-11 text-[0.9375rem]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowPassword((shown) => !shown);
+                    }}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    aria-pressed={showPassword}
+                    className="focus-ring absolute top-1/2 right-1.5 flex size-8 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:text-foreground"
+                  >
+                    {showPassword ? (
+                      <EyeOffIcon className="size-4" aria-hidden />
+                    ) : (
+                      <EyeIcon className="size-4" aria-hidden />
+                    )}
+                  </button>
+                </div>
+              )}
+            </Field>
+
+            <Button type="submit" size="lg" className="w-full" disabled={isSubmitting}>
+              {isSubmitting ? (
+                <>
+                  <Spinner className="text-current" label="Checking your password" />
+                  Checking…
+                </>
+              ) : (
+                <>
+                  Continue
+                  <ArrowRightIcon aria-hidden />
+                </>
+              )}
+            </Button>
+
+            <div className="flex flex-col items-start gap-0.5 border-t border-border pt-3 text-sm">
+              <Link
+                to="/auth/forgot-password"
+                className="focus-ring min-h-11 content-center rounded font-medium text-primary underline-offset-4 hover:underline"
+              >
+                Forgot password, or new here?
+              </Link>
+              <button
+                type="button"
+                onClick={onUseCode}
+                className="focus-ring min-h-11 rounded text-left text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+              >
+                Customer or driver? Use a code
+              </button>
+            </div>
+          </form>
+        </CardContent>
+      </Card>
+
+      <TroubleSigningIn />
+    </div>
+  );
+}
+
+/* ── Customers and drivers: one field, then the code ────────────────────── */
+
+/**
  * ── Why one field for both email and mobile ────────────────────────────────
  * The screen cannot know the user's role yet, and the role is what decides the
- * channel (email for office and customer admins, SMS for site supervisors and
- * drivers). Two tabs would make the user classify themselves before they have
- * been identified — and a supervisor who picks wrong gets a dead end. One field
+ * channel (email for customer admins, SMS for site supervisors and drivers).
+ * Two tabs would make the user classify themselves before they have been
+ * identified — and a supervisor who picks wrong gets a dead end. One field
  * that accepts either, with the channel echoed back live as they type, removes
  * the question entirely.
  *
  * No toast on success: the next screen opens saying "we've texted a code to
  * •••• ••• 678". A toast would repeat, on top of, information already on screen.
  */
-const FormSchema = z.object({ identifier: AuthIdentifierSchema });
-type FormValues = z.infer<typeof FormSchema>;
+const CodeFormSchema = z.object({ identifier: AuthIdentifierSchema });
+type CodeFormValues = z.infer<typeof CodeFormSchema>;
 
-export function SignInPage() {
+function CodeSignIn({ onUsePassword }: { onUsePassword: (() => void) | undefined }) {
   const { requestCode } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
@@ -49,8 +256,8 @@ export function SignInPage() {
     control,
     setError,
     formState: { errors, isSubmitting },
-  } = useForm<FormValues>({
-    resolver: zodResolver(FormSchema),
+  } = useForm<CodeFormValues>({
+    resolver: zodResolver(CodeFormSchema),
     defaultValues: { identifier: '' },
     // Validate when the field is left, then live once it has been touched:
     // errors while someone is still typing their email are just noise.
@@ -70,7 +277,7 @@ export function SignInPage() {
    */
   const typingNumber = /^[\d\s()+-]+$/.test(identifier.trim());
 
-  const onSubmit = async (values: FormValues) => {
+  const onSubmit = async (values: CodeFormValues) => {
     try {
       await requestCode(values.identifier);
       await navigate('/auth/verify', { state: from ? { from } : null });
@@ -113,7 +320,7 @@ export function SignInPage() {
                   ? 'We’ll text your code.'
                   : channel === 'email'
                     ? 'We’ll email your code.'
-                    : 'Office staff use email. Site supervisors and drivers use their mobile.'
+                    : 'Use your email, or your mobile if you work on site.'
               }
             >
               {/* Named `aria` to avoid shadowing `control` from useForm above. */}
@@ -168,19 +375,34 @@ export function SignInPage() {
                 </>
               )}
             </Button>
+
+            {onUsePassword && (
+              <div className="border-t border-border pt-3 text-sm">
+                <button
+                  type="button"
+                  onClick={onUsePassword}
+                  className="focus-ring min-h-11 rounded text-left text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                >
+                  Office staff? Sign in with your password
+                </button>
+              </div>
+            )}
           </form>
         </CardContent>
       </Card>
 
-      <p className="text-center text-xs text-muted-foreground">
-        Trouble signing in? Call the office on{' '}
-        <a
-          href="tel:1300395438"
-          className="font-medium text-foreground underline underline-offset-4"
-        >
-          1300 395 438
-        </a>
-      </p>
+      <TroubleSigningIn />
     </div>
+  );
+}
+
+function TroubleSigningIn() {
+  return (
+    <p className="text-center text-xs text-muted-foreground">
+      Trouble signing in? Call the office on{' '}
+      <a href="tel:1300395438" className="font-medium text-foreground underline underline-offset-4">
+        1300 395 438
+      </a>
+    </p>
   );
 }

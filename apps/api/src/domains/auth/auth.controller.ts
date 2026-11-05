@@ -1,8 +1,15 @@
-import type { OtpRequestSchema, OtpVerifySchema } from '@plastago/shared';
+import type {
+  ForgotPasswordSchema,
+  OtpRequestSchema,
+  OtpVerifySchema,
+  PasswordSignInSchema,
+  SetPasswordSchema,
+} from '@plastago/shared';
 import type { Request, Response } from 'express';
 import type { ValidatedRequest } from '../../middleware/validate.js';
 import { authService, type RequestContext } from './auth.service.js';
-import type { ActiveRoleSchema, OtpResendSchema } from './auth.schemas.js';
+import type { ActiveRoleSchema, OtpResendSchema, PasswordLinkParamsSchema } from './auth.schemas.js';
+import { passwordService } from './password.service.js';
 
 /**
  * Controller layer — HTTP in, HTTP out. No business rules, no Mongoose.
@@ -74,6 +81,43 @@ export const authController = {
   signOut: async (req: Request, res: Response): Promise<void> => {
     const setCookie = await authService.signOut(contextOf(req));
     applySetCookie(res, setCookie);
+    res.status(204).end();
+  },
+
+  /* ── Office staff passwords (Matt, 2 Nov) ──────────────────────────── */
+
+  /** `{ status: 'code-sent', challenge }`, or `{ status: 'signed-in', session }` on a trusted PC. */
+  passwordSignIn: async (
+    req: ValidatedRequest<{ body: typeof PasswordSignInSchema }>,
+    res: Response,
+  ): Promise<void> => {
+    const { result, setCookie } = await passwordService.signIn(req.validated.body, contextOf(req));
+    applySetCookie(res, setCookie);
+    res.status(200).json(result);
+  },
+
+  /** 202 whatever was typed — whether the address is staff is not the form's to say. */
+  forgotPassword: async (
+    req: ValidatedRequest<{ body: typeof ForgotPasswordSchema }>,
+    res: Response,
+  ): Promise<void> => {
+    await passwordService.requestLink(req.validated.body, contextOf(req));
+    res.status(202).end();
+  },
+
+  passwordLinkStatus: async (
+    req: ValidatedRequest<{ params: typeof PasswordLinkParamsSchema }>,
+    res: Response,
+  ): Promise<void> => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json(await passwordService.linkStatus(req.validated.params.token));
+  },
+
+  setPassword: async (
+    req: ValidatedRequest<{ body: typeof SetPasswordSchema }>,
+    res: Response,
+  ): Promise<void> => {
+    await passwordService.setPassword(req.validated.body, contextOf(req));
     res.status(204).end();
   },
 };

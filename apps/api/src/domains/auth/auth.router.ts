@@ -1,4 +1,10 @@
-import { OtpRequestSchema, OtpVerifySchema } from '@plastago/shared';
+import {
+  ForgotPasswordSchema,
+  OtpRequestSchema,
+  OtpVerifySchema,
+  PasswordSignInSchema,
+  SetPasswordSchema,
+} from '@plastago/shared';
 import { Router } from 'express';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { env } from '../../config/env.js';
@@ -7,7 +13,7 @@ import { AppError } from '../../lib/app-error.js';
 import { requireAuth } from '../../middleware/require-auth.js';
 import { validate } from '../../middleware/validate.js';
 import { authController } from './auth.controller.js';
-import { ActiveRoleSchema, OtpResendSchema } from './auth.schemas.js';
+import { ActiveRoleSchema, OtpResendSchema, PasswordLinkParamsSchema } from './auth.schemas.js';
 
 /**
  * Router layer — paths and middleware only. No logic.
@@ -96,3 +102,39 @@ authRouter.post(
 );
 
 authRouter.post('/sign-out', asyncHandler(authController.signOut));
+
+/* ── Office staff passwords (Matt, 2 Nov) ──────────────────────────────── */
+
+/**
+ * Password checks are limited like code checks, per address as well as per
+ * account: the account lock (five wrong in a row) stops a guesser working one
+ * account, and this stops one working through many.
+ */
+authRouter.post(
+  '/password/sign-in',
+  verifyLimiter,
+  validate({ body: PasswordSignInSchema }),
+  asyncHandler(authController.passwordSignIn),
+);
+
+/** Sends an email, so it spends from the same budget as sending a code. */
+authRouter.post(
+  '/password/forgot',
+  sendLimiter,
+  validate({ body: ForgotPasswordSchema }),
+  asyncHandler(authController.forgotPassword),
+);
+
+authRouter.get(
+  '/password/link/:token',
+  verifyLimiter,
+  validate({ params: PasswordLinkParamsSchema }),
+  asyncHandler(authController.passwordLinkStatus),
+);
+
+authRouter.post(
+  '/password/set',
+  verifyLimiter,
+  validate({ body: SetPasswordSchema }),
+  asyncHandler(authController.setPassword),
+);

@@ -1,4 +1,4 @@
-import type { ReportFilters, Role } from '@plastago/shared';
+import type { PickupVolumeFilters, ReportFilters, Role } from '@plastago/shared';
 import { ZONE } from './helpers/fake-settings.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -18,6 +18,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 let created: Array<Record<string, unknown>> = [];
 let issued: Array<{ id: string; issuedTo: string | null; by: string }> = [];
 let scopesSeen: Array<string | null> = [];
+let pickupFiltersSeen: PickupVolumeFilters[] = [];
 let filtersSeen: ReportFilters[] = [];
 
 /** What the repository reports back. Set per test. */
@@ -33,6 +34,9 @@ let issueMatches = true;
 let accountFound = true;
 /** Matt, 21 Oct — whether the account has "Receives certificates" ticked. */
 let receivesCertificates = true;
+/** Matt, 2 Nov — emailed, or portal only, and to whom. */
+let certificateDelivery: 'email' | 'portal' = 'email';
+let certificateEmails: string[] = ['sustainability@clarendon.com.au'];
 
 /** The site, pickup and docket a job-scoped certificate freezes. */
 let jobContext: Record<string, unknown> | null = {
@@ -59,6 +63,32 @@ let sentEmails: Array<{ to: string; subject: string; attachments: number }> = []
 
 vi.mock('../src/domains/reports/report.repository.js', () => ({
   reportRepository: {
+    pickupVolumes: (filters: PickupVolumeFilters) => {
+      pickupFiltersSeen.push(filters);
+      return Promise.resolve({
+        rows: [
+          {
+            jobId: '6ae8723d6d76ba90a4e67e01',
+            jobNumber: 61_338,
+            customer: 'Clarendon Homes (NSW) Pty Ltd',
+            zone: 'Sydney',
+            pickedUpOn: '2026-08-13',
+            jobRef: '29917622/097',
+            address: 'Lot 143 (#8) Chestnut Close',
+            suburb: 'Minmi',
+            areaM2: 1059.4049,
+            // An apportioned share — not a whole kilogram.
+            weightKg: 615.6,
+          },
+        ],
+        truncated: false,
+        byDay: [{ date: '2026-08-13', jobs: 1, weightKg: 615.6 }],
+        byZone: [{ zoneId: ZONE.sydney, label: 'Sydney', jobs: 1, weightKg: 615.6 }],
+        totalJobs: 1,
+        totalAreaM2: 1059.4049,
+        totalWeightKg: 615.6,
+      });
+    },
     volume: (filters: ReportFilters) => {
       filtersSeen.push(filters);
       return Promise.resolve([
@@ -142,37 +172,38 @@ vi.mock('../src/domains/accounts/account.repository.js', () => ({
           ? {
               id: 'acc1',
               name: 'Clarendon Homes',
-              certificateEmail: 'sustainability@clarendon.com.au',
+              // Whose letterhead the certificate prints (2 Nov).
+              brandId: '0000000000000000000000b1',
+              // "ISSUED TO" prints the customer's own address (2 Nov).
+              addressLine: 'Level 2, 40 Darcy Road',
+              suburb: 'Westmead',
+              postcode: '2145',
+              certificateEmails,
               receivesCertificates,
+              certificateDelivery,
             }
           : null,
       ),
   },
 }));
 
+/*
+ * The brand a certificate is issued under. Real enough that the renderer runs
+ * for real in these tests — the PDF is drawn, not stubbed, so a layout change
+ * that throws is caught here.
+ */
+vi.mock('../src/domains/brands/brand.repository.js', async () => {
+  const { createFakeBrandRepository } = await import('./helpers/fake-brands.js');
+  return { brandRepository: createFakeBrandRepository().repository };
+});
+
 vi.mock('../src/domains/settings/settings.repository.js', () => ({
   settingsRepository: {
     get: () =>
       Promise.resolve({
         pricing: { assumedCostPerJob: '100.00' },
-        /*
-         * The branding block a certificate prints. Real enough that the
-         * renderer runs for real in these tests — the PDF is drawn, not
-         * stubbed, so a layout change that throws is caught here.
-         */
+        // Who signs. The letterhead is the brand's now — see the brand mock above.
         invoicing: {
-          logoKey: '',
-          companyName: 'PlastaGo Pty Ltd',
-          companyAbn: '51 824 753 556',
-          companyAddress: '12 Example Rd, Sydney NSW 2000',
-          companyPhone: '1300 395 438',
-          companyEmail: 'info@plastago.com.au',
-          termsText: '',
-          footerText: '',
-          bankBsb: '',
-          bankAccount: '',
-          bankAccountName: '',
-          showGbcaBadge: true,
           certificateSignatureName: 'Matt Ryan',
           certificateSignatureTitle: 'Director',
           certificateSignatureKey: '',
@@ -250,16 +281,20 @@ function certificate(overrides: Record<string, unknown> = {}) {
     state: 'draft',
     accountId: 'acc1',
     accountName: 'Clarendon Homes',
+    accountAddress: 'Level 2, 40 Darcy Road, Westmead 2145',
+    brandId: '0000000000000000000000b1',
     siteName: null,
     jobNumber: null,
+    poNumber: null,
     periodFrom: '2026-09-01',
     periodTo: '2026-09-30',
     jobs: 3,
     areaM2: 2400,
-    tonnesDiverted: 4.3,
+    kgDiverted: 4250,
     weightBasis: 'weighed',
     siteAddress: null,
     collectedOn: null,
+    collectedAt: null,
     docketNumber: null,
     tippedOffAt: null,
     issuedAt: null,
@@ -274,6 +309,7 @@ beforeEach(() => {
   created = [];
   issued = [];
   scopesSeen = [];
+  pickupFiltersSeen = [];
   filtersSeen = [];
   figures = { jobs: 3, areaM2: 2400, weightKg: 4250, siteName: 'Lot 214' };
   certificateExists = false;
@@ -281,11 +317,15 @@ beforeEach(() => {
   issueMatches = true;
   accountFound = true;
   receivesCertificates = true;
+  certificateDelivery = 'email';
+  certificateEmails = ['sustainability@clarendon.com.au'];
   jobContext = {
     jobNumber: 10_482,
     siteName: 'Lot 214',
     siteAddress: '42 Wattle St, Riverstone',
+    poNumber: '79901234/56',
     collectedOn: '2026-09-02',
+    collectedAt: new Date('2026-09-02T05:25:00.000Z'),
     docketNumber: 'WB-884213',
     tippedOffAt: new Date('2026-09-02T15:20:00.000Z'),
   };
@@ -386,6 +426,43 @@ describe('financial (M9.6)', () => {
   });
 });
 
+describe('Pickup Volumes (Matt, 2 Nov)', () => {
+  const pickupFilters = (overrides: Partial<PickupVolumeFilters> = {}): PickupVolumeFilters => ({
+    from: '2026-08-01',
+    to: '2026-08-31',
+    accountIds: ['acc1', 'acc2'],
+    suburb: null,
+    zoneId: null,
+    driverId: null,
+    ...overrides,
+  });
+
+  it('prints whole kilograms and two-decimal m², as Matt’s sheet does', async () => {
+    const report = await reportService.pickupVolumes(pickupFilters(), OFFICE);
+
+    expect(report.rows[0]).toMatchObject({ weightKg: 616, areaM2: 1059.4 });
+    expect(report.byDay[0]?.weightKg).toBe(616);
+    expect(report.byZone[0]?.weightKg).toBe(616);
+    expect(report).toMatchObject({ totalWeightKg: 616, totalAreaM2: 1059.4 });
+  });
+
+  it('passes several customers through for the office', async () => {
+    await reportService.pickupVolumes(pickupFilters(), OFFICE);
+    expect(pickupFiltersSeen[0]?.accountIds).toEqual(['acc1', 'acc2']);
+  });
+
+  it('refuses a period that ends before it starts', async () => {
+    await expect(
+      reportService.pickupVolumes(pickupFilters({ from: '2026-09-01', to: '2026-08-01' }), OFFICE),
+    ).rejects.toMatchObject({ status: 422 });
+  });
+
+  it('keeps a customer to their own account, whatever they ask for', async () => {
+    await reportService.pickupVolumes(pickupFilters({ accountIds: [] }), CUSTOMER);
+    expect(pickupFiltersSeen[0]?.accountIds).toEqual(['acc-mine']);
+  });
+});
+
 describe('a customer cannot widen a report', () => {
   /*
    * ⚠️ A customer supplying somebody else's account id — or none, which is
@@ -427,16 +504,37 @@ describe('⚠️ certificates (M9.5 · F52)', () => {
    * The tonnage is what an auditor checks. It comes from the reconciled
    * weighbridge figure (M4.4), never from the m² used for pricing.
    */
-  it('converts the recovered weight to tonnes', async () => {
-    figures = { jobs: 3, areaM2: 2400, weightKg: 4250, siteName: 'Lot 214' };
+  it('records the recovered weight in whole kilograms, not rounded tonnes (2 Nov)', async () => {
+    figures = { jobs: 3, areaM2: 2400, weightKg: 4250.4, siteName: 'Lot 214' };
 
     await reportService.prepareCertificate(
       { scope: 'account', accountId: 'acc1', from: '2026-09-01', to: '2026-09-30' },
       OFFICE,
     );
 
-    // 4,250 kg → 4.3 t.
-    expect(created[0]?.tonnesDiverted).toBe(4.3);
+    // 4,250 kg — no longer "4.3 t", which hid 50 kg either way.
+    expect(created[0]?.kgDiverted).toBe(4250);
+    expect(created[0]).not.toHaveProperty('tonnesDiverted');
+  });
+
+  it('freezes the brand, the customer’s address, the PO and the collection time (2 Nov)', async () => {
+    await reportService.prepareCertificate(
+      {
+        scope: 'job',
+        accountId: 'acc1',
+        from: '2026-09-02',
+        to: '2026-09-02',
+        jobId: 'job1',
+      },
+      OFFICE,
+    );
+
+    expect(created[0]).toMatchObject({
+      brandId: '0000000000000000000000b1',
+      accountAddress: 'Level 2, 40 Darcy Road, Westmead 2145',
+      poNumber: '79901234/56',
+      collectedAt: new Date('2026-09-02T05:25:00.000Z'),
+    });
   });
 
   /*
@@ -481,7 +579,7 @@ describe('⚠️ certificates (M9.5 · F52)', () => {
     );
 
     expect(created[0]?.areaM2).toBeNull();
-    expect(created[0]?.tonnesDiverted).toBe(3.1);
+    expect(created[0]?.kgDiverted).toBe(3100);
   });
 
   /*
@@ -538,6 +636,39 @@ describe('issuing freezes it', () => {
     await reportService.issueCertificate('cert1', OFFICE);
 
     expect(issued[0]?.issuedTo).toBe('sustainability@clarendon.com.au');
+  });
+
+  /* Matt, 2 Nov — certificate delivery options. */
+  it('emails every address on the list, one email each, and records them all', async () => {
+    certificateEmails = ['esg@clarendon.com.au', 'pm@clarendon.com.au'];
+
+    await reportService.issueCertificate('cert1', OFFICE);
+
+    expect(issued[0]?.issuedTo).toBe('esg@clarendon.com.au, pm@clarendon.com.au');
+    expect(sentEmails.map((email) => email.to)).toEqual([
+      'esg@clarendon.com.au',
+      'pm@clarendon.com.au',
+    ]);
+  });
+
+  it('emails nobody for a PORTAL-ONLY customer, but still produces the PDF', async () => {
+    certificateDelivery = 'portal';
+    storedPdfKey = null;
+
+    await reportService.issueCertificate('cert1', OFFICE);
+
+    expect(issued[0]?.issuedTo).toBeNull();
+    expect(sentEmails).toHaveLength(0);
+    expect(storagePuts).toHaveLength(1);
+  });
+
+  it('emails nobody when the customer does not receive certificates — even issued by hand', async () => {
+    receivesCertificates = false;
+
+    await reportService.issueCertificate('cert1', OFFICE);
+
+    expect(issued[0]?.issuedTo).toBeNull();
+    expect(sentEmails).toHaveLength(0);
   });
 
   /*
@@ -658,7 +789,7 @@ describe('issuing delivers the document', () => {
    * fall back to accounts payable, which is where it goes to be ignored.
    */
   it('issues without emailing when the account has no certificate address', async () => {
-    storedCertificate = certificate({ issuedTo: null });
+    certificateEmails = [];
 
     await reportService.issueCertificate('cert1', OFFICE);
 
@@ -728,6 +859,20 @@ describe('issuing delivers the document', () => {
 
     expect(storagePuts).toHaveLength(0);
     expect(sentEmails).toHaveLength(1);
+  });
+
+  /*
+   * A resend is usually asked for BECAUSE the address changed — sending it to
+   * the one it was issued to would send it where it already went.
+   */
+  it('resends to the customer’s addresses now, not the ones it was issued to', async () => {
+    storedCertificate = certificate({ state: 'issued', issuedTo: 'old@clarendon.com.au' });
+    certificateEmails = ['new@clarendon.com.au', 'esg@clarendon.com.au'];
+
+    const result = await reportService.resendCertificate('cert1', OFFICE);
+
+    expect(sentEmails.map((email) => email.to)).toEqual(['new@clarendon.com.au', 'esg@clarendon.com.au']);
+    expect(result.sentTo).toBe('new@clarendon.com.au, esg@clarendon.com.au');
   });
 });
 

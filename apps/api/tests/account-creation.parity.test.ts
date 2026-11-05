@@ -1,3 +1,4 @@
+import { BRAND } from './helpers/fake-brands.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SEED_ZONES, ZONE } from './helpers/fake-settings.js';
 import type { AccountDraft, LeadConversion, Role } from '@plastago/shared';
@@ -86,6 +87,12 @@ vi.mock('../src/domains/users/user.repository.js', () => ({
   },
 }));
 
+// Brands are records now (2 Nov): creating an account checks its brand exists and trades.
+vi.mock('../src/domains/brands/brand.repository.js', async () => {
+  const { createFakeBrandRepository } = await import('./helpers/fake-brands.js');
+  return { brandRepository: createFakeBrandRepository().repository };
+});
+
 vi.mock('../src/domains/settings/settings.repository.js', () => ({
   settingsRepository: {
     findRateCard: (id: string) =>
@@ -141,7 +148,7 @@ const TERMS = {
   legalName: 'Acme Plastering Pty Ltd',
   abn: '12345678901',
   accountType: 'contractor',
-  brandId: 'plastago',
+  brandId: BRAND.plastago,
   rateCardId: 'tier-1',
   poPolicy: 'required-before-invoice',
   captureMode: 'area-and-weight',
@@ -152,11 +159,11 @@ const TERMS = {
 } as const;
 
 function directDraft(overrides: Partial<AccountDraft> = {}): AccountDraft {
-  return { ...TERMS, notes: '', sendInvitation: false, receivesCertificates: false, certificateEmail: '', ...overrides };
+  return { ...TERMS, notes: '', sendInvitation: false, receivesCertificates: false, certificateDelivery: 'email', certificateEmails: [], ...overrides };
 }
 
 function conversion(overrides: Partial<LeadConversion> = {}): LeadConversion {
-  return { ...TERMS, notes: '', sendInvitation: false, receivesCertificates: false, certificateEmail: '', ...overrides };
+  return { ...TERMS, notes: '', sendInvitation: false, receivesCertificates: false, certificateDelivery: 'email', certificateEmails: [], ...overrides };
 }
 
 beforeEach(() => {
@@ -198,6 +205,20 @@ describe('both doors into the customer list', () => {
     expect(exclude(converted as Record<string, unknown>)).toEqual(
       exclude(typedIn as Record<string, unknown>),
     );
+  });
+
+  // Matt, 2 Nov — certificate delivery and several addresses, through both doors.
+  it('write the same certificate delivery and addresses', async () => {
+    const certificates = {
+      receivesCertificates: true,
+      certificateDelivery: 'portal' as const,
+      certificateEmails: ['esg@acme.com.au', 'site@acme.com.au'],
+    };
+    await accountService.create(directDraft(certificates));
+    await leadService.convert(LEAD_ID, conversion(certificates), OPERATIONS);
+
+    expect(accountsCreated).toHaveLength(2);
+    for (const row of accountsCreated) expect(row).toMatchObject(certificates);
   });
 
   /*

@@ -12,7 +12,6 @@ import {
   useToast,
 } from '@plastago/ui';
 import {
-  CheckIcon,
   ChevronDownIcon,
   LogOutIcon,
   MenuIcon,
@@ -30,13 +29,6 @@ import { SessionExpiry } from '@/features/auth/session-expiry';
 import { SortdWidget } from '@/components/support/sortd-widget';
 import { ThemeToggle } from '@/components/theme/theme-toggle';
 import { OfflineBanner } from '@/components/offline/offline-banner';
-import {
-  ALL_BRANDS,
-  BRAND_STORAGE_KEY,
-  brandName,
-  brandsFor,
-  type BrandSelection,
-} from '@/config/brands';
 import { visibleNav, type NavGroup } from '@/config/navigation';
 import { useAuth, useCurrentUser } from '@/features/auth/auth-context';
 import { switchLabel, useRoleSwitch } from '@/features/auth/use-role-switch';
@@ -73,21 +65,14 @@ export function AdminShell() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [signOutOpen, setSignOutOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
-  const [brand, setBrand] = useState<BrandSelection>(() => readBrand());
 
   const groups = visibleNav(can);
-  const availableBrands = brandsFor(user.brandIds);
 
   const toggleCollapsed = () => {
     setCollapsed((current) => {
       writeCollapsed(!current);
       return !current;
     });
-  };
-
-  const chooseBrand = (next: BrandSelection) => {
-    setBrand(next);
-    writeBrand(next);
   };
 
   const confirmSignOut = async () => {
@@ -199,50 +184,11 @@ export function AdminShell() {
           <BrandMark className="h-5 lg:hidden" />
 
           {/*
-            Brand switcher (M1.1). Brand is a dimension on accounts, jobs,
-            invoices and templates — not a setting — so which brand you are
-            looking at has to be visible at all times, not buried in a filter.
-            Hidden when the user only has one, because then it is not a choice.
+            There is no brand switcher here any more (2 Nov). It remembered a
+            choice that no list ever read, and once real brands made it appear
+            it looked like a filter that did nothing — so it was removed rather
+            than left to mislead. Brands are managed in Settings → Brands.
           */}
-          {availableBrands.length > 1 && (
-            <Menu
-              align="start"
-              triggerLabel="Change brand"
-              triggerClassName="hidden items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm font-medium transition-colors hover:bg-muted sm:flex"
-              trigger={
-                <>
-                  <span className="text-muted-foreground">Brand</span>
-                  <span>{brandName(brand)}</span>
-                  <ChevronDownIcon aria-hidden className="size-3.5 text-muted-foreground" />
-                </>
-              }
-            >
-              <MenuLabel>Viewing</MenuLabel>
-              <MenuItem
-                icon={brand === ALL_BRANDS ? CheckIcon : undefined}
-                onSelect={() => {
-                  chooseBrand(ALL_BRANDS);
-                }}
-              >
-                All brands
-              </MenuItem>
-              <MenuSeparator />
-              {availableBrands.map((option) => (
-                <MenuItem
-                  key={option.id}
-                  icon={brand === option.id ? CheckIcon : undefined}
-                  onSelect={() => {
-                    chooseBrand(option.id);
-                  }}
-                >
-                  {option.name}
-                  {option.status === 'planned' && (
-                    <span className="ml-1 text-xs text-muted-foreground">(planned)</span>
-                  )}
-                </MenuItem>
-              ))}
-            </Menu>
-          )}
 
           <div className="ml-auto flex items-center gap-1">
             {/*
@@ -494,21 +440,5 @@ function writeCollapsed(value: boolean): void {
     window.localStorage.setItem(COLLAPSE_KEY, String(value));
   } catch {
     // Preference is lost on reload; the console still works.
-  }
-}
-
-function readBrand(): BrandSelection {
-  try {
-    return window.localStorage.getItem(BRAND_STORAGE_KEY) ?? ALL_BRANDS;
-  } catch {
-    return ALL_BRANDS;
-  }
-}
-
-function writeBrand(value: BrandSelection): void {
-  try {
-    window.localStorage.setItem(BRAND_STORAGE_KEY, value);
-  } catch {
-    // As above.
   }
 }

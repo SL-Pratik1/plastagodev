@@ -1,10 +1,8 @@
 import {
-  BRAND_IDS,
   CHARGE_APPROVAL_STATES,
   CHARGE_CODES,
   CHARGE_SOURCES,
   COMMENT_VISIBILITIES,
-  FREIGHT_ITEMS,
   JOB_STATUSES,
   LOAD_TYPES,
   SERVICE_LEVELS,
@@ -79,7 +77,7 @@ const jobSchema = new Schema(
     /** Frozen copy, so the grid renders without a join and history stays true. */
     accountName: { type: String, required: true, trim: true },
     /** REFERENCE → `brands._id`. Which letterhead the invoice carries. */
-    brandId: { type: String, required: true, enum: BRAND_IDS, ref: 'Brand' },
+    brandId: { type: Schema.Types.ObjectId, required: true, ref: 'Brand' },
 
     /**
      * The builder on site, as a NAME (M1.2).
@@ -307,7 +305,11 @@ const jobSchema = new Schema(
      * means the driver answered the question, not that a scale was involved.
      */
     weightsRecordedAt: { type: Date, default: null },
-    freightItem: { type: String, required: true, enum: FREIGHT_ITEMS },
+    /**
+     * REFERENCE → `freightitems._id` — what is being collected (Matt, 2 Nov).
+     * Was a fixed text value; `freight-item.migration.ts` converted every job.
+     */
+    freightItemId: { type: Schema.Types.ObjectId, required: true, ref: 'FreightItem' },
 
     /* ── Money. `Decimal128`, never a float (§6A.10 #1). ─────────────── */
     totalExGst: { type: Schema.Types.Decimal128, required: true },
@@ -354,12 +356,13 @@ const jobSchema = new Schema(
           ratePerM2: { type: Schema.Types.Decimal128, required: true },
           /**
            * What priced the second charge — m² × rate, the card's fixed weight
-           * charge, or a hook bin's set price — and that flat amount. A job
-           * priced before fixed pricing existed reads as `per-m2`.
+           * charge, or a set-price freight item's price (`hook-bin` on jobs
+           * priced before 3 Nov) — and that flat amount. A job priced before
+           * fixed pricing existed reads as `per-m2`.
            */
           weightChargeKind: {
             type: String,
-            enum: ['per-m2', 'fixed', 'hook-bin'],
+            enum: ['per-m2', 'fixed', 'hook-bin', 'set-price'],
             default: 'per-m2',
           },
           weightCharge: { type: Schema.Types.Decimal128, default: null },

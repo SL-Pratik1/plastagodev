@@ -1058,6 +1058,7 @@ export const queueRepository = {
         return {
           id: row._id.toHexString(),
           invoiceNumber: row.invoiceNumber,
+          brandId: row.brandId.toString(),
           jobId: row.jobId ? row.jobId.toHexString() : '',
           jobNumber: row.jobNumber ?? 0,
           accountId: row.accountId.toHexString(),
@@ -1091,6 +1092,8 @@ export const queueRepository = {
     Array<{
       id: string;
       invoiceNumber: number;
+      /** Whose prefix the reminder quotes the number with. */
+      brandId: string;
       accountId: string;
       accountName: string;
       jobId: string | null;
@@ -1162,6 +1165,7 @@ export const queueRepository = {
       return {
         id: row._id.toHexString(),
         invoiceNumber: row.invoiceNumber,
+        brandId: row.brandId.toString(),
         accountId: row.accountId.toHexString(),
         accountName: row.accountName,
         jobId: row.jobId ? row.jobId.toHexString() : null,
@@ -1263,6 +1267,7 @@ interface RawApprovalRow {
 interface RawAwaitingPoRow {
   _id: mongoose.Types.ObjectId;
   invoiceNumber: number;
+  brandId: mongoose.Types.ObjectId;
   accountId: mongoose.Types.ObjectId;
   accountName: string;
   jobId: mongoose.Types.ObjectId | null;
@@ -1284,7 +1289,7 @@ function toFutileItem(
     id: row._id.toHexString(),
     jobId: row.job._id.toHexString(),
     jobNumber: row.job.jobNumber,
-    brandId: row.job.brandId,
+    brandId: String(row.job.brandId),
     accountId: row.job.accountId.toHexString(),
     accountName: row.job.accountName,
     builderName: row.job.builderName,

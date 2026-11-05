@@ -19,6 +19,32 @@ export const SearchPlacesQuerySchema = z
   .object({ q: z.string().trim().max(80).optional().default('') })
   .meta({ id: 'SearchPlacesQuery' });
 
+/**
+ * The browser's id for one person typing one address — Google bills the
+ * keystrokes and the final lookup as ONE session when they share it.
+ */
+const AddressSessionSchema = z.uuid('A fresh session id is needed');
+
+/**
+ * Street address suggestions (Matt, 2 Nov). Three characters before asking
+ * Google anything: fewer matches half the country and still costs a request.
+ */
+export const AddressSuggestQuerySchema = z
+  .object({
+    q: z.string().trim().min(3, 'Type at least 3 characters').max(120),
+    session: AddressSessionSchema,
+  })
+  .meta({ id: 'AddressSuggestQuery' });
+
+/** Google's id for a suggestion — letters, digits, `-` and `_`, nothing to inject. */
+export const AddressIdParamsSchema = z
+  .object({ id: z.string().min(1).max(512).regex(/^[A-Za-z0-9_-]+$/, 'Not an address id') })
+  .meta({ id: 'AddressIdParams' });
+
+export const AddressSessionQuerySchema = z
+  .object({ session: AddressSessionSchema })
+  .meta({ id: 'AddressSessionQuery' });
+
 /** One suburb, by id, for the admin routes. */
 export const PlaceIdParamsSchema = z
   .object({ id: ObjectIdSchema })

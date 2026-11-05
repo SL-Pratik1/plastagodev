@@ -17,6 +17,7 @@ import { centsToMoney, moneyToCents } from '../../lib/money.js';
 import { withTransaction } from '../../lib/transaction.js';
 import { buildInvoiceEmail } from '../../integrations/notice-messages.js';
 import { accountRepository } from '../accounts/account.repository.js';
+import { brandRepository } from '../brands/brand.repository.js';
 import { notificationRepository } from '../notifications/notification.repository.js';
 import { notificationService } from '../notifications/notification.service.js';
 import { outboundService } from '../notifications/outbound.service.js';
@@ -88,24 +89,43 @@ const INVOICE_EMAIL_EVENT = 'invoice-sent';
 const RESEND_GAP_MS = 60_000;
 
 /**
- * Why invoices cannot go out yet, or null when they can.
+ * Why invoices on these brands cannot go out yet, or null when they can.
  *
- * A tax invoice must name the supplier and show their ABN. With Settings →
- * Invoicing → Your business left empty, the PDF's FROM box printed blank and
- * still went to the customer.
+ * A tax invoice must name the supplier and show their ABN. With a brand's
+ * company name or ABN left empty, the PDF's FROM box printed blank and still
+ * went to the customer. Checked per BRAND (2 Nov): PlastaGo being complete says
+ * nothing about EasyLift.
  */
-async function businessDetailsProblem(): Promise<string | null> {
-  const { invoicing } = await settingsRepository.get();
-  const missing = [
-    invoicing.companyName.trim() === '' ? 'company name' : null,
-    invoicing.companyAbn.trim() === '' ? 'ABN' : null,
-  ].filter((item): item is string => item !== null);
-  if (missing.length === 0) return null;
-  return `Add your ${missing.join(' and ')} under Settings → Invoicing → Your business first — a tax invoice must show them.`;
+async function businessDetailsProblem(brandIds: readonly string[]): Promise<string | null> {
+  const letterheads = await brandRepository.findLetterheads(brandIds);
+
+  for (const id of new Set(brandIds)) {
+    const brand = letterheads.get(id);
+    if (!brand) return 'The brand on this invoice no longer exists — check Settings → Brands.';
+
+    const missing = [
+      brand.companyName.trim() === '' ? 'company name' : null,
+      brand.abn.trim() === '' ? 'ABN' : null,
+    ].filter((item): item is string => item !== null);
+
+    if (missing.length > 0) {
+      return `Add the ${missing.join(' and ')} for ${brand.name} under Settings → Brands first — a tax invoice must show them.`;
+    }
+  }
+  return null;
 }
 
-async function assertBusinessDetails(): Promise<void> {
-  const problem = await businessDetailsProblem();
+/**
+ * A brand's default payment days — what an invoice falls back to when its
+ * customer has none of its own. Seven, the schema default, if the brand is
+ * somehow gone: a due date is required and a guess here is visible and fixable.
+ */
+async function brandTermsDays(brandId: string): Promise<number> {
+  return (await brandRepository.findLetterhead(brandId))?.paymentTermsDays ?? 7;
+}
+
+async function assertBusinessDetails(brandIds: readonly string[]): Promise<void> {
+  const problem = await businessDetailsProblem(brandIds);
   if (problem !== null) throw AppError.conflict(problem);
 }
 
@@ -229,14 +249,14 @@ export const invoiceService = {
 
       // Raised, but not sent, while the PDF would print a blank FROM — a tax
       // invoice with no supplier or ABN. The office is told once, per job.
-      const missingDetails = await businessDetailsProblem();
+      const missingDetails = await businessDetailsProblem([job.brandId]);
       if (missingDetails !== null) {
         await notificationService.notifyOffice({
           category: 'invoice',
           severity: 'action',
           title: `Job #${String(job.jobNumber)} was invoiced but not sent`,
           body: `${missingDetails} Then open the invoice and press Send invoice.`,
-          href: '/admin/settings?tab=invoicing&section=business',
+          href: '/admin/settings?tab=brands',
           subjectKey: `auto-invoice-no-business:${jobId}`,
           jobId,
           jobNumber: job.jobNumber,
@@ -312,7 +332,7 @@ export const invoiceService = {
       );
     }
 
-    await assertBusinessDetails();
+    await assertBusinessDetails([invoice.brandId]);
 
     // A double click (or two people at once) emailed the customer twice, a
     // millisecond apart. The first press wins; the next minute is refused.
@@ -497,7 +517,7 @@ export const invoiceService = {
   async send(ids: readonly string[], caller: Caller): Promise<number> {
     assertFinance(caller);
     if (ids.length === 0) throw AppError.validation('Select at least one invoice');
-    await assertBusinessDetails();
+    await assertBusinessDetails(await invoiceRepository.brandIdsOf(ids, scopeFor(caller)));
 
     const { changed } = await deliverInvoices(ids, caller);
 
@@ -823,7 +843,7 @@ async function billJob(job: BillableJob): Promise<BillingOutcome> {
   }
 
   const issuedOn = today();
-  const termsDays = account.paymentTermsDays || settings.invoicing.defaultPaymentTermsDays;
+  const termsDays = account.paymentTermsDays || (await brandTermsDays(account.brandId));
   const invoices: RaisedInvoice[] = [];
   let changed = false;
 
@@ -1117,12 +1137,12 @@ async function deliverInvoices(
       // An undated invoice (imported, or seeded) is dated as it goes out, so the
       // customer's copy never has blank ISSUED and DUE boxes.
       if (invoice.issuedOn === null) {
-        const [account, settings] = await Promise.all([
+        const [account, brandDays] = await Promise.all([
           accountRepository.findById(invoice.accountId, { accountId: null }),
-          settingsRepository.get(),
+          brandTermsDays(invoice.brandId),
         ]);
         const issuedOn = today();
-        const termsDays = account?.paymentTermsDays || settings.invoicing.defaultPaymentTermsDays;
+        const termsDays = account?.paymentTermsDays || brandDays;
         await invoiceRepository.ensureIssueDates(id, issuedOn, addDays(issuedOn, termsDays));
         invoice = (await invoiceRepository.findById(id, scopeFor(caller))) ?? invoice;
       }
@@ -1210,7 +1230,7 @@ async function downloadFor(
        * downloads and the copy the customer received are one document with one
        * name rather than two files that have to be reconciled.
        */
-      fileName: `Invoice ${context.invoiceNumberPrefix}${String(invoice.invoiceNumber)}.pdf`,
+      fileName: `Invoice ${await invoiceRenderService.numberLabel(invoice, context)}.pdf`,
       url: await getStorage().presignDownload(key),
     };
   } catch (error) {
@@ -1261,7 +1281,7 @@ async function emailInvoice(invoice: Invoice, options: { resend: boolean }): Pro
   const renderContext = await invoiceRenderService.context();
 
   // The number exactly as the attached PDF prints it, from the same context.
-  const invoiceNumber = `${renderContext.invoiceNumberPrefix}${String(invoice.invoiceNumber)}`;
+  const invoiceNumber = await invoiceRenderService.numberLabel(invoice, renderContext);
 
   const context = {
     accountName: invoice.accountName,

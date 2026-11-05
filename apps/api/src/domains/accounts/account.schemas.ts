@@ -1,7 +1,6 @@
 import {
   ACCOUNT_STATUSES,
   ACCOUNT_TYPES,
-  BRAND_IDS,
   CAPTURE_MODES,
   ObjectIdSchema,
   PageQuerySchema,
@@ -34,7 +33,7 @@ export const AccountIdParamsSchema = z
 export const ListAccountsQuerySchema = PageQuerySchema.extend({
   status: z.enum(ACCOUNT_STATUSES).optional(),
   accountType: z.enum(ACCOUNT_TYPES).optional(),
-  brandId: z.enum(BRAND_IDS).optional(),
+  brandId: ObjectIdSchema.optional(),
   // A filter facet, so the shape is validated but membership is not: the set of
   // cards is runtime data now, and an unknown id simply matches nothing.
   rateCardId: RateCardIdSchema.optional(),

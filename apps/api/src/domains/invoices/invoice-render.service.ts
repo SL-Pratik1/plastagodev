@@ -4,7 +4,9 @@ import { logger } from '../../lib/logger.js';
 import { renderInvoicePdf } from '../../integrations/invoice-pdf.js';
 import { buildKey, getStorage } from '../../integrations/storage.js';
 import { accountRepository } from '../accounts/account.repository.js';
+import { brandRepository, type BrandLetterhead } from '../brands/brand.repository.js';
 import { jobRepository } from '../jobs/job.repository.js';
+import { photoLinkService } from '../photo-links/photo-link.service.js';
 import { settingsRepository } from '../settings/settings.repository.js';
 import { invoiceRepository } from './invoice.repository.js';
 
@@ -14,43 +16,60 @@ const log = logger.child({ module: 'invoice-render' });
  * Producing the invoice PDF (M7.5, M7.6).
  *
  * ── Why this is its own service ───────────────────────────────────────────
- * Rendering needs four domains — the invoice, the account that names a
- * template, the settings that hold the branding, and the job that supplies the
- * site for the detailed layout. Putting that gathering inside `invoiceService`
- * would give the invoice domain a reason to import settings, accounts and jobs
- * for a concern none of them share; putting it inside the renderer would make
- * a drawing module perform I/O.
+ * Rendering needs five domains — the invoice, the account that names a
+ * template, the brand whose letterhead it prints, the settings that hold the
+ * templates, and the job that supplies the site for the detailed layout.
+ * Putting that gathering inside `invoiceService` would give the invoice domain
+ * a reason to import all of them for a concern none of them share; putting it
+ * inside the renderer would make a drawing module perform I/O.
  *
  * So this is the seam: it READS from everywhere, hands the renderer a flat
  * snapshot, and writes back exactly one thing — the storage key.
  */
 
-/** Cached for a batch, because fifty invoices share one set of branding. */
-interface RenderContext {
-  branding: Awaited<ReturnType<typeof settingsRepository.get>>['invoicing'];
+/** One brand's letterhead, ready to draw: the record, its prefix and its image bytes. */
+export interface BrandBranding {
+  letterhead: BrandLetterhead;
+  /** "PGE-", or "" for bare numbers. */
   invoiceNumberPrefix: string;
   logo: Uint8Array | null;
+  /** This year's GBCA badge — read only while the brand has it switched on. */
+  gbcaBadge: Uint8Array | null;
+}
+
+/**
+ * Shared by a batch of renders.
+ *
+ * ⚠️ One entry PER BRAND, filled on first use. The logo is a storage round
+ * trip, and fifty invoices on the same brand must read it once, not fifty
+ * times — the difference between a bulk send that finishes and one that times
+ * out. Promises are cached rather than results, so two invoices on one brand
+ * rendered concurrently still share a single read.
+ */
+export interface RenderContext {
+  brands: Map<string, Promise<BrandBranding | null>>;
 }
 
 export const invoiceRenderService = {
-  /**
-   * Build the context a batch of renders shares.
-   *
-   * ⚠️ Fetched ONCE per batch, not per invoice. The logo in particular is a
-   * storage round trip, and doing it fifty times to draw the same image fifty
-   * times is the difference between a bulk render that finishes and one that
-   * times out.
-   */
-  async context(): Promise<RenderContext> {
-    const settings = await settingsRepository.get();
-    const branding = settings.invoicing;
+  /** A fresh, empty context for one batch. */
+  context(): Promise<RenderContext> {
+    return Promise.resolve({ brands: new Map() });
+  },
 
-    return {
-      branding,
-      invoiceNumberPrefix:
-        branding.invoiceNumberPrefix === '' ? '' : `${branding.invoiceNumberPrefix}-`,
-      logo: await loadLogo(branding.logoKey),
-    };
+  /** One brand's letterhead outside a batch — the template preview. */
+  async brandingFor(brandId: string): Promise<BrandBranding | null> {
+    return loadBranding(brandId);
+  },
+
+  /**
+   * The invoice number exactly as its PDF prints it — "PGE-104312".
+   *
+   * Through the same cached brand the PDF is drawn from, so the email subject
+   * and the attachment name can never disagree with the document.
+   */
+  async numberLabel(invoice: Invoice, context: RenderContext): Promise<string> {
+    const branding = await brandingIn(context, invoice.brandId);
+    return `${branding?.invoiceNumberPrefix ?? ''}${String(invoice.invoiceNumber)}`;
   },
 
   /**
@@ -76,18 +95,31 @@ export const invoiceRenderService = {
        * went out on the wrong letterhead is not recallable.
        */
       throw AppError.dependencyUnavailable(
-        `No invoice template is configured for ${invoice.brandId}. Add one in Settings before sending.`,
+        'No invoice template is configured for this brand. Add one in Settings before sending.',
       );
     }
 
-    const jobContext = await loadJobContext(invoice.jobId);
+    const [branding, jobContext, photoLink] = await Promise.all([
+      brandingIn(context, invoice.brandId),
+      loadJobContext(invoice.jobId),
+      loadPhotoLink(invoice),
+    ]);
+
+    if (!branding) {
+      // A brand is never deleted, so this is a hand-edited database — refuse rather than guess a letterhead.
+      throw AppError.dependencyUnavailable(
+        'The brand this invoice belongs to no longer exists. Check Settings → Brands.',
+      );
+    }
 
     const pdf = await renderInvoicePdf({
       invoice,
       template,
-      branding: context.branding,
-      invoiceNumberPrefix: context.invoiceNumberPrefix,
-      logo: context.logo,
+      branding: branding.letterhead,
+      invoiceNumberPrefix: branding.invoiceNumberPrefix,
+      logo: branding.logo,
+      gbcaBadge: branding.gbcaBadge,
+      photoLink,
       jobContext,
     });
 
@@ -144,6 +176,49 @@ export const invoiceRenderService = {
     }
   },
 };
+
+/** The cached branding for one brand in this batch, loading it on first use. */
+function brandingIn(context: RenderContext, brandId: string): Promise<BrandBranding | null> {
+  let entry = context.brands.get(brandId);
+  if (!entry) {
+    entry = loadBranding(brandId);
+    context.brands.set(brandId, entry);
+  }
+  return entry;
+}
+
+async function loadBranding(brandId: string): Promise<BrandBranding | null> {
+  const letterhead = await brandRepository.findLetterhead(brandId);
+  if (!letterhead) return null;
+
+  const [logo, gbcaBadge] = await Promise.all([
+    loadLogo(letterhead.logoKey),
+    // Not read at all while switched off — nothing would print it.
+    letterhead.showGbcaBadge ? loadLogo(letterhead.gbcaBadgeKey) : Promise.resolve(null),
+  ]);
+
+  return {
+    letterhead,
+    invoiceNumberPrefix: letterhead.invoicePrefix === '' ? '' : `${letterhead.invoicePrefix}-`,
+    logo,
+    gbcaBadge,
+  };
+}
+
+/**
+ * The public link to the job's photos (Matt, 2 Nov), or null for an invoice
+ * with no job. Never fatal: an invoice that cannot carry its photo link still
+ * goes out — the photos are a courtesy, the invoice is not.
+ */
+async function loadPhotoLink(invoice: Invoice): Promise<string | null> {
+  if (invoice.jobId === null) return null;
+  try {
+    return await photoLinkService.urlForJob(invoice.jobId);
+  } catch (error) {
+    log.warn({ err: error, invoiceId: invoice.id }, 'photo link unavailable — printing without it');
+    return null;
+  }
+}
 
 /** The logo bytes, or null where there is none or it cannot be read. */
 async function loadLogo(key: string): Promise<Uint8Array | null> {

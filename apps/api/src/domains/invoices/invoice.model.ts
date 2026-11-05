@@ -1,4 +1,4 @@
-import { BRAND_IDS, INVOICE_KINDS, INVOICE_STATUSES, XERO_SYNC_STATES } from '@plastago/shared';
+import { INVOICE_KINDS, INVOICE_STATUSES, XERO_SYNC_STATES } from '@plastago/shared';
 import { Schema, model } from 'mongoose';
 
 export const INVOICES_COLLECTION = 'invoices';
@@ -42,7 +42,7 @@ const invoiceSchema = new Schema(
     /** Frozen copy, so the grid renders without a join and history stays true. */
     accountName: { type: String, required: true, trim: true },
     /** REFERENCE → `brands._id`. Which letterhead and bank details print. */
-    brandId: { type: String, required: true, enum: BRAND_IDS, ref: 'Brand' },
+    brandId: { type: Schema.Types.ObjectId, required: true, ref: 'Brand' },
     /**
      * REFERENCE → `jobs._id`. Null only for an invoice not raised from a job,
      * which does not happen today but is not worth forbidding in the schema.

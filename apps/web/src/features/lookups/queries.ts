@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { queryKeys } from '@/lib/query-keys';
 import type { ZoneOption } from '@/services/types';
 import { useServices } from '@/services/services-context';
@@ -105,5 +105,46 @@ export function usePlaceOptions(query: string) {
     queryKey: queryKeys.lookups.places(query),
     queryFn: () => lookups.places(query),
     ...REFERENCE_CACHE,
+  });
+}
+
+/** Fewer characters match half the country and still cost a Google request. */
+export const ADDRESS_MIN_CHARACTERS = 3;
+
+/**
+ * Set once the server says no address service is configured. The server's
+ * setting does not change while a tab is open, so nothing asks again.
+ */
+let addressServiceOff = false;
+
+/**
+ * Street address suggestions while typing (Matt, 2 Nov).
+ *
+ * The previous list stays up while the next loads, so the dropdown does not
+ * flash empty on every keystroke. Not retried: by the time a retry lands the
+ * person has typed on, and the box works without suggestions anyway.
+ */
+export function useAddressSuggestions(query: string, session: string, enabled: boolean) {
+  const { lookups } = useServices();
+  const term = query.trim();
+  return useQuery({
+    queryKey: queryKeys.lookups.addresses(term),
+    queryFn: async () => {
+      const result = await lookups.addressSuggestions(term, session);
+      if (!result.available) addressServiceOff = true;
+      return result;
+    },
+    enabled: enabled && !addressServiceOff && term.length >= ADDRESS_MIN_CHARACTERS,
+    placeholderData: keepPreviousData,
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  });
+}
+
+/** A picked suggestion, looked up into the pieces the booking form holds. */
+export function useAddressLookup() {
+  const { lookups } = useServices();
+  return useMutation({
+    mutationFn: ({ id, session }: { id: string; session: string }) => lookups.address(id, session),
   });
 }

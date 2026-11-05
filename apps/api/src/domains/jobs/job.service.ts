@@ -31,6 +31,7 @@ import { accountRepository } from '../accounts/account.repository.js';
 // A run completes once its last stop is finished (21 Oct) — cancelled or released.
 import { runRepository } from '../dispatch/run.repository.js';
 import { placeService } from '../places/place.service.js';
+import { freightItemService } from '../freight-items/freight-item.service.js';
 import {
   purchaseOrderRepository,
   type BookablePurchaseOrder,
@@ -278,7 +279,7 @@ export const jobService = {
       zoneId: place.zoneId,
       expectedAreaM2: quantities.expectedAreaM2,
       bagCount: quantities.bagCount,
-      freightItem: draft.freightItem,
+      freightItemId: draft.freightItemId,
       // M6.2 — the SAME date `create` below prices on, so the estimate the
       // office reads out cannot differ from the job that gets saved.
       onDate: draft.readyDate,
@@ -341,7 +342,7 @@ export const jobService = {
         purchaseOrderId: null,
         readyDate: newReadyDate,
         serviceLevel: original.serviceLevel,
-        freightItem: original.freightItem,
+        freightItemId: original.freightItemId,
         expectedAreaM2: original.expectedAreaM2 ?? 0,
         bagCount: original.bagCount,
         notes: original.notes,
@@ -413,7 +414,7 @@ export const jobService = {
       zoneId: job.zoneId,
       expectedAreaM2: job.expectedAreaM2,
       bagCount: job.bagCount,
-      freightItem: job.freightItem,
+      freightItemId: job.freightItemId,
       // Its own ready date, as when it was booked (M6.2).
       onDate: job.readyDate,
     });
@@ -570,7 +571,7 @@ export const jobService = {
       zoneId: place.zoneId,
       expectedAreaM2: quantities.expectedAreaM2,
       bagCount: quantities.bagCount,
-      freightItem: draft.freightItem,
+      freightItemId: draft.freightItemId,
       /*
        * ⚠️ M6.2 — priced on the READY DATE, not on today.
        *
@@ -685,7 +686,7 @@ export const jobService = {
             // M2.4a — the SLA is in BUSINESS days, from the customer's ready date.
             targetDate: addBusinessDays(draft.readyDate, slaBusinessDays),
             serviceLevel: draft.serviceLevel,
-            freightItem: draft.freightItem,
+            freightItemId: draft.freightItemId,
             /*
              * Frozen from the order, exactly like the zone above. Not re-read
              * through `purchaseOrderId` at invoice time: an order corrected next
@@ -1384,6 +1385,8 @@ async function resolveDraft(draft: JobDraft, caller: Caller) {
 
   // Throws a 422 against `placeId` when the suburb is not one PlastaGo services.
   const place = await placeService.require(draft.placeId);
+  // And against `freightItemId` when the item is unknown or switched off (2 Nov).
+  await freightItemService.requireBookable(draft.freightItemId);
 
   const purchaseOrder = await resolvePurchaseOrder(draft, account.id);
 

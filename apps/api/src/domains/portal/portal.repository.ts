@@ -1,5 +1,4 @@
 import type {
-  FreightItem,
   PortalInvoice,
   JobStatus,
   PageMeta,
@@ -14,6 +13,7 @@ import { JobCommentModel, JobEventModel, JobModel, JobPhotoModel } from '../jobs
 import { toJobPhotoViews } from '../jobs/job-photo.view.js';
 import { InvoiceModel } from '../invoices/invoice.model.js';
 import { RunModel } from '../dispatch/run.model.js';
+import { CertificateModel } from '../reports/certificate.model.js';
 import { ChangeRequestModel, ReadinessCertificationModel } from './portal.model.js';
 
 /**
@@ -244,7 +244,7 @@ export const portalRepository = {
     const row = await JobModel.findOne(filter).lean<RawJob>();
     if (!row) return null;
 
-    const [photos, events, comments, certifications] = await Promise.all([
+    const [photos, events, comments, certifications, certificate] = await Promise.all([
       JobPhotoModel.find({ jobId: row._id }).sort({ takenAt: 1 }).lean(),
       JobEventModel.find({ jobId: row._id }).sort({ at: 1 }).lean(),
       /*
@@ -255,6 +255,10 @@ export const portalRepository = {
        */
       JobCommentModel.find({ jobId: row._id, visibility: 'customer' }).sort({ at: 1 }).lean(),
       latestCertifications([row._id]),
+      // Only an ISSUED one: a draft's figures can still change.
+      CertificateModel.findOne({ jobId: row._id, state: 'issued' })
+        .select({ reference: 1 })
+        .lean<{ reference: string }>(),
     ]);
     const openRequest = await ChangeRequestModel.findOne({ jobId: row._id, state: 'open' })
       .sort({ requestedAt: -1 })
@@ -312,7 +316,7 @@ export const portalRepository = {
         mine: comment.authorId?.toHexString() === viewerUserId,
       })),
       // Issued by the reporting domain (M9.5); null until then.
-      certificateReference: null,
+      certificateReference: certificate?.reference ?? null,
       openChangeRequestAt: openRequest ? openRequest.requestedAt.toISOString() : null,
     };
   },
@@ -457,7 +461,8 @@ export const portalRepository = {
       targetDate: string;
       expectedAreaM2: number | null;
       bagCount: number;
-      freightItem: FreightItem;
+      /** Cast to the ObjectId reference by the schema on the way in. */
+      freightItemId: string;
       serviceLevel: 'standard' | 'urgent';
       poNumber: string | null;
       notes: string;

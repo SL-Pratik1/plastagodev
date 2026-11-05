@@ -65,3 +65,9 @@ export function useResendInvite() {
   const { users } = useServices();
   return useMutation({ mutationFn: (id: string) => users.resendInvite(id) });
 }
+
+/** A set-password link to a member of office staff (2 Nov). Changes nothing on the row. */
+export function useSendPasswordLink() {
+  const { users } = useServices();
+  return useMutation({ mutationFn: (id: string) => users.sendPasswordLink(id) });
+}

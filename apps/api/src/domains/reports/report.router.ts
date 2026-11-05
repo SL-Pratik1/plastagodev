@@ -5,7 +5,9 @@ import { validate } from '../../middleware/validate.js';
 import { reportController } from './report.controller.js';
 import {
   CertificateIdParamsSchema,
+  CertificatePreviewSchema,
   ListCertificatesQuerySchema,
+  PickupVolumeQuerySchema,
   PrepareCertificateSchema,
   ReportFiltersQuerySchema,
 } from './report.schemas.js';
@@ -30,6 +32,13 @@ reportRouter.use(requireRole('super-admin', 'operations', 'office-staff'));
  * PARITY, not an improvement: PlastaGo produces this today and at least one
  * customer requires it.
  */
+/** Matt's Pickup Volumes report (2 Nov) — several customers at once, kg by day and by zone. */
+reportRouter.get(
+  '/pickup-volumes',
+  validate({ query: PickupVolumeQuerySchema }),
+  asyncHandler(reportController.pickupVolumes),
+);
+
 reportRouter.get(
   '/volume',
   validate({ query: ReportFiltersQuerySchema }),
@@ -80,6 +89,16 @@ reportRouter.post(
  *
  * Once issued it cannot be re-issued — see the service.
  */
+/**
+ * A sample certificate on one brand (2 Nov) — `{ url, fileName }`. Before
+ * `/certificates/:id/…` only for reading order: the paths cannot collide.
+ */
+reportRouter.post(
+  '/certificates/preview',
+  validate({ body: CertificatePreviewSchema }),
+  asyncHandler(reportController.previewCertificate),
+);
+
 reportRouter.post(
   '/certificates/:id/issue',
   validate({ params: CertificateIdParamsSchema }),

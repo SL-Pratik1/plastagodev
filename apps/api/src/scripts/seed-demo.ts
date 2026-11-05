@@ -1,14 +1,13 @@
-import {
-  type BrandId,
-  type CredentialType,
-  type ExceptionReason,
-  type FreightItem,
-  type RateCardId,
-} from '@plastago/shared';
+import { type CredentialType, type ExceptionReason, type RateCardId } from '@plastago/shared';
 import mongoose from 'mongoose';
 import { connectMongo, disconnectMongo, isMongoConnected } from '../db/mongo.js';
 import { AccountModel, ContactModel } from '../domains/accounts/account.model.js';
 import { UserModel } from '../domains/auth/auth.model.js';
+import { seedBrandIds, type SeedBrandKey } from '../domains/brands/brand.seed.js';
+import {
+  seedFreightItemIds,
+  type LegacyFreightItemKey,
+} from '../domains/freight-items/freight-item.migration.js';
 import { RunModel, RunTipOffModel } from '../domains/dispatch/run.model.js';
 import { VehicleDefectModel } from '../domains/driver/defect.model.js';
 import { VehicleExpenseModel, VehicleModel } from '../domains/fleet/vehicle.model.js';
@@ -224,7 +223,8 @@ interface AccountSeed {
   name: string;
   tradingName: string | null;
   accountType: 'builder' | 'contractor';
-  brandId: BrandId;
+  /** A seed key, resolved to the brand's id at write time — see `brandOf`. */
+  brandId: SeedBrandKey;
   rateCardId: RateCardId;
   poPolicy: 'not-required' | 'required-before-invoice';
   captureMode: 'area-only' | 'area-and-weight';
@@ -430,7 +430,7 @@ const ACCOUNTS: readonly AccountSeed[] = [
 interface DriverSeed {
   name: string;
   mobile: string;
-  brandIds: BrandId[];
+  brandIds: SeedBrandKey[];
   status: 'active' | 'invited' | 'suspended';
   employment: 'subcontractor' | 'employee';
   dailyJobCapacity: number;
@@ -732,7 +732,7 @@ async function seedAccounts(): Promise<SeededAccount[]> {
       name: seed.name,
       tradingName: seed.tradingName,
       accountType: seed.accountType,
-      brandId: seed.brandId,
+      brandId: brandOf(seed.brandId),
       rateCardId: seed.rateCardId,
       poPolicy: seed.poPolicy,
       captureMode: seed.captureMode,
@@ -742,7 +742,9 @@ async function seedAccounts(): Promise<SeededAccount[]> {
       primaryZoneId: zoneOf(seed.primaryZone),
       riskAssessmentRequired: seed.riskAssessmentRequired,
       approveNewSupervisors: seed.approveNewSupervisors,
-      certificateEmail: seed.certificateEmail,
+      // A list, and how they are delivered, since 2 Nov.
+      certificateEmails: seed.certificateEmail ? [seed.certificateEmail] : [],
+      certificateDelivery: 'email',
       preferredPickupWindow: seed.preferredPickupWindow,
       addressLine: `Unit ${String(int(1, 24))}, ${String(int(2, 180))} ${pick(STREETS)}`,
       suburb: pick(['Norwest', 'Rouse Hill', 'Campbelltown', 'Warabrook', 'Unanderra']),
@@ -1059,7 +1061,7 @@ async function seedPeople(accounts: readonly SeededAccount[]): Promise<People> {
       status: seed.status,
       jobTitle: `${seed.jobTitle}, ${account.name}`,
       accountId: account.id,
-      brandIds: [account.brandId],
+      brandIds: [brandOf(account.brandId)],
       awaitingApproval: seed.awaitingApproval,
       lastSignedInAt:
         seed.status === 'invited' ? null : at(day(-int(0, 9)), int(7, 17), int(0, 59)),
@@ -1081,7 +1083,7 @@ async function seedPeople(accounts: readonly SeededAccount[]): Promise<People> {
     status: 'invited',
     jobTitle: 'Operations Coordinator',
     accountId: null,
-    brandIds: ['plastago', 'easylift'],
+    brandIds: [brandOf('plastago'), brandOf('easylift')],
     awaitingApproval: false,
     lastSignedInAt: null,
     notes: 'Starts next month.',
@@ -1145,7 +1147,7 @@ async function seedPeople(accounts: readonly SeededAccount[]): Promise<People> {
       status: seed.status,
       jobTitle: 'Driver',
       accountId: null,
-      brandIds: seed.brandIds,
+      brandIds: seed.brandIds.map(brandOf),
       awaitingApproval: false,
       lastSignedInAt: seed.status === 'active' ? at(day(-int(0, 2)), int(5, 8), int(0, 59)) : null,
       notes: '',
@@ -1452,7 +1454,7 @@ interface JobFactory {
 }
 
 /** Hook bins are the minority of the work, so they are the minority here. */
-function pickFreightItem(): FreightItem {
+function pickFreightItem(): LegacyFreightItemKey {
   const roll = random();
   if (roll < 0.55) return 'plasterboard-hand-load';
   if (roll < 0.85) return 'plasterboard-bagged';
@@ -1532,7 +1534,7 @@ function makeJobFactory(
       status: options.status,
       accountId: account.id,
       accountName: account.name,
-      brandId: account.brandId,
+      brandId: brandOf(account.brandId),
       builderName: account.accountType === 'contractor' ? pick(BUILDERS) : '',
       siteName: `Lot ${lotNumber} (#${String(streetNumber)}) ${street}`,
       lotNumber,
@@ -1582,7 +1584,7 @@ function makeJobFactory(
             ? 'actual'
             : 'estimated',
       bagCount: chance(0.3) ? int(1, 6) : 0,
-      freightItem: pickFreightItem(),
+      freightItemId: new mongoose.Types.ObjectId(FREIGHT_ITEM_IDS[pickFreightItem()]),
       totalExGst: decimal(totalExGstCents),
       gst: decimal(gstCents),
       totalIncGst: decimal(totalExGstCents + gstCents),
@@ -1676,6 +1678,31 @@ let zoneIds: Map<string, mongoose.Types.ObjectId> = new Map();
 function zoneOf(slug: string): mongoose.Types.ObjectId {
   const id = zoneIds.get(slug);
   if (!id) throw new Error(`unknown zone "${slug}" — is the settings seed up to date?`);
+  return id;
+}
+
+/**
+ * Seed key → the brand's real id (2 Nov). A brand's `_id` is minted on insert
+ * and differs per database, so the fixtures name it by key and this resolves it.
+ */
+const brandIds = new Map<SeedBrandKey, mongoose.Types.ObjectId>();
+
+async function loadBrands(): Promise<void> {
+  for (const [key, id] of Object.entries(await seedBrandIds())) {
+    brandIds.set(key as SeedBrandKey, new mongoose.Types.ObjectId(id));
+  }
+}
+
+/** The five original freight items' ids (2 Nov) — minted per database, like a brand's. */
+let FREIGHT_ITEM_IDS: Record<LegacyFreightItemKey, string>;
+
+async function loadFreightItems(): Promise<void> {
+  FREIGHT_ITEM_IDS = await seedFreightItemIds();
+}
+
+function brandOf(key: SeedBrandKey): mongoose.Types.ObjectId {
+  const id = brandIds.get(key);
+  if (!id) throw new Error(`unknown brand "${key}" — loadBrands() has not run`);
   return id;
 }
 
@@ -3037,7 +3064,7 @@ async function seedInvoices(
         status: 'awaiting-po',
         accountId: job.account.id,
         accountName: job.account.name,
-        brandId: job.account.brandId,
+        brandId: brandOf(job.account.brandId),
         jobId: job.id,
         jobNumber: job.jobNumber,
         poNumber: null,
@@ -3104,7 +3131,7 @@ async function seedInvoices(
       status,
       accountId: job.account.id,
       accountName: job.account.name,
-      brandId: job.account.brandId,
+      brandId: brandOf(job.account.brandId),
       jobId: job.id,
       jobNumber: job.jobNumber,
       poNumber: job.doc.poNumber ?? null,
@@ -3139,7 +3166,7 @@ async function seedInvoices(
         status: status === 'paid' ? 'paid' : status,
         accountId: job.account.id,
         accountName: job.account.name,
-        brandId: job.account.brandId,
+        brandId: brandOf(job.account.brandId),
         jobId: job.id,
         jobNumber: job.jobNumber,
         poNumber: job.doc.poNumber ?? null,
@@ -3572,6 +3599,8 @@ async function seedCertificates(
         state: current ? 'draft' : 'issued',
         accountId: account.id,
         accountName: account.name,
+        accountAddress: null,
+        brandId: brandOf(account.brandId),
         siteName: null,
         jobId: null,
         jobNumber: null,
@@ -3579,7 +3608,7 @@ async function seedCertificates(
         periodTo,
         jobs: inPeriod.length,
         areaM2: Math.round(areaTotal * 10) / 10,
-        tonnesDiverted: Math.round((kilos / 1_000) * 100) / 100,
+        kgDiverted: Math.round(kilos),
         issuedAt: current ? null : at(shiftDays(periodTo, 2), 10, int(0, 59)),
         issuedTo: current
           ? null
@@ -3601,16 +3630,20 @@ async function seedCertificates(
       state: 'issued',
       accountId: job.account.id,
       accountName: job.account.name,
+      accountAddress: null,
+      brandId: brandOf(job.account.brandId),
       siteName: String(job.doc.siteName),
       siteAddress: String(job.doc.addressLine),
       jobId: job.id,
       jobNumber: job.jobNumber,
+      poNumber: typeof job.doc.poNumber === 'string' ? job.doc.poNumber : null,
       collectedOn: job.readyDate,
+      collectedAt: job.completedAt,
       periodFrom: job.readyDate,
       periodTo: job.readyDate,
       jobs: 1,
       areaM2: job.expectedAreaM2,
-      tonnesDiverted: Math.round(((job.recoveredWeightKg ?? 0) / 1_000) * 100) / 100,
+      kgDiverted: Math.round(job.recoveredWeightKg ?? 0),
       /*
        * Only crane-weighed pickups produce a certificate at all (M9.5), so a
        * seeded one carries the same basis the real path is the only source of.
@@ -4029,6 +4062,8 @@ async function main(): Promise<void> {
    * to be populated before that, not alongside it.
    */
   await loadZones();
+  await loadBrands();
+  await loadFreightItems();
 
   const [places, rates] = await Promise.all([loadPlaces(), loadRates()]);
 

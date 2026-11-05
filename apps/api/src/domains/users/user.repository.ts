@@ -55,7 +55,7 @@ interface RawUser {
   role: Role;
   roles: Role[];
   status: UserStatus;
-  brandIds: BrandId[];
+  brandIds: mongoose.Types.ObjectId[];
   accountId: mongoose.Types.ObjectId | null;
   jobTitle: string | null;
   invitedBy: string | null;
@@ -82,7 +82,7 @@ function toListItem(row: RawUser, accountName: string | null): UserListItem {
     role: row.role,
     roles: row.roles,
     status: row.status,
-    brandIds: row.brandIds,
+    brandIds: row.brandIds.map((id) => id.toHexString()),
     accountId: row.accountId ? row.accountId.toHexString() : null,
     accountName,
     lastSignedInAt: row.lastSignedInAt ? row.lastSignedInAt.toISOString() : null,
@@ -101,7 +101,7 @@ export const userRepository = {
      */
     if (query.role) filter.role = query.role;
     if (query.status) filter.status = query.status;
-    if (query.brandId) filter.brandIds = query.brandId;
+    if (query.brandId) filter.brandIds = new mongoose.Types.ObjectId(query.brandId);
 
     if (query.account && mongoose.isValidObjectId(query.account)) {
       filter.accountId = new mongoose.Types.ObjectId(query.account);

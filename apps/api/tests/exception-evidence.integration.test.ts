@@ -89,7 +89,8 @@ async function seedJob(input: {
     _id,
     jobNumber: input.jobNumber,
     status: input.status,
-    brandId: 'plastago',
+    // A brand is a record with an ObjectId since 2 Nov — a raw insert stores one.
+    brandId: new mongoose.Types.ObjectId('0000000000000000000000b1'),
     accountId: input.accountId,
     accountName: 'Clarendon Homes',
     builderName: 'Clarendon Homes',
@@ -452,7 +453,7 @@ describe('rewriting an invoice, against a real database', () => {
       status,
       accountId: new mongoose.Types.ObjectId().toHexString(),
       accountName: 'Acacia Living',
-      brandId: 'plastago',
+      brandId: '0000000000000000000000b1',
       jobId: new mongoose.Types.ObjectId().toHexString(),
       jobNumber: 61_305,
       poNumber: 'PTEST-24SEP-02',

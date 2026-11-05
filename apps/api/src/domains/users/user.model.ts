@@ -109,7 +109,8 @@ const userSignInSchema = new Schema(
     outcome: {
       type: String,
       required: true,
-      enum: ['success', 'failed-code', 'expired-code', 'locked-out'],
+      // `failed-password` since staff passwords (2 Nov).
+      enum: ['success', 'failed-code', 'expired-code', 'locked-out', 'failed-password'],
     },
     /** What the request said it was. Untrusted, but useful beside a pattern. */
     device: { type: String, required: false, default: '', trim: true },

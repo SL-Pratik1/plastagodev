@@ -1,6 +1,10 @@
 import { env } from '../config/env.js';
 import { logger } from '../lib/logger.js';
 import type {
+  AddressLookupRequest,
+  AddressParts,
+  AddressSuggestionRequest,
+  AddressSuggestionResult,
   GeocodeRequest,
   GeocodedPoint,
   MapsProvider,
@@ -13,6 +17,9 @@ const log = logger.child({ module: 'google-maps' });
 
 const GEOCODE_URL = 'https://maps.googleapis.com/maps/api/geocode/json';
 const ROUTES_URL = 'https://routes.googleapis.com/directions/v2:computeRoutes';
+/** Places API (New) — must be enabled on the project, next to the two above. */
+const PLACES_AUTOCOMPLETE_URL = 'https://places.googleapis.com/v1/places:autocomplete';
+const PLACE_DETAILS_URL = 'https://places.googleapis.com/v1/places/';
 
 /**
  * How long either call may take before the caller gives up on it.
@@ -26,6 +33,23 @@ const ROUTES_URL = 'https://routes.googleapis.com/directions/v2:computeRoutes';
  */
 const GEOCODE_TIMEOUT_MS = 5_000;
 const ROUTES_TIMEOUT_MS = 15_000;
+/** Shorter still: a suggestion that arrives after the person stopped typing is noise. */
+const PLACES_TIMEOUT_MS = 3_000;
+
+/** A list longer than this is one nobody reads to the bottom of. */
+const MAX_ADDRESS_SUGGESTIONS = 5;
+
+/**
+ * Sydney, Newcastle and Wollongong, roughly — a HINT that ranks nearby
+ * streets first, never a restriction. The suburb picked afterwards still
+ * decides whether PlastaGo goes there.
+ */
+const SERVICE_AREA_BIAS = {
+  rectangle: {
+    low: { latitude: -34.9, longitude: 150.2 },
+    high: { latitude: -32.4, longitude: 152.3 },
+  },
+} as const;
 
 /**
  * The most stops the Routes API will order in one request.
@@ -67,6 +91,25 @@ type GeocodeResult = NonNullable<GeocodeResponse['results']>[number];
 
 interface ComputeRoutesResponse {
   routes?: { optimizedIntermediateWaypointIndex?: number[] }[];
+}
+
+interface AutocompleteResponse {
+  suggestions?: {
+    placePrediction?: {
+      placeId?: string;
+      structuredFormat?: { mainText?: { text?: string }; secondaryText?: { text?: string } };
+    };
+  }[];
+}
+
+interface AddressComponent {
+  longText?: string;
+  shortText?: string;
+  types?: string[];
+}
+
+interface PlaceDetailsResponse {
+  addressComponents?: AddressComponent[];
 }
 
 /**
@@ -349,6 +392,144 @@ export function createGoogleMapsProvider(): MapsProvider {
 
       return [origin.id, ...middle, destination.id];
     },
+
+    async suggestAddresses(
+      request: AddressSuggestionRequest,
+    ): Promise<AddressSuggestionResult[] | null> {
+      const body = await placesCall<AutocompleteResponse>(
+        PLACES_AUTOCOMPLETE_URL,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Goog-Api-Key': key,
+            // Only what the list shows — the id, and the two lines of text.
+            'X-Goog-FieldMask':
+              'suggestions.placePrediction.placeId,suggestions.placePrediction.structuredFormat',
+          },
+          body: JSON.stringify({
+            input: request.input,
+            sessionToken: request.sessionToken,
+            includedRegionCodes: ['au'],
+            regionCode: 'au',
+            languageCode: 'en-AU',
+            // Street addresses, not shops and landmarks: this is a pickup site.
+            includedPrimaryTypes: ['street_address', 'premise', 'subpremise', 'route'],
+            locationBias: SERVICE_AREA_BIAS,
+          }),
+        },
+        'address suggestions',
+      );
+      if (!body) return null;
+
+      return (body.suggestions ?? [])
+        .flatMap(({ placePrediction: prediction }) =>
+          prediction?.placeId
+            ? [
+                {
+                  id: prediction.placeId,
+                  mainText: prediction.structuredFormat?.mainText?.text ?? '',
+                  secondaryText: prediction.structuredFormat?.secondaryText?.text ?? '',
+                },
+              ]
+            : [],
+        )
+        .slice(0, MAX_ADDRESS_SUGGESTIONS);
+    },
+
+    async lookUpAddress(request: AddressLookupRequest): Promise<AddressParts | null> {
+      const url = new URL(`${PLACE_DETAILS_URL}${encodeURIComponent(request.id)}`);
+      // The same token as the suggestions — this is what closes the session.
+      url.searchParams.set('sessionToken', request.sessionToken);
+      url.searchParams.set('languageCode', 'en-AU');
+      url.searchParams.set('regionCode', 'au');
+
+      const body = await placesCall<PlaceDetailsResponse>(
+        url,
+        {
+          headers: {
+            'X-Goog-Api-Key': key,
+            // The pieces of the address and nothing else — the cheapest tier.
+            'X-Goog-FieldMask': 'addressComponents',
+          },
+        },
+        'address lookup',
+      );
+      if (!body) return null;
+
+      return addressPartsOf(body.addressComponents ?? []);
+    },
+  };
+}
+
+/**
+ * One Places API call, with every way of not getting an answer collapsed to
+ * `null` — the same rule as `firstResult`, for the same reason: somebody is
+ * typing, and a failed suggestion must leave them a working text box.
+ *
+ * The error body is logged because it is the only place Google says WHY — most
+ * often "Places API (New) has not been used in project … or it is disabled",
+ * which is a switch in the Google console, not a bug.
+ */
+async function placesCall<T>(
+  url: URL | string,
+  init: RequestInit,
+  what: string,
+): Promise<T | null> {
+  try {
+    const response = await fetch(url, { ...init, signal: AbortSignal.timeout(PLACES_TIMEOUT_MS) });
+    if (!response.ok) {
+      const detail = await response.text().catch(() => '');
+      log.warn({ status: response.status, detail: detail.slice(0, 500) }, `${what} HTTP error`);
+      return null;
+    }
+    return (await response.json()) as T;
+  } catch (error) {
+    log.warn({ err: error }, `${what} request failed`);
+    return null;
+  }
+}
+
+/**
+ * Google's address components, as the booking form holds them.
+ *
+ * In Australia Google's `locality` IS the suburb. A unit is written the
+ * Australian way, "3/41 Edmondson Avenue". A street with no number keeps just
+ * the street, for the person to finish.
+ *
+ * Null outside Australia, or without a suburb and postcode — neither can be
+ * matched to a serviced suburb, and a half-filled form is worse than leaving
+ * what was typed.
+ */
+function addressPartsOf(components: readonly AddressComponent[]): AddressParts | null {
+  const part = (type: string, form: 'longText' | 'shortText' = 'longText') =>
+    components.find((component) => component.types?.includes(type))?.[form]?.trim() ?? '';
+
+  if (part('country', 'shortText') !== 'AU') {
+    log.warn({ country: part('country', 'shortText') }, 'address lookup was not in Australia');
+    return null;
+  }
+
+  const suburb = part('locality');
+  const postcode = part('postal_code');
+  const route = part('route');
+  if (suburb === '' || postcode === '' || route === '') {
+    log.debug(
+      { suburb: suburb !== '', postcode: postcode !== '', route: route !== '' },
+      'address lookup incomplete',
+    );
+    return null;
+  }
+
+  const unit = part('subpremise');
+  const number = part('street_number');
+  const street = number === '' ? route : `${number} ${route}`;
+
+  return {
+    addressLine: unit === '' || number === '' ? street : `${unit}/${street}`,
+    suburb,
+    postcode,
+    state: part('administrative_area_level_1', 'shortText'),
   };
 }
 

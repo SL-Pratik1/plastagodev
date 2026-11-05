@@ -1,8 +1,5 @@
 import {
-  FREIGHT_ITEM_LABELS,
-  HOOK_BIN_RATE_FIELDS,
   type AppliedRate,
-  type FreightItem,
   type Money,
   type PricePreview,
   type PricePreviewLine,
@@ -13,6 +10,7 @@ import { AppError } from '../../lib/app-error.js';
 import { todayInSydney } from '../../lib/business-day.js';
 import { logger } from '../../lib/logger.js';
 import { applyRate, centsToMoney, moneyToCents } from '../../lib/money.js';
+import { freightItemRepository } from '../freight-items/freight-item.repository.js';
 import { settingsRepository } from './settings.repository.js';
 
 const log = logger.child({ module: 'pricing' });
@@ -41,10 +39,11 @@ export interface QuoteInput {
   expectedAreaM2: number | null;
   bagCount: number;
   /**
-   * What is being collected. A hook bin is priced at its set price for the
-   * zone instead of the weight charge (Matt, 21 Oct).
+   * What is being collected — a freight item's id (Matt, 2 Nov). A set-price
+   * item (a hook bin, say) is priced at its price for the zone instead of the
+   * weight charge.
    */
-  freightItem: FreightItem;
+  freightItemId: string;
   /**
    * ⚠️ The date this job is priced AS AT — `YYYY-MM-DD`, M6.2.
    *
@@ -180,7 +179,8 @@ export const pricingService = {
      * Matt, 21 Oct: *"it's still a two-part charge"*. Which second charge
      * depends on what is collected and on the zone line:
      *
-     *  • a hook bin → its set price for the zone, whatever the area;
+     *  • a set-price item (a hook bin, say) → its price for the zone,
+     *    whatever the area;
      *  • a fixed line → the flat "Weight charge" (Wisdom's $112), whatever
      *    the area;
      *  • otherwise → m² × rate, where there is an area.
@@ -189,35 +189,45 @@ export const pricingService = {
     let weightChargeKind: AppliedRate['weightChargeKind'] = 'per-m2';
     let weightCharge: Money | null = null;
 
-    const hookBinField =
-      input.freightItem in HOOK_BIN_RATE_FIELDS
-        ? HOOK_BIN_RATE_FIELDS[input.freightItem as keyof typeof HOOK_BIN_RATE_FIELDS]
-        : null;
+    /*
+     * Read whether or not it is switched off: re-pricing a job that already
+     * has an item must keep working after the office stops offering it. A
+     * NEW booking is held to "switched on" by the job service.
+     */
+    const item = await freightItemRepository.findById(input.freightItemId);
+    if (!item) {
+      throw AppError.validation('That freight item could not be found', [
+        { path: 'freightItemId', message: 'Choose a freight item from the list' },
+      ]);
+    }
 
-    if (hookBinField !== null) {
-      const price = rate[hookBinField];
+    if (item.pricing === 'set-price') {
+      const price = await settingsRepository.itemPrice(rate.zoneRateId, item.id);
       /*
-       * Empty or $0.00 means the card does not offer this bin here — Matt:
+       * Empty or $0.00 means the card does not offer this item here — Matt:
        * *"if they're on the rate card as $0.00, then that's not an option for
        * that customer."* Refused rather than priced at the service fee alone,
        * which would collect a bin and invoice nothing for it.
        */
       if (price === null || moneyToCents(price) === 0) {
-        const item = FREIGHT_ITEM_LABELS[input.freightItem];
-        throw AppError.validation(`${item} has no price on ${rate.label} in ${rate.zoneLabel}`, [
-          {
-            path: 'freightItem',
-            message: `${item} is not on this customer's rate card for ${rate.zoneLabel}. Choose another item, or ask a Super Admin to add its price.`,
-          },
-        ]);
+        throw AppError.validation(
+          `${item.name} has no price on ${rate.label} in ${rate.zoneLabel}`,
+          [
+            {
+              path: 'freightItemId',
+              message: `${item.name} is not on this customer's rate card for ${rate.zoneLabel}. Choose another item, or ask a Super Admin or Operations to add its price.`,
+            },
+          ],
+        );
       }
 
       weightCents = moneyToCents(price);
-      weightChargeKind = 'hook-bin';
+      weightChargeKind = 'set-price';
       weightCharge = price;
       lines.push({
-        code: 'hook-bin',
-        description: FREIGHT_ITEM_LABELS[input.freightItem],
+        code: 'freight-item',
+        // Frozen onto the charge line and the invoice, like the zone's name.
+        description: item.name,
         quantity: 1,
         unitRate: price,
         amount: centsToMoney(weightCents),

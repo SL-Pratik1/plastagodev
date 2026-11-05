@@ -46,7 +46,7 @@ describe('who may read settings', () => {
     // so making this admin-only would hide the rules they work to.
     const settings = await settingsService.get(OFFICE);
     expect(settings.pricing.additionalServices.length).toBeGreaterThan(0);
-    expect(settings.invoicing.defaultPaymentTermsDays).toBe(7);
+    expect(settings.invoicing.splitAdditionalCharges).toBe(true);
   });
 
   /*
@@ -85,18 +85,18 @@ describe('who may read settings', () => {
 describe('who may change them', () => {
   it('allows an administrator', async () => {
     const saved = await settingsService.saveInvoicing(
-      { ...repo.current().invoicing, defaultPaymentTermsDays: 14 },
+      { ...repo.current().invoicing, splitAdditionalCharges: false },
       ADMIN,
     );
-    expect(saved.defaultPaymentTermsDays).toBe(14);
+    expect(saved.splitAdditionalCharges).toBe(false);
   });
 
   it('allows operations', async () => {
     const saved = await settingsService.saveInvoicing(
-      { ...repo.current().invoicing, defaultPaymentTermsDays: 30 },
+      { ...repo.current().invoicing, certificateSignatureTitle: 'Operations Manager' },
       OPS,
     );
-    expect(saved.defaultPaymentTermsDays).toBe(30);
+    expect(saved.certificateSignatureTitle).toBe('Operations Manager');
   });
 
   it('refuses office staff, who may read but not write', async () => {
@@ -121,7 +121,10 @@ describe('who may change them', () => {
      * and would turn a 403 into a 422 for the same forbidden request.
      */
     await expect(
-      settingsService.saveInvoicing({ ...repo.current().invoicing, bankBsb: 'nonsense' }, OFFICE),
+      settingsService.saveInvoicing(
+        { ...repo.current().invoicing, certificateSignatureName: '' },
+        OFFICE,
+      ),
     ).rejects.toMatchObject({ status: 403 });
     expect(repo.calls.savedInvoicing).toBeNull();
   });
@@ -219,41 +222,34 @@ describe('invoicing', () => {
     return { ...repo.current().invoicing, ...overrides };
   }
 
-  it('refuses a BSB with no account number', async () => {
-    // An invoice that prints a BSB and nothing else gets paid into nothing, and
-    // the customer finds out weeks later.
-    await expect(
-      settingsService.saveInvoicing(invoicing({ bankAccount: '' }), ADMIN),
-    ).rejects.toMatchObject({ status: 422, issues: [{ path: 'bankAccount' }] });
-  });
-
-  it('refuses an account number with no BSB', async () => {
-    await expect(
-      settingsService.saveInvoicing(invoicing({ bankBsb: '' }), ADMIN),
-    ).rejects.toMatchObject({ status: 422, issues: [{ path: 'bankBsb' }] });
-  });
-
-  it('allows both blank — payment details are optional', async () => {
+  /*
+   * The bank, ABN and letterhead rules that used to be tested here moved with
+   * the fields to the BRAND (2 Nov) — see `brands.service.test.ts`. What
+   * invoicing still saves is the workflow switch and the certificate signer.
+   */
+  it('saves the workflow switch and the certificate signer', async () => {
     const saved = await settingsService.saveInvoicing(
-      invoicing({ bankBsb: '', bankAccount: '' }),
+      invoicing({
+        splitAdditionalCharges: false,
+        certificateSignatureName: 'Matt Browne',
+        certificateSignatureTitle: 'Director',
+      }),
       ADMIN,
     );
-    expect(saved.bankBsb).toBe('');
+    expect(saved).toMatchObject({
+      splitAdditionalCharges: false,
+      certificateSignatureName: 'Matt Browne',
+      certificateSignatureTitle: 'Director',
+    });
   });
 
-  it('refuses a BSB that is not six digits', async () => {
+  it('refuses a customer', async () => {
     await expect(
-      settingsService.saveInvoicing(invoicing({ bankBsb: '08234' }), ADMIN),
-    ).rejects.toMatchObject({ status: 422, issues: [{ path: 'bankBsb' }] });
-  });
-
-  it('accepts a BSB with or without the hyphen', async () => {
-    await expect(
-      settingsService.saveInvoicing(invoicing({ bankBsb: '082343' }), ADMIN),
-    ).resolves.toMatchObject({ bankBsb: '082343' });
-    await expect(
-      settingsService.saveInvoicing(invoicing({ bankBsb: '082-343' }), ADMIN),
-    ).resolves.toMatchObject({ bankBsb: '082-343' });
+      settingsService.saveInvoicing(invoicing(), {
+        roles: ['customer-administrator'],
+        accountId: 'acc0000000000000000000a1',
+      }),
+    ).rejects.toMatchObject({ status: 403 });
   });
 });
 

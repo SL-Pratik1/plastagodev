@@ -28,6 +28,7 @@ export const queryKeys = {
     rateCards: () => [...queryKeys.lookups.all, 'rate-cards'] as const,
     zones: () => [...queryKeys.lookups.all, 'zones'] as const,
     places: (query: string) => [...queryKeys.lookups.all, 'places', query] as const,
+    addresses: (query: string) => [...queryKeys.lookups.all, 'addresses', query] as const,
   },
 
   suburbs: {
@@ -75,6 +76,8 @@ export const queryKeys = {
 
   reports: {
     all: ['reports'] as const,
+    pickupVolumes: (filters: unknown) =>
+      [...queryKeys.reports.all, 'pickup-volumes', filters] as const,
     monthlyVolume: (filters: unknown) =>
       [...queryKeys.reports.all, 'monthly-volume', filters] as const,
     zoneVolume: (filters: unknown) => [...queryKeys.reports.all, 'zone-volume', filters] as const,
@@ -106,6 +109,31 @@ export const queryKeys = {
     all: ['settings'] as const,
     detail: () => [...queryKeys.settings.all, 'detail'] as const,
     driverLists: () => [...queryKeys.settings.all, 'driver-lists'] as const,
+  },
+
+  /** The public photo page behind an invoice's link (2 Nov). */
+  publicPhotos: {
+    all: ['public-photos'] as const,
+    view: (token: string) => [...queryKeys.publicPhotos.all, token] as const,
+  },
+
+  /** Whether a set-password link still works (2 Nov). Never cached — see the page. */
+  passwordLink: (token: string) => ['password-link', token] as const,
+
+  /** Brands (2 Nov) — one small list, read by every picker. */
+  brands: {
+    all: ['brands'] as const,
+    list: () => [...queryKeys.brands.all, 'list'] as const,
+  },
+
+  freightItems: {
+    all: ['freight-items'] as const,
+    list: () => [...queryKeys.freightItems.all, 'list'] as const,
+  },
+
+  emailTemplates: {
+    all: ['email-templates'] as const,
+    list: () => [...queryKeys.emailTemplates.all, 'list'] as const,
   },
 
   /**

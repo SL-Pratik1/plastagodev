@@ -12,7 +12,8 @@ import {
   AccountTypeSchema,
   BrandIdSchema,
   CaptureModeSchema,
-  CertificateEmailSchema,
+  CertificateDeliverySchema,
+  CertificateEmailsSchema,
   PoPolicySchema,
   RateCardIdSchema,
   ZoneSchema,
@@ -303,6 +304,8 @@ export const AwaitingPoItemSchema = z
     /** The additional-charges invoice id, so the row links straight to it. */
     id: ObjectIdSchema.or(z.string()),
     invoiceNumber: z.number().int().positive(),
+    /** Whose prefix the number prints with — each brand has its own (2 Nov). */
+    brandId: BrandIdSchema,
     jobId: ObjectIdSchema,
     jobNumber: z.number().int().positive(),
     accountId: ObjectIdSchema,
@@ -1150,7 +1153,8 @@ export const LeadConversionSchema = z
     sendInvitation: z.boolean(),
     /** Matt, 21 Oct — the same tick as on direct create. See `AccountDraftSchema`. */
     receivesCertificates: z.boolean().default(false),
-    certificateEmail: CertificateEmailSchema.default(''),
+    certificateDelivery: CertificateDeliverySchema.default('email'),
+    certificateEmails: CertificateEmailsSchema.default([]),
   })
   .meta({ id: 'LeadConversion' });
 

@@ -1,10 +1,18 @@
 import { Router } from 'express';
+import rateLimit from 'express-rate-limit';
 import { asyncHandler } from '../../lib/async-handler.js';
-import { PlaceWriteSchema } from '@plastago/shared';
+import { AppError } from '../../lib/app-error.js';
+import { PlaceWriteSchema, ROLES } from '@plastago/shared';
 import { requireAuth, requireRole } from '../../middleware/require-auth.js';
 import { validate } from '../../middleware/validate.js';
 import { placeController } from './place.controller.js';
-import { PlaceIdParamsSchema, SearchPlacesQuerySchema } from './place.schemas.js';
+import {
+  AddressIdParamsSchema,
+  AddressSessionQuerySchema,
+  AddressSuggestQuerySchema,
+  PlaceIdParamsSchema,
+  SearchPlacesQuerySchema,
+} from './place.schemas.js';
 
 /**
  * Router layer — paths and middleware only. No logic.
@@ -22,6 +30,47 @@ placeRouter.get(
   '/places',
   validate({ query: SearchPlacesQuerySchema }),
   asyncHandler(placeController.search),
+);
+
+/* ── Street address suggestions (Matt, 2 Nov) ─────────────────────────────── */
+
+/**
+ * Everyone who fills in a booking form — the office and the customer's people.
+ * Not a driver: nothing on the driver app types an address, and every call
+ * here can reach a billed Google API.
+ */
+const ADDRESS_LOOKUP = requireRole(...ROLES.filter((role) => role !== 'driver'));
+
+/**
+ * Generous for one person typing — the browser waits for a pause before it
+ * asks — and tight enough that a client stuck in a loop cannot run up the
+ * Google bill. Keyed by user, because the office sits behind one address.
+ */
+const addressLimiter = rateLimit({
+  windowMs: 60_000,
+  limit: 120,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  keyGenerator: (req) => req.auth?.userId ?? 'anonymous',
+  handler: (_req, _res, next) => {
+    next(new AppError(429, 'RATE_LIMITED', 'Too many address lookups — try again in a minute'));
+  },
+});
+
+placeRouter.get(
+  '/addresses',
+  ADDRESS_LOOKUP,
+  addressLimiter,
+  validate({ query: AddressSuggestQuerySchema }),
+  asyncHandler(placeController.suggestAddresses),
+);
+
+placeRouter.get(
+  '/addresses/:id',
+  ADDRESS_LOOKUP,
+  addressLimiter,
+  validate({ params: AddressIdParamsSchema, query: AddressSessionQuerySchema }),
+  asyncHandler(placeController.lookUpAddress),
 );
 
 /* ── Administration (M6.3) ────────────────────────────────────────────────── */

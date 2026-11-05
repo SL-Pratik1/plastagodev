@@ -1,5 +1,6 @@
 import type { Role, UserDraft } from '@plastago/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { BRAND } from './helpers/fake-brands.js';
 import {
   clearOutbound,
   makeFakeNotificationRepository,
@@ -64,6 +65,36 @@ vi.mock('../src/domains/accounts/account.repository.js', () => ({
 }));
 
 /*
+ * Office staff are invited to SET A PASSWORD (2 Nov); the link itself is the
+ * password service's, tested on its own. Here it only has to exist.
+ */
+const passwordLinksSentFor: string[] = [];
+vi.mock('../src/domains/auth/password.service.js', () => ({
+  passwordService: {
+    invitationLink: () =>
+      Promise.resolve({ url: 'https://erp.test/auth/set-password#invitation-secret', hours: 72 }),
+    sendLinkFor: (id: string) => {
+      passwordLinksSentFor.push(id);
+      return Promise.resolve({ sentTo: 's•••@plastago.com.au' });
+    },
+  },
+}));
+
+/*
+ * Brands are records now (2 Nov), so a user's brands are checked against the
+ * brands that exist AND trade. PlastaGo and EasyLift trade; BrickGo is archived.
+ */
+vi.mock('../src/domains/auth/auth.repository.js', async () => {
+  const { BRAND } = await import('./helpers/fake-brands.js');
+  const trading = new Set<string>([BRAND.plastago, BRAND.easylift]);
+  return {
+    authRepository: {
+      brandsExist: (ids: readonly string[]) => Promise.resolve(ids.every((id) => trading.has(id))),
+    },
+  };
+});
+
+/*
  * M1.5 — creating a user now SENDS them their way in, and the send is logged.
  * The log is faked like every other repository — the real one would buffer a
  * write against a MongoDB that is not there and time out. The real
@@ -106,7 +137,7 @@ function user(overrides: Record<string, unknown> = {}) {
     role: 'allocator',
     roles: ['allocator'],
     status: 'active',
-    brandIds: ['plastago'],
+    brandIds: [BRAND.plastago],
     accountId: null,
     accountName: null,
     lastSignedInAt: '2026-09-01T00:00:00.000Z',
@@ -128,7 +159,7 @@ function draft(overrides: Partial<UserDraft> = {}): UserDraft {
     role: 'office-staff',
     additionalRoles: [],
     jobTitle: 'Office Administrator',
-    brandIds: ['plastago'],
+    brandIds: [BRAND.plastago],
     accountId: null,
     notes: '',
     ...overrides,
@@ -413,6 +444,34 @@ describe('the invitation message', () => {
     expect(result.invitation).toMatchObject({ outcome: 'sent', channel: 'email' });
     expect(sentMessages).toHaveLength(1);
     expect(sentMessages[0]?.to).toBe('sam@plastago.com.au');
+  });
+
+  /*
+   * Staff create their own password (Matt, 2 Nov; the user's choice, 3 Nov):
+   * the invitation is a set-password link, never a password, and never "we
+   * will send you a code" — a code alone opens no console.
+   */
+  it('invites office staff to set their own password', async () => {
+    stored = user({ id: 'usr-new', name: 'Sam Farrar', email: 'sam@plastago.com.au', mobile: null });
+
+    await userService.create(draft(), SUPER);
+
+    expect(sentMessages[0]?.subject).toContain('console access is ready');
+    expect(sentMessages[0]?.body).toContain('https://erp.test/auth/set-password#invitation-secret');
+    expect(sentMessages[0]?.body).not.toContain('6-digit code we will send');
+  });
+
+  it('refuses office staff with no email — it is how they sign in', async () => {
+    await expect(
+      userService.create(draft({ email: '', mobile: '0400111222' }), SUPER),
+    ).rejects.toMatchObject({ status: 422, issues: [{ path: 'email' }] });
+  });
+
+  it('sends a member of staff a password link — never the password', async () => {
+    const result = await userService.sendPasswordLink('usr-1', SUPER);
+
+    expect(result).toEqual({ sentTo: 's•••@plastago.com.au' });
+    expect(passwordLinksSentFor).toEqual(['usr-1']);
   });
 
   /*

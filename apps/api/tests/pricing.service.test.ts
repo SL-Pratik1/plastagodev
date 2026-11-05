@@ -1,6 +1,7 @@
 import { PricePreviewSchema } from '@plastago/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZONE, createFakeSettingsRepository } from './helpers/fake-settings.js';
+import { FREIGHT } from './helpers/fake-freight-items.js';
 
 /**
  * Pricing (M6).
@@ -21,6 +22,11 @@ vi.mock('../src/domains/settings/settings.repository.js', () => ({
     return repo.repository;
   },
 }));
+
+vi.mock('../src/domains/freight-items/freight-item.repository.js', async () => {
+  const { createFakeFreightItemRepository } = await import('./helpers/fake-freight-items.js');
+  return { freightItemRepository: createFakeFreightItemRepository().repository };
+});
 
 const { pricingService } = await import('../src/domains/settings/pricing.service.js');
 
@@ -49,6 +55,7 @@ describe('quoting a job', () => {
    */
   it('prices Matt’s Domain job to the cent', async () => {
     const quote = await pricingService.quote({
+      freightItemId: FREIGHT.bagged,
       rateCardId: 'clarendon-domaine',
       zoneId: ZONE.sydney,
       expectedAreaM2: 823.41,
@@ -63,6 +70,7 @@ describe('quoting a job', () => {
 
   it('returns a breakdown, not just a total', async () => {
     const quote = await pricingService.quote({
+      freightItemId: FREIGHT.bagged,
       rateCardId: 'tier-1',
       zoneId: ZONE.sydney,
       expectedAreaM2: 1000,
@@ -83,6 +91,7 @@ describe('quoting a job', () => {
 
   it('conforms to the shared contract', async () => {
     const quote = await pricingService.quote({
+      freightItemId: FREIGHT.bagged,
       rateCardId: 'default',
       zoneId: ZONE.newcastle,
       expectedAreaM2: 500,
@@ -97,6 +106,7 @@ describe('quoting a job', () => {
 
   it('charges the zone the job is in, not the one before it', async () => {
     const sydney = await pricingService.quote({
+      freightItemId: FREIGHT.bagged,
       rateCardId: 'default',
       zoneId: ZONE.sydney,
       expectedAreaM2: 1000,
@@ -104,6 +114,7 @@ describe('quoting a job', () => {
       onDate: PRICED_ON,
     });
     const wollongong = await pricingService.quote({
+      freightItemId: FREIGHT.bagged,
       rateCardId: 'default',
       zoneId: ZONE.wollongong,
       expectedAreaM2: 1000,
@@ -111,6 +122,7 @@ describe('quoting a job', () => {
       onDate: PRICED_ON,
     });
     const newcastle = await pricingService.quote({
+      freightItemId: FREIGHT.bagged,
       rateCardId: 'default',
       zoneId: ZONE.newcastle,
       expectedAreaM2: 1000,
@@ -130,6 +142,7 @@ describe('quoting a job', () => {
    */
   it('prices a job with no area at the call-out fee, and says so', async () => {
     const quote = await pricingService.quote({
+      freightItemId: FREIGHT.bagged,
       rateCardId: 'wisdom',
       zoneId: ZONE.sydney,
       expectedAreaM2: null,
@@ -144,6 +157,7 @@ describe('quoting a job', () => {
 
   it('omits the area line rather than showing a zero one', async () => {
     const quote = await pricingService.quote({
+      freightItemId: FREIGHT.bagged,
       rateCardId: 'default',
       zoneId: ZONE.sydney,
       expectedAreaM2: 0,
@@ -159,6 +173,7 @@ describe('quoting a job', () => {
     // rounded per line and then summed into something that disagrees with its
     // own breakdown.
     const quote = await pricingService.quote({
+      freightItemId: FREIGHT.bagged,
       rateCardId: 'default',
       zoneId: ZONE.sydney,
       expectedAreaM2: 823.41,
@@ -174,6 +189,7 @@ describe('quoting a job', () => {
     repo.removeRatesFor('tier-4');
 
     const quote = await pricingService.quote({
+      freightItemId: FREIGHT.bagged,
       rateCardId: 'tier-4',
       zoneId: ZONE.sydney,
       expectedAreaM2: 100,
@@ -196,6 +212,7 @@ describe('quoting a job', () => {
 
     await expect(
       pricingService.quote({
+        freightItemId: FREIGHT.bagged,
         rateCardId: 'default',
         zoneId: ZONE.newcastle,
         expectedAreaM2: 100,
@@ -213,6 +230,7 @@ describe('quoting a job', () => {
   it('tells the person when the date is before the zone’s rates start', async () => {
     await expect(
       pricingService.quote({
+        freightItemId: FREIGHT.bagged,
         rateCardId: 'default',
         zoneId: ZONE.newcastle,
         expectedAreaM2: 100,
@@ -232,6 +250,7 @@ describe('quoting a job', () => {
 
   it('looks up the card it was asked for', async () => {
     await pricingService.quote({
+      freightItemId: FREIGHT.bagged,
       rateCardId: 'wisdom',
       zoneId: ZONE.wollongong,
       expectedAreaM2: 10,
@@ -253,6 +272,7 @@ describe('quoting a job', () => {
 
   it('does not go looking for bag rates when there are no bags', async () => {
     await pricingService.quote({
+      freightItemId: FREIGHT.bagged,
       rateCardId: 'default',
       zoneId: ZONE.sydney,
       expectedAreaM2: 100,

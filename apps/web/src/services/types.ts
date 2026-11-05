@@ -1,6 +1,9 @@
 import type { DriverRunService } from './driver-run.types.js';
 import type {
   Account,
+  Brand,
+  BrandWrite,
+  PublicJobPhotos,
   AccountCommercialTermsDraft,
   CommercialTermsImpact,
   CommercialTermsResult,
@@ -57,6 +60,8 @@ import type {
   MonthlyVolumeReport,
   Notification,
   NotificationSummary,
+  PickupVolumeFilters,
+  PickupVolumeReport,
   ReportFilters,
   Settings,
   Vehicle,
@@ -85,6 +90,11 @@ import type {
   OtpChallenge,
   OtpRequest,
   OtpVerify,
+  ForgotPassword,
+  PasswordLinkStatus,
+  PasswordSignIn,
+  PasswordSignInResult,
+  SetPassword,
   PageMeta,
   PortalAccount,
   PortalAccountUpdate,
@@ -100,6 +110,15 @@ import type {
   PortalSupervisor,
   PortalSupervisorInvite,
   Place,
+  FreightItem,
+  FreightItemWrite,
+  EmailPreview,
+  EmailTemplate,
+  EmailTemplateKey,
+  EmailTemplateWrite,
+  EmailTestResult,
+  AddressDetails,
+  AddressSuggestions,
   PlaceWrite,
   PricePreview,
   RateCardCreate,
@@ -184,6 +203,16 @@ export interface AuthService {
    */
   setActiveRole: (role: Role) => Promise<Session>;
   signOut: () => Promise<void>;
+
+  /* ── Office staff passwords (Matt, 2 Nov) ─────────────────────────────── */
+
+  /** The emailed code next — or, on a PC trusted in the last 7 days, the session itself. */
+  passwordSignIn: (input: PasswordSignIn) => Promise<PasswordSignInResult>;
+  /** Always resolves: whether the address is staff is not the form's to say. */
+  forgotPassword: (input: ForgotPassword) => Promise<void>;
+  /** Whether a set-password link still works. Rejects NOT_FOUND when it does not. */
+  passwordLinkStatus: (token: string) => Promise<PasswordLinkStatus>;
+  setPassword: (input: SetPassword) => Promise<void>;
 }
 
 /** An option for a picker or a filter dropdown. */
@@ -251,6 +280,13 @@ export interface LookupService {
    * the whole (small) set, so the control can open with something in it.
    */
   places: (query: string) => Promise<Place[]>;
+  /**
+   * Street address suggestions while typing (Matt, 2 Nov). `session` is one
+   * id for one person typing one address, ended by `address` below.
+   */
+  addressSuggestions: (query: string, session: string) => Promise<AddressSuggestions>;
+  /** A picked suggestion in pieces, with the serviced suburb it is in. */
+  address: (id: string, session: string) => Promise<AddressDetails>;
 }
 
 /** M1.5 · W1, W2, W16. */
@@ -267,6 +303,8 @@ export interface UserService {
   /** Activate, suspend, or re-invite. Never a hard delete — the audit trail. */
   setStatus: (id: string, status: UserStatus) => Promise<UserListItem>;
   resendInvite: (id: string) => Promise<InvitationResult>;
+  /** A set-password link to a member of office staff (2 Nov) — never the password. */
+  sendPasswordLink: (id: string) => Promise<{ sentTo: string }>;
 }
 
 /**
@@ -510,6 +548,8 @@ export interface InvoiceService {
  * Risk 5 names as the biggest scope trap in the project.
  */
 export interface ReportService {
+  /** Matt's Pickup Volumes report (2 Nov) — several customers, kg by day and by zone. */
+  pickupVolumes: (filters: PickupVolumeFilters) => Promise<PickupVolumeReport>;
   monthlyVolume: (filters: ReportFilters) => Promise<MonthlyVolumeReport>;
   zoneVolume: (filters: ReportFilters) => Promise<ZoneVolumeReport>;
   financial: (filters: ReportFilters) => Promise<FinancialReport>;
@@ -519,6 +559,8 @@ export interface ReportService {
   certificatePdf: (id: string) => Promise<{ url: string }>;
   /** Re-sends the stored document. Null where the account has no address. */
   resendCertificate: (id: string) => Promise<{ sentTo: string | null }>;
+  /** A sample certificate on one brand, as it prints today (2 Nov). */
+  previewCertificate: (brandId: string) => Promise<TemplatePreview>;
 }
 
 /** M9.8 · F53 and M9.9 · F22. */
@@ -590,6 +632,70 @@ export interface NotificationService {
 }
 
 /**
+ * The public photo page behind the link on every invoice (2 Nov). No sign-in:
+ * the token in the link is the whole of the access check.
+ */
+export interface PublicPhotoService {
+  view: (token: string) => Promise<PublicJobPhotos>;
+}
+
+/** The two images a brand owns. */
+export type BrandImageSlot = 'logo' | 'gbca-badge';
+
+/**
+ * Brands (2 Nov) — the letterhead, bank details, invoice prefix and payment
+ * terms each document is issued under. Read by all staff (the pickers need
+ * them); written by a super-admin.
+ */
+/**
+ * Freight items (Matt, 2 Nov) — what a pickup can collect. Read by the office
+ * (Create job lists them); written by a Super Admin or Operations.
+ */
+/**
+ * Email templates (Matt, 2 Nov) — the wording of every outgoing email.
+ * Super Admin only. `preview` and `sendTest` take the UNSAVED edit.
+ */
+export interface EmailTemplateService {
+  list: () => Promise<EmailTemplate[]>;
+  save: (key: EmailTemplateKey, input: EmailTemplateWrite) => Promise<EmailTemplate>;
+  /** Back to the built-in wording. */
+  reset: (key: EmailTemplateKey) => Promise<EmailTemplate>;
+  preview: (key: EmailTemplateKey, input: EmailTemplateWrite) => Promise<EmailPreview>;
+  /** Sends the edit, with sample details, to the signed-in Super Admin. */
+  sendTest: (key: EmailTemplateKey, input: EmailTemplateWrite) => Promise<EmailTestResult>;
+}
+
+export interface FreightItemService {
+  /** Every item, switched-off ones included. */
+  list: () => Promise<FreightItem[]>;
+  create: (input: FreightItemWrite) => Promise<FreightItem>;
+  update: (id: string, input: FreightItemWrite) => Promise<FreightItem>;
+  /** Stops offering it for new jobs. Never deletes — jobs point at it. */
+  archive: (id: string) => Promise<FreightItem>;
+  restore: (id: string) => Promise<FreightItem>;
+}
+
+export interface BrandService {
+  list: () => Promise<Brand[]>;
+  create: (input: BrandWrite) => Promise<Brand>;
+  update: (id: string, input: BrandWrite) => Promise<Brand>;
+  /** Stops offering it on new customers. Never deletes — old invoices point at it. */
+  archive: (id: string) => Promise<Brand>;
+  restore: (id: string) => Promise<Brand>;
+  /**
+   * Upload an image and put it on the brand's documents.
+   *
+   * Three steps behind one method, because the middle one does not go through
+   * this API at all: ask for a ticket, PUT the bytes straight to storage, then
+   * confirm. ⚠️ Nothing changes until the confirm — an upload abandoned halfway
+   * leaves the documents printing whatever image they had.
+   */
+  uploadImage: (id: string, slot: BrandImageSlot, file: File) => Promise<Brand>;
+  /** The logo falls back to the company name in text; the badge switches off. */
+  removeImage: (id: string, slot: BrandImageSlot) => Promise<Brand>;
+}
+
+/**
  * W3, M1.1, M6, M7.5.
  *
  * Invoicing is the only writable section. Pricing is read-only because rates
@@ -600,24 +706,14 @@ export interface SettingsService {
   get: () => Promise<Settings>;
   saveInvoicing: (input: InvoicingSettings) => Promise<Settings['invoicing']>;
 
-  /* ── The invoice logo (M7.5) ─────────────────────────────────────────── */
-
-  /**
-   * Upload a logo and put it on the invoices.
-   *
-   * Three steps behind one method, because the middle one does not go through
-   * this API at all: ask for a ticket, PUT the bytes straight to storage, then
-   * confirm. Resolves with the link to the logo now in force.
-   *
-   * ⚠️ Nothing changes until the confirm. An upload abandoned halfway leaves
-   * the invoices printing whatever logo they had.
+  /*
+   * The invoice logo is not here any more — each brand has its own (2 Nov).
+   * See `BrandService`.
    */
-  uploadLogo: (file: File) => Promise<string | null>;
+
   /** M9.5 — the signature printed on Certificates of Recycling. */
   uploadCertificateSignature: (file: File) => Promise<string | null>;
   removeCertificateSignature: () => Promise<void>;
-  /** Take the logo off. Invoices fall back to the company name in text. */
-  removeLogo: () => Promise<void>;
 
   /* ── Zones (M6.3) ────────────────────────────────────────────────────── */
 
@@ -1096,6 +1192,10 @@ export interface Services {
   readonly vehicles: VehicleService;
   readonly notifications: NotificationService;
   readonly settings: SettingsService;
+  readonly brands: BrandService;
+  readonly freightItems: FreightItemService;
+  readonly emailTemplates: EmailTemplateService;
+  readonly publicPhotos: PublicPhotoService;
   readonly extractor: ExtractorService;
   readonly support: SupportService;
   readonly xero: XeroService;

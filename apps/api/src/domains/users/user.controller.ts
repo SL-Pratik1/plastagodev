@@ -83,4 +83,13 @@ export const userController = {
     const result = await userService.resendInvite(req.validated.params.id, callerFrom(req));
     res.status(202).json(result);
   },
+
+  /** `{ sentTo }` — the masked address the set-password link went to (2 Nov). */
+  sendPasswordLink: async (
+    req: ValidatedRequest<{ params: typeof UserIdParamsSchema }>,
+    res: Response,
+  ): Promise<void> => {
+    const result = await userService.sendPasswordLink(req.validated.params.id, callerFrom(req));
+    res.status(202).json(result);
+  },
 };

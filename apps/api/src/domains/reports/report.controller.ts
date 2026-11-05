@@ -4,7 +4,9 @@ import type { ValidatedRequest } from '../../middleware/validate.js';
 import { reportService, type Caller } from './report.service.js';
 import type {
   CertificateIdParamsSchema,
+  CertificatePreviewSchema,
   ListCertificatesQuerySchema,
+  PickupVolumeQuerySchema,
   PrepareCertificateSchema,
   ReportFiltersQuerySchema,
 } from './report.schemas.js';
@@ -23,6 +25,13 @@ function callerFrom(req: { auth?: Express.Request['auth'] }): Caller {
 }
 
 export const reportController = {
+  pickupVolumes: async (
+    req: ValidatedRequest<{ query: typeof PickupVolumeQuerySchema }>,
+    res: Response,
+  ): Promise<void> => {
+    res.json(await reportService.pickupVolumes(req.validated.query, callerFrom(req)));
+  },
+
   monthlyVolume: async (
     req: ValidatedRequest<{ query: typeof ReportFiltersQuerySchema }>,
     res: Response,
@@ -57,6 +66,14 @@ export const reportController = {
     res: Response,
   ): Promise<void> => {
     res.status(201).json(await reportService.prepareCertificate(req.validated.body, callerFrom(req)));
+  },
+
+  /** `{ url, fileName }` — a sample on one brand, never stored against a record. */
+  previewCertificate: async (
+    req: ValidatedRequest<{ body: typeof CertificatePreviewSchema }>,
+    res: Response,
+  ): Promise<void> => {
+    res.json(await reportService.previewCertificate(req.validated.body.brandId, callerFrom(req)));
   },
 
   issueCertificate: async (

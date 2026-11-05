@@ -23,6 +23,7 @@ import { Link } from 'react-router';
 import { todayInSydney } from '@/lib/geolocation';
 import { useRunSheet } from '@/features/driver/queries';
 import { formatBags, formatBookedArea } from '@/components/driver/area';
+import { TIMEZONE_LABEL } from '@/lib/format';
 
 /**
  * Today's run (M4.1 · W35, W31, W38).
@@ -102,6 +103,8 @@ export function DriverRunSheetPage() {
             hour: '2-digit',
             minute: '2-digit',
             hour12: false,
+            // Sydney time on any phone.
+            timeZone: TIMEZONE_LABEL,
           })}
         </p>
       )}

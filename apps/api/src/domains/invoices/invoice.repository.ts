@@ -99,7 +99,7 @@ interface RawInvoice {
   status: InvoiceStatus;
   accountId: mongoose.Types.ObjectId;
   accountName: string;
-  brandId: BrandId;
+  brandId: mongoose.Types.ObjectId;
   jobId: mongoose.Types.ObjectId | null;
   jobNumber: number | null;
   poNumber: string | null;
@@ -149,7 +149,7 @@ interface InvoiceFilter {
   accountId?: mongoose.Types.ObjectId;
   status?: InvoiceStatus | { $in: InvoiceStatus[] };
   kind?: InvoiceKind;
-  brandId?: BrandId;
+  brandId?: mongoose.Types.ObjectId;
   xeroState?: XeroSyncState;
   jobId?: mongoose.Types.ObjectId;
   issuedOn?: { $gte?: string; $lte?: string };
@@ -652,6 +652,21 @@ export const invoiceRepository = {
   },
 
   /** Ids that exist and are in scope, for a bulk action's own reporting. */
+  /** The brands a set of invoices print for — what a bulk send checks the letterhead of. */
+  async brandIdsOf(ids: readonly string[], scope: InvoiceScope): Promise<string[]> {
+    const objectIds = ids
+      .filter((id) => mongoose.isValidObjectId(id))
+      .map((id) => new mongoose.Types.ObjectId(id));
+
+    if (objectIds.length === 0) return [];
+
+    const filter: InvoiceFilter = { _id: { $in: objectIds } };
+    applyScope(filter, scope);
+
+    const brandIds = await InvoiceModel.distinct('brandId', filter);
+    return brandIds.map((id) => id.toString());
+  },
+
   async existingIds(ids: readonly string[], scope: InvoiceScope): Promise<string[]> {
     const objectIds = ids
       .filter((id) => mongoose.isValidObjectId(id))
@@ -678,7 +693,7 @@ function toListItem(row: RawInvoice): InvoiceListItem {
     invoiceNumber: row.invoiceNumber,
     kind: row.kind,
     status: row.status,
-    brandId: row.brandId,
+    brandId: row.brandId.toHexString(),
     accountId: row.accountId.toHexString(),
     accountName: row.accountName,
     jobId: row.jobId ? row.jobId.toHexString() : null,
@@ -714,7 +729,7 @@ function buildFilter(query: ListInvoicesQuery, scope: InvoiceScope): InvoiceFilt
   if (query.q) filter.$text = { $search: query.q };
   if (query.status) filter.status = query.status;
   if (query.kind) filter.kind = query.kind;
-  if (query.brandId) filter.brandId = query.brandId;
+  if (query.brandId) filter.brandId = new mongoose.Types.ObjectId(query.brandId);
   if (query.xeroState) filter.xeroState = query.xeroState;
 
   if (query.account && mongoose.isValidObjectId(query.account)) {

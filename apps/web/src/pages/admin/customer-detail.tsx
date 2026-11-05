@@ -2,7 +2,6 @@ import {
   ACCOUNT_TYPES,
   ACCOUNT_TYPE_DESCRIPTIONS,
   ACCOUNT_TYPE_LABELS,
-  BRAND_LABELS,
   CAPTURE_MODE_LABELS,
   CONTACT_ROLE_LABELS,
   PO_POLICY_LABELS,
@@ -65,6 +64,7 @@ import {
   useSetRiskAssessmentRequired,
 } from '@/features/customers/queries';
 import { useRateCardOptions } from '@/features/lookups/queries';
+import { useBrandLookup } from '@/features/brands/queries';
 import { useSettings } from '@/features/settings/queries';
 import { describeError } from '@/lib/error-message';
 import {
@@ -112,7 +112,9 @@ export function AdminCustomerDetailPage() {
 
   const { data: account, error, isPending, refetch } = useCustomer(customerId);
   const settings = useSettings().data;
-  const invoicePrefix = settings?.invoicing.invoiceNumberPrefix ?? '';
+  const brands = useBrandLookup();
+  // One customer is on one brand, so every invoice on this page prints that brand's prefix.
+  const invoicePrefix = brands.prefixOf(account?.brandId);
   /* M6.1 — a card's name is on the record, not derivable from its id any more. */
   const rateCardLabels = new Map(
     (useRateCardOptions().data ?? []).map((card) => [card.value, card.label]),
@@ -210,7 +212,7 @@ export function AdminCustomerDetailPage() {
       <PageHeader
         title={account.name}
         breadcrumbs={breadcrumbs}
-        description={`${account.code} · ${BRAND_LABELS[account.brandId]}`}
+        description={`${account.code} · ${brands.nameOf(account.brandId)}`}
         badge={
           <Badge variant={account.status === 'active' ? 'success' : 'outline'}>
             {account.status === 'active' ? 'Active' : 'Inactive'}
@@ -346,7 +348,7 @@ export function AdminCustomerDetailPage() {
                         <span className="flex flex-wrap items-center gap-2">
                           {templateName ?? (
                             <span className="text-muted-foreground">
-                              Follows the {BRAND_LABELS[account.brandId]} default
+                              Follows the {brands.nameOf(account.brandId)} default
                             </span>
                           )}
                           {/*
@@ -381,16 +383,22 @@ export function AdminCustomerDetailPage() {
                        * ESG mailbox with no connection to accounts payable.
                        */
                       label: 'Certificates emailed to',
-                      value: account.certificateEmail ?? (
-                        <span className="text-muted-foreground">Not set</span>
-                      ),
+                      value:
+                        account.certificateEmails.length > 0 ? (
+                          account.certificateEmails.join(', ')
+                        ) : (
+                          <span className="text-muted-foreground">Not set</span>
+                        ),
                     },
                     {
-                      // Matt, 21 Oct — certificates go "only to certain customers".
+                      // Matt, 21 Oct — certificates go "only to certain customers";
+                      // 2 Nov — emailed, or only in their portal.
                       label: 'Receives certificates',
-                      value: account.receivesCertificates
-                        ? 'Yes — issued and emailed at tip-off'
-                        : 'No — none are sent, and the portal hides them',
+                      value: !account.receivesCertificates
+                        ? 'No — none are sent, and the portal hides them'
+                        : account.certificateDelivery === 'email'
+                          ? 'Yes — issued and emailed at tip-off'
+                          : 'Yes — portal only, not emailed',
                     },
                     {
                       // Matt, 21 Oct — who signed, when, from where, and the copy.
@@ -980,6 +988,7 @@ function InvoiceTemplateDialog({
 }) {
   const toast = useToast();
   const assign = useSetInvoiceTemplate(account.id);
+  const brandName = useBrandLookup().nameOf(account.brandId);
 
   /* `''` is the sentinel for "follow the brand" — a select cannot hold null. */
   const [choice, setChoice] = useState(account.invoiceTemplateId ?? '');
@@ -1026,7 +1035,7 @@ function InvoiceTemplateDialog({
                 setChoice(event.target.value);
               }}
             >
-              <option value="">Follow the {BRAND_LABELS[account.brandId]} default</option>
+              <option value="">Follow the {brandName} default</option>
               {/*
                 Only this account's own brand. A PlastaGo customer invoiced on
                 an EasyLift template would receive the wrong company's

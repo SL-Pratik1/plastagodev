@@ -96,13 +96,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return reissued;
   }, [auth, challenge]);
 
+  const signInWithPassword = useCallback(
+    async (email: string, password: string) => {
+      const result = await auth.passwordSignIn({ email, password });
+      if (result.status === 'code-sent') {
+        setChallenge(result.challenge);
+        setIdentifier(email);
+        return null;
+      }
+      // A PC trusted in the last 7 days: no code to enter (Matt, 2 Nov).
+      setSession(result.session);
+      setStatus('authenticated');
+      setSignedOut(false);
+      return result.session;
+    },
+    [auth],
+  );
+
   const verifyCode = useCallback(
-    async (code: string) => {
+    async (code: string, options: { trustDevice?: boolean } = {}) => {
       if (!challenge) {
         throw new ServiceError('CHALLENGE_NOT_FOUND', 'No challenge in progress');
       }
 
-      const issued = await auth.verifyCode({ challengeId: challenge.challengeId, code });
+      const issued = await auth.verifyCode({
+        challengeId: challenge.challengeId,
+        code,
+        ...(options.trustDevice ? { trustDevice: true } : {}),
+      });
       if (KEEPS_SESSION_OFFLINE) await saveSession(issued);
       setSession(issued);
       setStatus('authenticated');
@@ -185,6 +206,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       challenge,
       identifier,
       requestCode,
+      signInWithPassword,
       resendCode,
       verifyCode,
       signOut,
@@ -199,6 +221,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     challenge,
     identifier,
     requestCode,
+    signInWithPassword,
     resendCode,
     verifyCode,
     signOut,

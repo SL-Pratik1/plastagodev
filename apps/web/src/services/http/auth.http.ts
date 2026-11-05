@@ -2,9 +2,14 @@ import type { ApiClient } from '@plastago/api-client';
 import {
   API_PREFIX,
   OtpChallengeSchema,
+  PasswordLinkStatusSchema,
+  PasswordSignInResultSchema,
   SessionSchema,
+  type ForgotPassword,
   type OtpRequest,
   type OtpVerify,
+  type PasswordSignIn,
+  type SetPassword,
 } from '@plastago/shared';
 import * as z from 'zod';
 import type { AuthService } from '../types.js';
@@ -87,6 +92,45 @@ export function createHttpAuthService(api: ApiClient): AuthService {
           method: 'POST',
           // 204: the api client yields `null` for an empty body, so that is
           // what the schema has to accept.
+          schema: z.null(),
+        }),
+      );
+    },
+
+    /* ── Office staff passwords (Matt, 2 Nov) ─────────────────────────── */
+
+    passwordSignIn: (input: PasswordSignIn) =>
+      viaService(() =>
+        api.request(`${base}/password/sign-in`, {
+          method: 'POST',
+          body: input,
+          schema: PasswordSignInResultSchema,
+        }),
+      ),
+
+    forgotPassword: async (input: ForgotPassword) => {
+      await viaService(() =>
+        api.request(`${base}/password/forgot`, {
+          method: 'POST',
+          body: input,
+          // 202 with no body, whatever was typed.
+          schema: z.null(),
+        }),
+      );
+    },
+
+    passwordLinkStatus: (token: string) =>
+      viaService(() =>
+        api.request(`${base}/password/link/${encodeURIComponent(token)}`, {
+          schema: PasswordLinkStatusSchema,
+        }),
+      ),
+
+    setPassword: async (input: SetPassword) => {
+      await viaService(() =>
+        api.request(`${base}/password/set`, {
+          method: 'POST',
+          body: input,
           schema: z.null(),
         }),
       );

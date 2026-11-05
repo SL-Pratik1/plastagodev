@@ -1,14 +1,12 @@
 import {
   CHARGE_CODES,
   CHARGE_CODE_LABELS,
-  BRAND_LABELS,
   INVOICE_LAYOUT_DESCRIPTIONS,
   INVOICE_LAYOUT_LABELS,
   INVOICE_LAYOUTS,
   ROLE_LABELS,
   ROLES,
   type AdditionalServiceSetting,
-  type BrandId,
   type ChargeCode,
   type DriverListName,
   type InvoiceLayout,
@@ -47,7 +45,6 @@ import {
   TabsList,
   TabsPanel,
   TabsTrigger,
-  Textarea,
   cn,
   useToast,
 } from '@plastago/ui';
@@ -55,7 +52,6 @@ import {
   ChevronDownIcon,
   ChevronUpIcon,
   EyeIcon,
-  ImageIcon,
   PenLineIcon,
   PlusIcon,
   Trash2Icon,
@@ -67,16 +63,15 @@ import { useZoneOptions } from '@/features/lookups/queries';
 import type { ZoneOption } from '@/services/types';
 import { PageHeader } from '@/components/page-header';
 import { UnsavedBar } from '@/components/unsaved-bar';
-import { CONFIGURED_BRAND_IDS } from '@/config/brands';
 import { CAPABILITY_GROUPS, ROLE_CAPABILITIES, can } from '@/features/auth/permissions';
+import { BrandsSection } from '@/features/brands/components/brands-section';
+import { useActiveBrands, useBrandLookup } from '@/features/brands/queries';
 import {
   useCreateAdditionalService,
   useDeleteSchedule,
   usePreviewTemplate,
   useRemoveCertificateSignature,
-  useRemoveLogo,
   useUploadCertificateSignature,
-  useUploadLogo,
   useCreateInvoiceTemplate,
   useCreateRateCard,
   useDeleteAdditionalService,
@@ -95,6 +90,9 @@ import {
   useReorderZones,
   useRestoreZone,
 } from '@/features/settings/queries';
+import { EmailTemplatesSection } from '@/features/email-templates/components/email-templates-section';
+import { FreightItemsSection } from '@/features/freight-items/components/freight-items-section';
+import { useFreightItems } from '@/features/freight-items/queries';
 import { SuburbsSection } from '@/features/suburbs/components/suburbs-section';
 import { TermsLibraryCard } from '@/features/terms/components/terms-library-card';
 import { DriverListsCard } from '@/features/settings/components/driver-lists-card';
@@ -103,7 +101,15 @@ import { describeError } from '@/lib/error-message';
 import { formatMoney } from '@/lib/format';
 import { useUnsavedChanges } from '@/lib/use-unsaved-changes';
 
-const TABS = ['roles', 'pricing', 'invoicing', 'terms', 'driver-lists'] as const;
+const TABS = [
+  'roles',
+  'pricing',
+  'brands',
+  'invoicing',
+  'emails',
+  'terms',
+  'driver-lists',
+] as const;
 type TabKey = (typeof TABS)[number];
 
 /** The tab shown when the URL carries no `?tab=`, and the one it omits. */
@@ -123,14 +129,13 @@ const DEFAULT_TAB: TabKey = 'roles';
  * The FIRST entry of each list is that tab's default, and it is the value the
  * URL omits.
  */
-const PRICING_SECTIONS = ['zones', 'suburbs', 'cards', 'services'] as const;
-const INVOICING_SECTIONS = [
-  'workflow',
-  'business',
-  'payment',
-  'templates',
-  'certificates',
-] as const;
+const PRICING_SECTIONS = ['zones', 'suburbs', 'freight-items', 'cards', 'services'] as const;
+/*
+ * "Your business" and "Payment details" are gone (2 Nov): the letterhead, bank
+ * account, prefix and payment terms are per BRAND now — see the Brands tab. An
+ * old `?section=business` link falls back to Workflow, as any unknown one does.
+ */
+const INVOICING_SECTIONS = ['workflow', 'templates', 'certificates'] as const;
 
 type InvoicingSection = (typeof INVOICING_SECTIONS)[number];
 
@@ -292,12 +297,14 @@ export function AdminSettingsPage() {
           <TabsTrigger value="roles">Users & roles</TabsTrigger>
           <TabsTrigger value="pricing">Pricing</TabsTrigger>
           {/*
-            Certificates share this tab because they share its content: the
-            logo, the company details and the ABN under "Your business" print
-            on both documents. A separate top-level tab would put the branding
-            in one place and its second consumer in another.
+            Matt, 2 Nov: each brand has its own letterhead, bank account,
+            invoice prefix and payment terms. Its own tab, ahead of Invoicing,
+            because both documents print from it.
           */}
+          <TabsTrigger value="brands">Brands</TabsTrigger>
           <TabsTrigger value="invoicing">Invoicing &amp; certificates</TabsTrigger>
+          {/* Matt, 2 Nov: "Ability to edit all outgoing email templates". */}
+          <TabsTrigger value="emails">Email templates</TabsTrigger>
           <TabsTrigger value="terms">Terms &amp; conditions</TabsTrigger>
           <TabsTrigger value="driver-lists">Driver lists</TabsTrigger>
         </TabsList>
@@ -315,11 +322,14 @@ export function AdminSettingsPage() {
         <TabsPanel value="pricing">
           <PricingSection settings={data} />
         </TabsPanel>
+        <TabsPanel value="brands">
+          <BrandsSection />
+        </TabsPanel>
         <TabsPanel value="invoicing">
           {/*
             ⚠️ Keyed on the WRITABLE fields, not on `data.invoicing`.
 
-            That object now carries `logoUrl`, which is a freshly signed
+            That object carries `certificateSignatureUrl`, a freshly signed
             storage link minted on every read — so keying on the whole thing
             produced a new key on every refetch, remounting this section and
             discarding whatever the administrator was halfway through typing.
@@ -331,6 +341,10 @@ export function AdminSettingsPage() {
         <TabsPanel value="terms">
           <TermsLibraryCard />
         </TabsPanel>
+        <TabsPanel value="emails">
+          <EmailTemplatesSection />
+        </TabsPanel>
+
         <TabsPanel value="driver-lists">
           <DriverListsPanel />
         </TabsPanel>
@@ -557,6 +571,12 @@ function PricingSection({ settings }: { settings: Settings }) {
           Zones
         </TabsTrigger>
         <TabsTrigger value="suburbs">Suburbs</TabsTrigger>
+        <TabsTrigger
+          value="freight-items"
+          badge={settings.pricing.freightItems.filter((item) => !item.archived).length}
+        >
+          Freight items
+        </TabsTrigger>
         <TabsTrigger value="cards" badge={settings.pricing.rateCards.length}>
           Rate cards
         </TabsTrigger>
@@ -576,6 +596,14 @@ function PricingSection({ settings }: { settings: Settings }) {
       */}
       <TabsPanel value="suburbs">
         <SuburbsSection />
+      </TabsPanel>
+
+      {/*
+        Matt, 2 Nov: "Rate Card – Ability to add more freight items". Before
+        Rate cards, because a set-price item is a price column there.
+      */}
+      <TabsPanel value="freight-items">
+        <FreightItemsSection />
       </TabsPanel>
 
       <TabsPanel value="cards" className="space-y-4">
@@ -1570,6 +1598,7 @@ function ScheduleTable({
   const toast = useToast();
   const remove = useDeleteSchedule();
   const [confirming, setConfirming] = useState(false);
+  const itemNames = useFreightItemNames();
 
   const submit = async () => {
     if (removableFrom === undefined || !schedule) return;
@@ -1634,7 +1663,7 @@ function ScheduleTable({
                 Weight charge
               </th>
               <th scope="col" className="py-1.5 text-right text-xs font-medium">
-                Hook bins 5 · 10 · 15 m³
+                Set-price items
               </th>
             </tr>
           </thead>
@@ -1646,10 +1675,15 @@ function ScheduleTable({
                   {formatMoney(zone.serviceCharge)}
                 </td>
                 <td className="py-1.5 text-right tabular-nums">{weightChargeText(zone)}</td>
-                <td className="py-1.5 text-right tabular-nums text-muted-foreground">
-                  {[zone.hookBin5, zone.hookBin10, zone.hookBin15]
-                    .map((price) => (price === null ? '—' : formatMoney(price)))
-                    .join(' · ')}
+                <td className="py-1.5 text-right text-xs tabular-nums text-muted-foreground">
+                  {zone.itemPrices.length === 0
+                    ? '—'
+                    : zone.itemPrices.map((itemPrice) => (
+                        <span key={itemPrice.freightItemId} className="block">
+                          {itemNames.get(itemPrice.freightItemId) ?? 'Unknown item'}{' '}
+                          {formatMoney(itemPrice.price)}
+                        </span>
+                      ))}
                 </td>
               </tr>
             ))}
@@ -1677,8 +1711,8 @@ function emptyZoneRates(zones: readonly ZoneOption[]): ZoneRateRow[] {
  * One zone line as typed — every figure a string, blanks allowed until submit.
  *
  * Matt, 21 Oct: the second charge is either per m² or a fixed amount, and hook
- * bins carry a set price per zone. Blank hook-bin boxes mean the card does not
- * offer that bin.
+ * bins carry a set price per zone — any set-price freight item since 2 Nov. A
+ * blank item box means the card does not offer that item.
  */
 interface ZoneRateRow {
   zoneId: string;
@@ -1686,16 +1720,15 @@ interface ZoneRateRow {
   weightChargeKind: WeightChargeKind;
   ratePerM2: string;
   fixedWeightCharge: string;
-  hookBin5: string;
-  hookBin10: string;
-  hookBin15: string;
+  /** Freight item id → its price as typed. */
+  itemPrices: Record<string, string>;
 }
 
-const HOOK_BIN_BOXES = [
-  { field: 'hookBin5', label: '5 m³' },
-  { field: 'hookBin10', label: '10 m³' },
-  { field: 'hookBin15', label: '15 m³' },
-] as const;
+/** id → name, for every freight item — switched-off ones too, as old schedules name them. */
+function useFreightItemNames(): ReadonlyMap<string, string> {
+  const { data } = useFreightItems();
+  return new Map((data ?? []).map((item) => [item.id, item.name]));
+}
 
 /** A row seeded from a stored rate, or blank where there is none. */
 function rowFrom(zoneId: string, rate: ZoneRate | undefined): ZoneRateRow {
@@ -1705,25 +1738,25 @@ function rowFrom(zoneId: string, rate: ZoneRate | undefined): ZoneRateRow {
     weightChargeKind: rate?.weightChargeKind ?? 'per-m2',
     ratePerM2: rate && rate.weightChargeKind !== 'fixed' ? rate.ratePerM2 : '',
     fixedWeightCharge: rate?.fixedWeightCharge ?? '',
-    hookBin5: rate?.hookBin5 ?? '',
-    hookBin10: rate?.hookBin10 ?? '',
-    hookBin15: rate?.hookBin15 ?? '',
+    itemPrices: Object.fromEntries(
+      (rate?.itemPrices ?? []).map((itemPrice) => [itemPrice.freightItemId, itemPrice.price]),
+    ),
   };
 }
 
 /** What the server is sent for one row. Only the active weight charge travels. */
 function toZoneRateInput(row: ZoneRateRow): ZoneRateInput {
   const fixed = row.weightChargeKind === 'fixed';
-  const optional = (value: string) => (value.trim() === '' ? null : value.trim());
   return {
     zoneId: row.zoneId,
     serviceCharge: row.serviceCharge.trim(),
     weightChargeKind: row.weightChargeKind,
     ratePerM2: fixed ? '0' : row.ratePerM2.trim(),
     fixedWeightCharge: fixed ? row.fixedWeightCharge.trim() : null,
-    hookBin5: optional(row.hookBin5),
-    hookBin10: optional(row.hookBin10),
-    hookBin15: optional(row.hookBin15),
+    // A blank box is "not offered", so it is not sent at all.
+    itemPrices: Object.entries(row.itemPrices).flatMap(([freightItemId, price]) =>
+      price.trim() === '' ? [] : [{ freightItemId, price: price.trim() }],
+    ),
   };
 }
 
@@ -1766,6 +1799,17 @@ function ZoneRateFields({
   const setZone = (index: number, patch: Partial<ZoneRateRow>) => {
     onChange(zones.map((zone, i) => (i === index ? { ...zone, ...patch } : zone)));
   };
+
+  /*
+   * The set-price items to price: every one switched on, plus any switched-off
+   * one a zone still has a price for — so re-issuing a schedule shows it
+   * rather than silently dropping it.
+   */
+  const { data: freightItems } = useFreightItems();
+  const priced = new Set(zones.flatMap((zone) => Object.keys(zone.itemPrices)));
+  const setPriceItems = (freightItems ?? []).filter(
+    (item) => item.pricing === 'set-price' && (!item.archived || priced.has(item.id)),
+  );
 
   return (
     <div className="space-y-3">
@@ -1848,25 +1892,36 @@ function ZoneRateFields({
               )}
             </div>
 
-            {/* Matt: hook bins are a set price, and it is zone dependent. */}
-            <div className="grid grid-cols-3 gap-2">
-              {HOOK_BIN_BOXES.map((bin) => (
-                <label key={bin.field} className="text-xs text-muted-foreground">
-                  Hook bin {bin.label}
-                  <Input
-                    value={zone[bin.field]}
-                    disabled={disabled}
-                    inputMode="decimal"
-                    placeholder="Not offered"
-                    className="mt-1 font-mono"
-                    aria-label={`Hook bin ${bin.label} price for ${name}`}
-                    onChange={(event) => {
-                      setZone(index, { [bin.field]: sanitizeAmountInput(event.target.value) });
-                    }}
-                  />
-                </label>
-              ))}
-            </div>
+            {/*
+              Matt: hook bins are a set price, and it is zone dependent — and
+              so is every set-price freight item since 2 Nov.
+            */}
+            {setPriceItems.length > 0 && (
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {setPriceItems.map((item) => (
+                  <label key={item.id} className="text-xs text-muted-foreground">
+                    {item.name}
+                    {item.archived ? ' (switched off)' : ''}
+                    <Input
+                      value={zone.itemPrices[item.id] ?? ''}
+                      disabled={disabled}
+                      inputMode="decimal"
+                      placeholder="Not offered"
+                      className="mt-1 font-mono"
+                      aria-label={`${item.name} price for ${name}`}
+                      onChange={(event) => {
+                        setZone(index, {
+                          itemPrices: {
+                            ...zone.itemPrices,
+                            [item.id]: sanitizeAmountInput(event.target.value),
+                          },
+                        });
+                      }}
+                    />
+                  </label>
+                ))}
+              </div>
+            )}
           </div>
         );
       })}
@@ -1878,7 +1933,7 @@ function ZoneRateFields({
       */}
       <p className="text-xs text-muted-foreground">
         Rates take four decimal places — 0.1625 is kept as 0.1625, not rounded to cents. A fixed
-        weight charge ignores the m². Leave a hook bin blank if this card does not offer it.
+        weight charge ignores the m². Leave a freight item blank if this card does not offer it.
       </p>
     </div>
   );
@@ -1894,6 +1949,7 @@ function ZoneRateFields({
 function zoneRateErrors(
   zones: readonly ZoneRateRow[],
   labels: ReadonlyMap<string, string>,
+  itemNames: ReadonlyMap<string, string>,
 ): string | null {
   /*
    * ⚠️ A new check, and it only became possible to fail once zones were data.
@@ -1925,10 +1981,11 @@ function zoneRateErrors(
         ? `${nameOf(zone.zoneId)}'s fixed weight charge is not a valid amount`
         : `${nameOf(zone.zoneId)}'s rate per m² is not a valid amount`;
     }
-    for (const bin of HOOK_BIN_BOXES) {
-      const price = zone[bin.field].trim();
+    for (const [freightItemId, typed] of Object.entries(zone.itemPrices)) {
+      const price = typed.trim();
       if (price !== '' && !amount.test(price)) {
-        return `${nameOf(zone.zoneId)}'s hook bin ${bin.label} price is not a valid amount`;
+        const item = itemNames.get(freightItemId) ?? 'freight item';
+        return `${nameOf(zone.zoneId)}'s ${item} price is not a valid amount`;
       }
     }
   }
@@ -1948,6 +2005,7 @@ function NewRateCardDialog({
   zoneLabels: ReadonlyMap<string, string>;
 }) {
   const toast = useToast();
+  const itemNames = useFreightItemNames();
   const create = useCreateRateCard();
 
   const [label, setLabel] = useState('');
@@ -1976,7 +2034,7 @@ function NewRateCardDialog({
       setError('Give the card a name — it appears wherever an account is assigned one');
       return;
     }
-    const zoneError = zoneRateErrors(zones, zoneLabels);
+    const zoneError = zoneRateErrors(zones, zoneLabels, itemNames);
     if (zoneError) {
       setError(zoneError);
       return;
@@ -2105,6 +2163,7 @@ function IssueScheduleDialog({
   zoneLabels: ReadonlyMap<string, string>;
 }) {
   const toast = useToast();
+  const itemNames = useFreightItemNames();
   const issue = useIssueSchedule();
 
   /*
@@ -2127,7 +2186,7 @@ function IssueScheduleDialog({
   const [error, setError] = useState<string | null>(null);
 
   const submit = async () => {
-    const zoneError = zoneRateErrors(zones, zoneLabels);
+    const zoneError = zoneRateErrors(zones, zoneLabels, itemNames);
     if (zoneError) {
       setError(zoneError);
       return;
@@ -2723,62 +2782,30 @@ function InvoicingSection({ settings }: { settings: Settings }) {
   const save = useSaveInvoicingSettings();
   /*
    * The draft is the WRITE shape. Holding the read shape here would mean the
-   * save body carried `logoUrl` back to a server that only strips it, and —
-   * worse — that the comparison below saw it.
+   * save body carried `certificateSignatureUrl` back to a server that only
+   * strips it, and — worse — that the comparison below saw it.
    */
   const [draft, setDraft] = useState(() => writable(settings.invoicing));
-  const [termsError, setTermsError] = useState<string | null>(null);
-  const [prefixError, setPrefixError] = useState<string | null>(null);
 
   /*
    * ⚠️ The draft and the unsaved bar live ABOVE the tabs, not inside a panel.
    *
-   * Workflow, Business details and Payment details are three faces of ONE form
-   * with one save. Holding the draft here is what lets somebody fill in the ABN
-   * and the BSB in either order and save once; rendering the bar outside the
-   * panels is what keeps "Save" on screen whichever face they end on.
+   * Workflow and Certificates are two faces of ONE form with one save, so the
+   * bar is rendered outside the panels to keep "Save" on screen whichever face
+   * the administrator ends on.
    */
   const [section, setSection] = useSection(INVOICING_SECTIONS);
 
   /*
    * ⚠️ Compared against the writable projection for the same reason the key
-   * above uses it: `logoUrl` differs on every read, so comparing it would put
-   * this form into "unsaved changes" — with a navigation guard attached —
-   * without anybody having typed anything.
+   * above uses it: the signature link differs on every read, so comparing it
+   * would put this form into "unsaved changes" — with a navigation guard
+   * attached — without anybody having typed anything.
    */
   const dirty = JSON.stringify(draft) !== JSON.stringify(writable(settings.invoicing));
   useUnsavedChanges(dirty);
 
-  const show = (next: InvoicingSection) => {
-    setSection(next);
-  };
-
   const submit = async () => {
-    /*
-     * ⚠️ Every refusal below opens the tab holding the field it is about.
-     *
-     * Both validated fields are on Workflow and the save bar is reachable from
-     * all four tabs, so without this, pressing Save on Payment details with a
-     * bad prefix sets an error message onto a panel that is not being rendered
-     * — a button that visibly does nothing.
-     */
-    if (draft.defaultPaymentTermsDays < 0 || draft.defaultPaymentTermsDays > 90) {
-      setTermsError('Enter between 0 and 90 days');
-      show('workflow');
-      return;
-    }
-    setTermsError(null);
-
-    // Letters, digits and hyphens only. A prefix with a slash or a space in it
-    // ends up in Xero and in a builder's accounts system, where it is somebody
-    // else's problem to unpick.
-    if (!/^[A-Za-z0-9-]*$/.test(draft.invoiceNumberPrefix.trim())) {
-      setPrefixError('Letters, digits and hyphens only');
-      show('workflow');
-      return;
-    }
-    setPrefixError(null);
-
     try {
       await save.mutateAsync(draft);
       toast.success('Invoicing settings saved');
@@ -2792,8 +2819,6 @@ function InvoicingSection({ settings }: { settings: Settings }) {
     <Tabs variant="pill" value={section} onValueChange={setSection}>
       <TabsList label="Invoicing and certificate sections">
         <TabsTrigger value="workflow">Workflow</TabsTrigger>
-        <TabsTrigger value="business">Your business</TabsTrigger>
-        <TabsTrigger value="payment">Payment details</TabsTrigger>
         <TabsTrigger value="templates" badge={settings.invoicing.templates.length}>
           Templates
         </TabsTrigger>
@@ -2825,254 +2850,17 @@ function InvoicingSection({ settings }: { settings: Settings }) {
             </div>
 
             {/*
-            Matt, 7:07: *"customisable invoice number prefixes… select the prefix
-            like, for example, if we had PGA, it would put PGA dash in front of
-            the invoice number."*
-
-            Presentation only. The stored number is a bare sequence Xero matches
-            on, so changing this renumbers nothing.
-          */}
-            <div className="sm:max-w-xs">
-              <Field
-                id="invoice-prefix"
-                label="Invoice number prefix"
-                error={prefixError ?? undefined}
-                hint={
-                  draft.invoiceNumberPrefix.trim() === ''
-                    ? 'Leave blank for plain numbers, e.g. #104312.'
-                    : `Invoices will read ${draft.invoiceNumberPrefix.trim()}-104312.`
-                }
-              >
-                {(aria) => (
-                  <Input
-                    {...aria}
-                    value={draft.invoiceNumberPrefix}
-                    maxLength={8}
-                    placeholder="PGA"
-                    className="font-mono"
-                    autoComplete="off"
-                    spellCheck={false}
-                    onChange={(event) => {
-                      setDraft({ ...draft, invoiceNumberPrefix: event.target.value });
-                      setPrefixError(null);
-                    }}
-                  />
-                )}
-              </Field>
-            </div>
-
-            <div className="sm:max-w-xs">
-              <Field
-                id="payment-terms"
-                label="Default payment terms"
-                required
-                error={termsError ?? undefined}
-                hint="Days. Their standard is 7."
-              >
-                {(aria) => (
-                  <Input
-                    {...aria}
-                    type="number"
-                    min={0}
-                    max={90}
-                    value={draft.defaultPaymentTermsDays}
-                    onChange={(event) => {
-                      setDraft({ ...draft, defaultPaymentTermsDays: Number(event.target.value) });
-                    }}
-                  />
-                )}
-              </Field>
-            </div>
-          </CardContent>
-        </Card>
-      </TabsPanel>
-
-      {/*
-        The logo sits with the printed company details because that is what it
-        is — the top of the page the two of them share. It does NOT save with
-        the form, and its own card says so.
-      */}
-      <TabsPanel value="business" className="space-y-4">
-        <LogoCard logoUrl={settings.invoicing.logoUrl} />
-
-        <Card>
-          <CardHeader>
-            <CardTitle>Your business, as it prints</CardTitle>
-            <CardDescription>
-              These appear on every invoice and every Certificate of Recycling. Leave a field blank
-              and it is left off the page.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Field id="company-name" label="Company name">
-                {(aria) => (
-                  <Input
-                    {...aria}
-                    value={draft.companyName}
-                    placeholder="PlastaGo Pty Ltd"
-                    onChange={(event) => {
-                      setDraft({ ...draft, companyName: event.target.value });
-                    }}
-                  />
-                )}
-              </Field>
-              {/*
-              ⚠️ Not decoration. A tax invoice over $82.50 must carry the
-              supplier's ABN, and a customer may lawfully withhold payment on
-              one that does not — so the hint says what it is FOR.
+              The invoice prefix and the default payment terms used to sit
+              here. They are per brand now (2 Nov) — Settings → Brands.
             */}
-              <Field
-                id="company-abn"
-                label="ABN"
-                hint="Required on a tax invoice. Without it a customer can refuse to pay."
-              >
-                {(aria) => (
-                  <Input
-                    {...aria}
-                    value={draft.companyAbn}
-                    placeholder="51 824 753 556"
-                    onChange={(event) => {
-                      setDraft({ ...draft, companyAbn: event.target.value });
-                    }}
-                  />
-                )}
-              </Field>
-            </div>
-
-            <Field id="company-address" label="Address">
-              {(aria) => (
-                <Input
-                  {...aria}
-                  value={draft.companyAddress}
-                  placeholder="1 Recycling Way, Smithfield NSW 2164"
-                  onChange={(event) => {
-                    setDraft({ ...draft, companyAddress: event.target.value });
-                  }}
-                />
-              )}
-            </Field>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Field id="company-phone" label="Phone">
-                {(aria) => (
-                  <Input
-                    {...aria}
-                    value={draft.companyPhone}
-                    onChange={(event) => {
-                      setDraft({ ...draft, companyPhone: event.target.value });
-                    }}
-                  />
-                )}
-              </Field>
-              <Field id="company-email" label="Accounts email">
-                {(aria) => (
-                  <Input
-                    {...aria}
-                    type="email"
-                    value={draft.companyEmail}
-                    onChange={(event) => {
-                      setDraft({ ...draft, companyEmail: event.target.value });
-                    }}
-                  />
-                )}
-              </Field>
-            </div>
-          </CardContent>
-        </Card>
-      </TabsPanel>
-
-      <TabsPanel value="payment">
-        <Card>
-          <CardHeader>
-            <CardTitle>Payment details</CardTitle>
-            <CardDescription>
-              Printed under the totals, with the invoice number as the reference.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <Field id="bank-bsb" label="BSB">
-                {(aria) => (
-                  <Input
-                    {...aria}
-                    value={draft.bankBsb}
-                    placeholder="062-000"
-                    onChange={(event) => {
-                      setDraft({ ...draft, bankBsb: event.target.value });
-                    }}
-                  />
-                )}
-              </Field>
-              <Field id="bank-account" label="Account number">
-                {(aria) => (
-                  <Input
-                    {...aria}
-                    value={draft.bankAccount}
-                    onChange={(event) => {
-                      setDraft({ ...draft, bankAccount: event.target.value });
-                    }}
-                  />
-                )}
-              </Field>
-              {/*
-              The payer's own banking software asks for this. An invoice
-              without it generates a phone call on every first payment.
-            */}
-              <Field id="bank-account-name" label="Account name">
-                {(aria) => (
-                  <Input
-                    {...aria}
-                    value={draft.bankAccountName}
-                    placeholder="PlastaGo Pty Ltd"
-                    onChange={(event) => {
-                      setDraft({ ...draft, bankAccountName: event.target.value });
-                    }}
-                  />
-                )}
-              </Field>
-            </div>
-
-            <Field id="terms-text" label="Payment terms wording">
-              {(aria) => (
-                <Textarea
-                  {...aria}
-                  rows={2}
-                  value={draft.termsText}
-                  placeholder="Payment due within 7 days of the invoice date."
-                  onChange={(event) => {
-                    setDraft({ ...draft, termsText: event.target.value });
-                  }}
-                />
-              )}
-            </Field>
-
-            <Field id="footer-text" label="Footer text" hint="One line, at the foot of every page.">
-              {(aria) => (
-                <Textarea
-                  {...aria}
-                  rows={2}
-                  value={draft.footerText}
-                  onChange={(event) => {
-                    setDraft({ ...draft, footerText: event.target.value });
-                  }}
-                />
-              )}
-            </Field>
-
-            <div className="flex items-center gap-3">
-              <Switch
-                checked={draft.showGbcaBadge}
-                onCheckedChange={(checked) => {
-                  setDraft({ ...draft, showGbcaBadge: checked });
-                }}
-                id="gbca-badge"
-                aria-label="Show the GBCA member badge"
-              />
-              <label htmlFor="gbca-badge" className="text-sm">
-                Show the GBCA member badge
-              </label>
-            </div>
+            <p className="text-xs text-muted-foreground">
+              The invoice prefix, payment terms, bank account and letterhead are set per brand,
+              under{' '}
+              <Link to="/admin/settings?tab=brands" className="underline underline-offset-2">
+                Brands
+              </Link>
+              .
+            </p>
           </CardContent>
         </Card>
       </TabsPanel>
@@ -3087,7 +2875,7 @@ function InvoicingSection({ settings }: { settings: Settings }) {
         There is deliberately no layout control here. Scope Call 1 keeps
         branding in scope and puts layout AUTHORING in v1.1, and Risk 5 names
         the WYSIWYG designer as the biggest single scope trap in the project.
-        Everything else a certificate prints comes from "Your business".
+        Everything else a certificate prints comes from its customer's brand.
       */}
       <TabsPanel value="certificates" className="space-y-4">
         <SignatureCard signatureUrl={settings.invoicing.certificateSignatureUrl} />
@@ -3140,7 +2928,7 @@ function InvoicingSection({ settings }: { settings: Settings }) {
 
       {/*
         ⚠️ OUTSIDE the panels on purpose — see the note on the draft. One form
-        spans three of these tabs, so the bar has to stay on screen whichever of
+        spans two of these tabs, so the bar has to stay on screen whichever of
         them the administrator finishes on.
       */}
       <UnsavedBar
@@ -3149,165 +2937,9 @@ function InvoicingSection({ settings }: { settings: Settings }) {
         onSave={() => void submit()}
         onDiscard={() => {
           setDraft(writable(settings.invoicing));
-          setTermsError(null);
-          setPrefixError(null);
         }}
       />
     </Tabs>
-  );
-}
-
-/* ── The logo (M7.5) ─────────────────────────────────────────────────────── */
-
-/**
- * The mark every invoice carries.
- *
- * ── Why this is its own card and not a field in the form below ────────────
- * Because it does not save with the form. The bytes go straight to storage and
- * the change takes effect the moment they land, so putting it inside a section
- * with an unsaved-changes bar would promise a "discard" that cannot undo it.
- *
- * ⚠️ PNG or JPEG only. The renderer embeds those two and nothing else, so an
- * SVG would store happily and then silently fail to appear on every invoice —
- * the fallback is the company name in text, so nobody would see an error.
- */
-function LogoCard({ logoUrl }: { logoUrl: string | null }) {
-  const toast = useToast();
-  const upload = useUploadLogo();
-  const remove = useRemoveLogo();
-  const inputRef = useRef<HTMLInputElement>(null);
-  const [confirmRemove, setConfirmRemove] = useState(false);
-
-  const choose = async (file: File | undefined) => {
-    if (!file) return;
-
-    /*
-     * Checked here as well as on the server, so somebody who picks a 12 MB
-     * photograph is told at the button rather than after the upload.
-     */
-    if (!['image/png', 'image/jpeg', 'image/jpg'].includes(file.type)) {
-      toast.error('That file type cannot be printed', 'Use a PNG or a JPEG.');
-      return;
-    }
-    if (file.size > 2 * 1024 * 1024) {
-      toast.error('That logo is too large', 'Keep it under 2 MB — it goes on every invoice.');
-      return;
-    }
-
-    try {
-      await upload.mutateAsync(file);
-      toast.success('Logo updated', 'It will appear on the next invoice rendered.');
-    } catch (caught) {
-      const described = describeError(caught);
-      toast.error(described.title, described.detail);
-    }
-  };
-
-  const submitRemove = async () => {
-    try {
-      await remove.mutateAsync();
-      setConfirmRemove(false);
-      toast.success('Logo removed', 'Invoices will print the company name instead.');
-    } catch (caught) {
-      const described = describeError(caught);
-      toast.error(described.title, described.detail);
-    }
-  };
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Logo</CardTitle>
-        <CardDescription>
-          Printed at the top of every invoice. Without one, the company name is printed as text.
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        <div className="flex flex-wrap items-center gap-4">
-          {/*
-            A real preview rather than a filename. The only question a person
-            has here is whether that is the right mark, the right way up, and a
-            storage key answers neither.
-          */}
-          <span className="flex size-24 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/30 p-2">
-            {logoUrl === null ? (
-              <ImageIcon className="size-8 text-muted-foreground/50" aria-hidden />
-            ) : (
-              <img
-                src={logoUrl}
-                alt="The logo as it appears on invoices"
-                className="max-h-full max-w-full object-contain"
-              />
-            )}
-          </span>
-
-          <span className="flex min-w-0 flex-col gap-2">
-            <span className="text-sm text-muted-foreground">
-              {logoUrl === null
-                ? 'No logo yet — invoices print the company name.'
-                : 'This is what your invoices carry today.'}
-            </span>
-
-            <span className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={upload.isPending}
-                onClick={() => {
-                  inputRef.current?.click();
-                }}
-              >
-                {upload.isPending && <Spinner className="text-current" />}
-                <UploadIcon aria-hidden />
-                {logoUrl === null ? 'Upload a logo' : 'Replace'}
-              </Button>
-
-              {logoUrl !== null && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={remove.isPending}
-                  onClick={() => {
-                    setConfirmRemove(true);
-                  }}
-                >
-                  <Trash2Icon aria-hidden />
-                  Remove
-                </Button>
-              )}
-            </span>
-
-            <span className="text-xs text-muted-foreground">PNG or JPEG, up to 2 MB.</span>
-          </span>
-        </div>
-
-        <input
-          ref={inputRef}
-          type="file"
-          accept="image/png,image/jpeg"
-          className="sr-only"
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            // Cleared so picking the SAME file again still fires a change.
-            event.target.value = '';
-            void choose(file);
-          }}
-        />
-      </CardContent>
-
-      <ConfirmDialog
-        open={confirmRemove}
-        onCancel={() => {
-          setConfirmRemove(false);
-        }}
-        onConfirm={() => void submitRemove()}
-        title="Remove the logo?"
-        description="Invoices will print the company name as text instead. Invoices already rendered keep the logo they were drawn with."
-        confirmLabel="Remove logo"
-        tone="destructive"
-        pending={remove.isPending}
-      />
-    </Card>
   );
 }
 
@@ -3522,18 +3154,26 @@ function InvoiceTemplatesCard({ templates }: { templates: readonly InvoiceTempla
         )}
       </CardContent>
 
-      <InvoiceTemplateDialog
-        open={adding}
-        onClose={() => {
-          setAdding(false);
-        }}
-      />
+      {/*
+        Mounted only while open, so each new template starts from a clean form
+        on the first trading brand — read when the dialog opens, not when the
+        page first loaded.
+      */}
+      {adding && (
+        <InvoiceTemplateDialog
+          open
+          onClose={() => {
+            setAdding(false);
+          }}
+        />
+      )}
     </Card>
   );
 }
 
 function InvoiceTemplateRow({ template }: { template: InvoiceTemplate }) {
   const toast = useToast();
+  const brands = useBrandLookup();
   const remove = useDeleteInvoiceTemplate();
   const preview = usePreviewTemplate();
   const [editing, setEditing] = useState(false);
@@ -3586,7 +3226,7 @@ function InvoiceTemplateRow({ template }: { template: InvoiceTemplate }) {
         </span>
       </span>
 
-      <Badge variant="outline">{BRAND_LABELS[template.brandId]}</Badge>
+      <Badge variant="outline">{brands.nameOf(template.brandId)}</Badge>
       <Badge variant="secondary">{template.showsWeight ? 'kg & m²' : 'm² only'}</Badge>
 
       <span className="text-xs text-muted-foreground">
@@ -3669,21 +3309,43 @@ function InvoiceTemplateDialog({
   const toast = useToast();
   const create = useCreateInvoiceTemplate();
   const update = useUpdateInvoiceTemplate();
+  const activeBrands = useActiveBrands();
+  const { byId: brandsById } = useBrandLookup();
 
-  const [form, setForm] = useState<InvoiceTemplateWrite>(() => ({
-    name: template?.name ?? '',
-    brandId: template?.brandId ?? 'plastago',
-    showsWeight: template?.showsWeight ?? false,
-    layout: template?.layout ?? 'standard',
-    accentColour: template?.accentColour ?? '#1a4d3a',
-  }));
+  /*
+   * A NEW template starts on the first trading brand, in that brand's colour
+   * (2 Nov). An existing one keeps its own colour — it may differ on purpose,
+   * as the RCTI's does.
+   */
+  const [form, setForm] = useState<InvoiceTemplateWrite>(() => {
+    const brand = template ? brandsById.get(template.brandId) : activeBrands[0];
+    return {
+      name: template?.name ?? '',
+      brandId: template?.brandId ?? brand?.id ?? '',
+      showsWeight: template?.showsWeight ?? false,
+      layout: template?.layout ?? 'standard',
+      accentColour: template?.accentColour ?? brand?.colour ?? '#1a4d3a',
+    };
+  });
   const [error, setError] = useState<string | null>(null);
+
+  /*
+   * What the picker offers: the trading brands, plus this template's own if it
+   * has since been archived — otherwise the select would silently show another
+   * brand than the one the template is actually on.
+   */
+  const current = template ? brandsById.get(template.brandId) : undefined;
+  const brandOptions = current && !current.active ? [...activeBrands, current] : activeBrands;
 
   const pending = create.isPending || update.isPending;
 
   const submit = async () => {
     if (form.name.trim() === '') {
       setError('Give the template a name');
+      return;
+    }
+    if (form.brandId === '') {
+      setError('Choose the brand this template prints for');
       return;
     }
     if (!/^#[0-9a-fA-F]{6}$/.test(form.accentColour)) {
@@ -3745,12 +3407,20 @@ function InvoiceTemplateDialog({
                 {...aria}
                 value={form.brandId}
                 onChange={(event) => {
-                  setForm({ ...form, brandId: event.target.value as BrandId });
+                  const next = brandsById.get(event.target.value);
+                  setForm({
+                    ...form,
+                    brandId: event.target.value,
+                    // A new template follows its brand's colour; an existing one keeps its own.
+                    accentColour: !template && next ? next.colour : form.accentColour,
+                  });
                 }}
               >
-                {CONFIGURED_BRAND_IDS.map((id) => (
-                  <option key={id} value={id}>
-                    {BRAND_LABELS[id]}
+                {form.brandId === '' && <option value="">Choose a brand</option>}
+                {brandOptions.map((brand) => (
+                  <option key={brand.id} value={brand.id}>
+                    {brand.name}
+                    {brand.active ? '' : ' (archived)'}
                   </option>
                 ))}
               </Select>
@@ -3844,17 +3514,18 @@ function InvoiceTemplateDialog({
  * The invoicing settings with the derived fields removed.
  *
  * ── Why this exists at all ────────────────────────────────────────────────
- * ⚠️ `logoUrl` is minted fresh on every read — a signed link with its own
- * expiry — so two reads of an unchanged database produce two different values.
- * Anything that asks "is this the same as it was?" therefore has to compare the
- * fields a person can actually change, and nothing else.
+ * ⚠️ `certificateSignatureUrl` is minted fresh on every read — a signed link
+ * with its own expiry — so two reads of an unchanged database produce two
+ * different values. Anything that asks "is this the same as it was?" therefore
+ * has to compare the fields a person can actually change, and nothing else.
  *
- * Both callers here learned that the hard way: the section's remount key and
- * its unsaved-changes check each said "changed" on every refetch, which
- * discarded a half-typed form and raised a navigation guard over nothing.
+ * Both callers here learned that the hard way (with the old logo link): the
+ * section's remount key and its unsaved-changes check each said "changed" on
+ * every refetch, which discarded a half-typed form and raised a navigation
+ * guard over nothing.
  */
 function writable(invoicing: Settings['invoicing']): InvoicingSettings {
-  const { logoUrl: _logoUrl, ...rest } = invoicing;
+  const { certificateSignatureUrl: _signatureUrl, ...rest } = invoicing;
   return rest;
 }
 

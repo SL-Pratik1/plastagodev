@@ -1,4 +1,5 @@
 import type { InvoiceKind, InvoiceListItem, InvoiceStatus, XeroSyncState } from '@plastago/shared';
+import { BRAND } from './fake-brands.js';
 import type {
   CreateInvoiceInput,
   InvoiceScope,
@@ -55,7 +56,7 @@ export function createFakeInvoiceRepository() {
         id,
         invoiceNumber: 104_100 + invoices.size,
         kind: 'base',
-        brandId: 'plastago',
+        brandId: BRAND.plastago,
         accountId: 'acc0000000000000000000a1',
         accountName: 'Clarendon Homes',
         jobId: null,
@@ -271,6 +272,15 @@ export function createFakeInvoiceRepository() {
         invoice.xeroState = input.state;
         invoice.xeroMessage = input.message;
         return Promise.resolve(true);
+      },
+
+      brandIdsOf(ids: readonly string[], scope: InvoiceScope) {
+        const brandIds = ids
+          .map((id) => invoices.get(id))
+          .filter((invoice) => invoice !== undefined)
+          .filter((invoice) => scope.accountId === null || invoice.accountId === scope.accountId)
+          .map((invoice) => invoice.brandId);
+        return Promise.resolve([...new Set(brandIds)]);
       },
 
       existingIds(ids: readonly string[], scope: InvoiceScope) {

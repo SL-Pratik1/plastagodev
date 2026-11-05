@@ -62,21 +62,9 @@ export function useSaveInvoicingSettings() {
   return useSettingsMutation((input: InvoicingSettings) => settings.saveInvoicing(input));
 }
 
-/**
- * M7.5 — the invoice logo.
- *
- * Invalidates settings like every other write here: the screen shows the mark
- * the invoices actually print, and that link is part of the settings payload.
+/*
+ * The invoice logo moved to the brand (2 Nov) — see `features/brands/queries`.
  */
-export function useUploadLogo() {
-  const { settings } = useServices();
-  return useSettingsMutation((file: File) => settings.uploadLogo(file));
-}
-
-export function useRemoveLogo() {
-  const { settings } = useServices();
-  return useSettingsMutation(() => settings.removeLogo());
-}
 
 /* ── The certificate signature (M9.5 · F52) ──────────────────────────────── */
 

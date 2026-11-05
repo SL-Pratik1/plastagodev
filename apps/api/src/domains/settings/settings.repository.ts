@@ -14,6 +14,7 @@ import type {
   RateCardId,
   RateCardSummary,
   RateSchedule,
+  FreightItemPrice,
   Settings,
   WeightChargeKind,
   Zone,
@@ -44,10 +45,12 @@ import {
   RateCardModel,
   SEQUENCE_STARTS,
   SETTINGS_SINGLETON_ID,
+  FreightItemPriceModel,
   SettingsModel,
   ZoneModel,
   ZoneRateModel,
 } from './settings.model.js';
+import { freightItemRepository } from '../freight-items/freight-item.repository.js';
 import type { SequenceField } from './settings.model.js';
 
 /**
@@ -81,23 +84,9 @@ interface RawSettings {
   nextJobNumber: number;
   nextInvoiceNumber: number;
   splitAdditionalCharges: boolean;
-  defaultPaymentTermsDays: number;
   assumedCostPerJob: Types.Decimal128;
 
   /* Added after the first release — absent on an unmigrated document. */
-  invoiceNumberPrefix?: string;
-  footerText?: string;
-  bankBsb?: string;
-  bankAccount?: string;
-  logoKey?: string;
-  companyName?: string;
-  companyAbn?: string;
-  companyAddress?: string;
-  companyPhone?: string;
-  companyEmail?: string;
-  termsText?: string;
-  bankAccountName?: string;
-  showGbcaBadge?: boolean;
   certificateSignatureName?: string;
   certificateSignatureTitle?: string;
   certificateSignatureKey?: string;
@@ -110,7 +99,15 @@ interface RawRateCard {
   effectiveTo: Date | null;
 }
 
+/** One stored set-price item price (`freightitemprices`). */
+interface RawItemPrice {
+  zoneRateId: Types.ObjectId;
+  freightItemId: Types.ObjectId;
+  price: Types.Decimal128;
+}
+
 interface RawZoneRate {
+  _id: Types.ObjectId;
   rateCardId: RateCardId;
   zoneId: Types.ObjectId;
   serviceCharge: Types.Decimal128;
@@ -122,9 +119,6 @@ interface RawZoneRate {
    */
   weightChargeKind?: WeightChargeKind | undefined;
   fixedWeightCharge?: Types.Decimal128 | null | undefined;
-  hookBin5?: Types.Decimal128 | null | undefined;
-  hookBin10?: Types.Decimal128 | null | undefined;
-  hookBin15?: Types.Decimal128 | null | undefined;
   /**
    * ⚠️ OPTIONAL, and the type says so deliberately.
    *
@@ -295,10 +289,11 @@ export interface ResolvedRate {
   /** Whether the weight charge is m² × `ratePerM2` or `fixedWeightCharge`. */
   weightChargeKind: WeightChargeKind;
   fixedWeightCharge: string | null;
-  /** Each hook bin's set price here, or null where the card does not offer it. */
-  hookBin5: string | null;
-  hookBin10: string | null;
-  hookBin15: string | null;
+  /**
+   * The stored row these figures came from. A set-price freight item's price
+   * hangs off it (`itemPrice`), dated exactly as the row is.
+   */
+  zoneRateId: string;
   /**
    * Which schedule produced these figures (M6.2).
    *
@@ -339,6 +334,8 @@ export const settingsRepository = {
       rateCards,
       zoneRates,
       zones,
+      itemPrices,
+      freightItems,
       additionalServices,
       templates,
       accountCounts,
@@ -348,6 +345,8 @@ export const settingsRepository = {
       RateCardModel.find().sort({ _id: 1 }).lean<RawRateCard[]>(),
       ZoneRateModel.find().lean<RawZoneRate[]>(),
       zoneSummaries(),
+      FreightItemPriceModel.find().lean<RawItemPrice[]>(),
+      freightItemRepository.list(),
       AdditionalServiceModel.find().sort({ _id: 1 }).lean(),
       InvoiceTemplateModel.find().sort({ _id: 1 }).lean(),
       countAccountsPerRateCard(),
@@ -383,7 +382,6 @@ export const settingsRepository = {
       nextJobNumber: SEQUENCE_STARTS.nextJobNumber,
       nextInvoiceNumber: SEQUENCE_STARTS.nextInvoiceNumber,
       splitAdditionalCharges: true,
-      defaultPaymentTermsDays: 7,
       // No default in the schema either: a cost per job is a real figure
       // somebody has to supply, and zero reads as "not set yet" rather than
       // as a claim that jobs are free.
@@ -410,6 +408,19 @@ export const settingsRepository = {
     const zoneOrder = new Map(zones.map((zone) => [zone.id, zone.displayOrder]));
     const orderOf = (id: string) => zoneOrder.get(id) ?? Number.MAX_SAFE_INTEGER;
 
+    /** Each zone-rate row's set-price item prices (Matt, 2 Nov). */
+    const pricesByRow = new Map<string, FreightItemPrice[]>();
+    for (const itemPrice of itemPrices) {
+      const row = itemPrice.zoneRateId.toHexString();
+      pricesByRow.set(row, [
+        ...(pricesByRow.get(row) ?? []),
+        {
+          freightItemId: itemPrice.freightItemId.toHexString(),
+          price: fromDecimal128(itemPrice.price),
+        },
+      ]);
+    }
+
     const schedulesByCard = new Map<string, Map<string, RateSchedule>>();
     for (const rate of zoneRates) {
       const byDate = schedulesByCard.get(rate.rateCardId) ?? new Map<string, RateSchedule>();
@@ -434,6 +445,7 @@ export const settingsRepository = {
         serviceCharge: fromDecimal128(rate.serviceCharge),
         ratePerM2: fromDecimal128(rate.ratePerM2),
         ...weightChargeOf(rate),
+        itemPrices: pricesByRow.get(rate._id.toHexString()) ?? [],
       });
 
       byDate.set(from, schedule);
@@ -445,6 +457,7 @@ export const settingsRepository = {
     return {
       pricing: {
         zones,
+        freightItems,
         rateCards: rateCards.map((card): RateCardSummary => {
           const schedules = [...(schedulesByCard.get(card._id)?.values() ?? [])]
             /*
@@ -519,7 +532,7 @@ export const settingsRepository = {
           return {
             id,
             name: template.name,
-            brandId: template.brandId as BrandId,
+            brandId: String(template.brandId),
             showsWeight: template.showsWeight,
             /*
              * ⚠️ Coalesced, because `.lean()` does NOT apply schema defaults.
@@ -545,44 +558,21 @@ export const settingsRepository = {
             deletable: assignedAccountCount === 0,
           };
         }),
-        invoiceNumberPrefix: resolved.invoiceNumberPrefix ?? '',
         splitAdditionalCharges: resolved.splitAdditionalCharges,
-        defaultPaymentTermsDays: resolved.defaultPaymentTermsDays,
         /*
-         * ⚠️ Every optional presentation field is coalesced, for the same
-         * reason as `layout` above: `.lean()` returns the stored document, and
-         * a settings singleton written before these fields existed simply does
-         * not have them. `undefined` reaching `z.string()` fails the contract
-         * and takes the whole screen down.
-         *
-         * Empty string is also the RIGHT answer, not just a safe one — the
-         * renderer omits an empty field from the page rather than printing a
-         * placeholder, so an unmigrated database produces a plainer invoice
-         * instead of a broken one.
+         * ⚠️ Coalesced, for the same reason as `layout` above: `.lean()`
+         * returns the stored document, and a singleton written before these
+         * existed does not have them. `undefined` reaching `z.string()` fails
+         * the contract and takes the whole screen down.
          */
-        logoKey: resolved.logoKey ?? '',
-        companyName: resolved.companyName ?? '',
-        companyAbn: resolved.companyAbn ?? '',
-        companyAddress: resolved.companyAddress ?? '',
-        companyPhone: resolved.companyPhone ?? '',
-        companyEmail: resolved.companyEmail ?? '',
-        termsText: resolved.termsText ?? '',
-        footerText: resolved.footerText ?? '',
-        bankBsb: resolved.bankBsb ?? '',
-        bankAccount: resolved.bankAccount ?? '',
-        bankAccountName: resolved.bankAccountName ?? '',
-        showGbcaBadge: resolved.showGbcaBadge ?? false,
         certificateSignatureName: resolved.certificateSignatureName ?? '',
         certificateSignatureTitle: resolved.certificateSignatureTitle ?? '',
         certificateSignatureKey: resolved.certificateSignatureKey ?? '',
         /*
-         * A link to the stored mark, so the screen can show what the invoices
-         * actually print rather than the storage key, which tells a person
-         * nothing. Derived on read and never written back — see the note on
-         * `InvoicingSettingsReadSchema`.
+         * A link to the stored signature, so the screen can show what the
+         * certificates actually print. Derived on read and never written back —
+         * see the note on `InvoicingSettingsReadSchema`.
          */
-        logoUrl: await logoUrlFor(resolved.logoKey ?? ''),
-        /** The same arrangement for the certificate signature (M9.5). */
         certificateSignatureUrl: await logoUrlFor(resolved.certificateSignatureKey ?? ''),
       },
     };
@@ -648,8 +638,35 @@ export const settingsRepository = {
       serviceCharge: fromDecimal128(resolved.serviceCharge),
       ratePerM2: fromDecimal128(resolved.ratePerM2),
       ...weightChargeOf(resolved),
+      zoneRateId: resolved._id.toHexString(),
       scheduleFrom: isoDay(resolved.effectiveFrom),
     };
+  },
+
+  /**
+   * A set-price freight item's price on one zone-rate row (Matt, 2 Nov) — the
+   * row `resolveRate` found, so the price is the one in force on the job's
+   * date. Null: the card does not offer the item in that zone.
+   */
+  async itemPrice(zoneRateId: string, freightItemId: string): Promise<string | null> {
+    if (!isObjectId(zoneRateId) || !isObjectId(freightItemId)) return null;
+    const row = await FreightItemPriceModel.findOne({
+      zoneRateId: new Types.ObjectId(zoneRateId),
+      freightItemId: new Types.ObjectId(freightItemId),
+    }).lean<RawItemPrice>();
+    return row ? fromDecimal128(row.price) : null;
+  },
+
+  /** Every set-price item price on one zone-rate row — for copying a row's figures. */
+  async itemPricesOf(zoneRateId: string): Promise<FreightItemPrice[]> {
+    if (!isObjectId(zoneRateId)) return [];
+    const rows = await FreightItemPriceModel.find({
+      zoneRateId: new Types.ObjectId(zoneRateId),
+    }).lean<RawItemPrice[]>();
+    return rows.map((row) => ({
+      freightItemId: row.freightItemId.toHexString(),
+      price: fromDecimal128(row.price),
+    }));
   },
 
   /**
@@ -850,7 +867,7 @@ export const settingsRepository = {
                 .lean<RawZoneRate[]>();
 
         if (source.length > 0) {
-          await ZoneRateModel.insertMany(
+          const copies = await ZoneRateModel.insertMany(
             source.map((row) => ({
               rateCardId: row.rateCardId,
               zoneId: id,
@@ -870,16 +887,13 @@ export const settingsRepository = {
               serviceCharge: shift(row.serviceCharge, input.adjustServiceCharge),
               ratePerM2: shift(row.ratePerM2, input.adjustRatePerM2),
               /*
-               * The fixed weight charge and hook-bin prices come across
-               * verbatim. Dropping them would turn a fixed-price card into
+               * The fixed weight charge comes across verbatim (and the
+               * set-price item prices, below). Dropping them would turn a fixed-price card into
                * a per-m² one in the new zone, and the first booking there
                * would be invoiced on the wrong basis.
                */
               weightChargeKind: row.weightChargeKind ?? 'per-m2',
               fixedWeightCharge: row.fixedWeightCharge ?? null,
-              hookBin5: row.hookBin5 ?? null,
-              hookBin10: row.hookBin10 ?? null,
-              hookBin15: row.hookBin15 ?? null,
               /*
                * The window, unchanged. This is what makes the new zone's
                * history tile exactly as the source's does.
@@ -901,6 +915,29 @@ export const settingsRepository = {
             })),
             session ? { session, ordered: true } : { ordered: true },
           );
+
+          /*
+           * And each copied row's set-price item prices, against its copy —
+           * verbatim, for the reason the fixed weight charge is: a card that
+           * offers a hook bin in the source zone offers it in the new one.
+           */
+          const copyOf = new Map(
+            source.map((row, index) => [row._id.toHexString(), copies[index]?._id]),
+          );
+          const prices = await FreightItemPriceModel.find({
+            zoneRateId: { $in: source.map((row) => row._id) },
+          })
+            .session(session ?? null)
+            .lean<RawItemPrice[]>();
+          const copiedPrices = prices.flatMap((itemPrice) => {
+            const to = copyOf.get(itemPrice.zoneRateId.toHexString());
+            return to
+              ? [{ zoneRateId: to, freightItemId: itemPrice.freightItemId, price: itemPrice.price }]
+              : [];
+          });
+          if (copiedPrices.length > 0) {
+            await FreightItemPriceModel.insertMany(copiedPrices, session ? { session } : {});
+          }
         }
 
         return { id: id.toString(), rowsCopied: source.length };
@@ -908,6 +945,7 @@ export const settingsRepository = {
       {
         label: 'settings.createZone',
         compensate: async () => {
+          await deleteItemPricesOf({ zoneId: id });
           await ZoneRateModel.deleteMany({ zoneId: id });
           await ZoneModel.deleteOne({ _id: id });
         },
@@ -1193,6 +1231,7 @@ export const settingsRepository = {
    * was raised on.
    */
   async deleteRateCard(id: RateCardId): Promise<void> {
+    await deleteItemPricesOf({ rateCardId: id });
     await ZoneRateModel.deleteMany({ rateCardId: id });
     await RateCardModel.deleteOne({ _id: id });
   },
@@ -1370,27 +1409,13 @@ export const settingsRepository = {
   /**
    * Save the invoicing block.
    *
-   * ⚠️ Seven fields used to be missing from this `$set` — the whole company
-   * block, the terms wording and the bank ACCOUNT NAME. They were read back on
-   * the next request from the stored document, so the screen showed the old
-   * value and the person who had just typed their ABN saw it silently revert.
-   * Worse, `saveInvoicing` in the service VALIDATES those same fields, so the
-   * API refused a malformed ABN and then discarded a valid one.
-   *
-   * The consequence was not cosmetic: `companyName` and `companyAbn` are what
-   * make the document a tax invoice, so no invoice this system rendered could
-   * carry either.
-   *
    * ── Why the list is written out rather than spread ────────────────────────
-   * `$set: input` would also write `templates` and `logoUrl`, which are not
-   * scalars on this document — one is its own collection and the other is a
-   * derived link. Naming each field is what keeps a read-shaped object from
-   * being written back verbatim, which is how the two drifted apart in the
-   * first place.
+   * `$set: input` would also write `templates` and `certificateSignatureUrl`,
+   * which are not scalars on this document — one is its own collection and the
+   * other is a derived link. Naming each field is what keeps a read-shaped
+   * object from being written back verbatim.
    *
-   * ⚠️ `logoKey` is deliberately NOT here. It is written by its own endpoints
-   * after the bytes land, and a client echoing back a stale key must not be
-   * able to repoint the logo.
+   * The letterhead is not here: it moved to the brand (2 Nov).
    */
   async saveInvoicing(input: InvoicingSettings): Promise<void> {
     await SettingsModel.updateOne(
@@ -1398,20 +1423,7 @@ export const settingsRepository = {
       {
         $setOnInsert: ON_FIRST_WRITE,
         $set: {
-          invoiceNumberPrefix: input.invoiceNumberPrefix,
           splitAdditionalCharges: input.splitAdditionalCharges,
-          defaultPaymentTermsDays: input.defaultPaymentTermsDays,
-          companyName: input.companyName,
-          companyAbn: input.companyAbn,
-          companyAddress: input.companyAddress,
-          companyPhone: input.companyPhone,
-          companyEmail: input.companyEmail,
-          termsText: input.termsText,
-          footerText: input.footerText,
-          bankBsb: input.bankBsb,
-          bankAccount: input.bankAccount,
-          bankAccountName: input.bankAccountName,
-          showGbcaBadge: input.showGbcaBadge,
           /*
            * ⚠️ The signature KEY is absent from this write on purpose.
            *
@@ -1429,29 +1441,13 @@ export const settingsRepository = {
   },
 
   /**
-   * M7.5 — point the invoices at a logo, or take it away.
+   * M9.5 — point the certificates at a signature image, or take it away.
    *
    * Separate from `saveInvoicing` because the bytes and the record are written
    * at different moments: the browser PUTs the image to storage first, and only
-   * a successful upload should change what the invoices print.
+   * a successful upload should change what the certificates print. (The logo
+   * that used to sit beside this moved to the brand, 2 Nov.)
    */
-  async setLogoKey(key: string): Promise<void> {
-    await SettingsModel.updateOne(
-      { _id: SETTINGS_SINGLETON_ID },
-      { $setOnInsert: ON_FIRST_WRITE, $set: { logoKey: key } },
-      SINGLETON_UPSERT,
-    );
-  },
-
-  /** The stored logo key, or an empty string. */
-  async logoKey(): Promise<string> {
-    const row = await SettingsModel.findById(SETTINGS_SINGLETON_ID)
-      .select({ logoKey: 1 })
-      .lean<{ logoKey?: string }>();
-    return row?.logoKey ?? '';
-  },
-
-  /** M9.5 — point the certificates at a signature image, or take it away. */
   async setCertificateSignatureKey(key: string): Promise<void> {
     await SettingsModel.updateOne(
       { _id: SETTINGS_SINGLETON_ID },
@@ -1524,6 +1520,7 @@ export const settingsRepository = {
     const vacatedEnd = doomed[0]?.effectiveTo;
     if (vacatedEnd === undefined) return false;
 
+    await deleteItemPricesOf({ rateCardId: id, effectiveFrom: from });
     await ZoneRateModel.deleteMany({ rateCardId: id, effectiveFrom: from });
 
     /*
@@ -1782,7 +1779,7 @@ async function insertSchedule(
 ): Promise<void> {
   const from = startOfSydneyDay(effectiveFrom);
 
-  await ZoneRateModel.insertMany(
+  const rows = await ZoneRateModel.insertMany(
     zones.map((rate) => {
       const fixed = rate.weightChargeKind === 'fixed';
       return {
@@ -1795,32 +1792,44 @@ async function insertSchedule(
         weightChargeKind: rate.weightChargeKind,
         fixedWeightCharge:
           fixed && rate.fixedWeightCharge !== null ? toDecimal128(rate.fixedWeightCharge) : null,
-        hookBin5: optionalDecimal(rate.hookBin5),
-        hookBin10: optionalDecimal(rate.hookBin10),
-        hookBin15: optionalDecimal(rate.hookBin15),
         effectiveFrom: from,
         effectiveTo,
       };
     }),
   );
+
+  // Each zone's set-price item prices, against the row just written for it.
+  const itemPrices = zones.flatMap((rate, index) => {
+    const row = rows[index];
+    return row
+      ? rate.itemPrices.map((itemPrice) => ({
+          zoneRateId: row._id,
+          freightItemId: new Types.ObjectId(itemPrice.freightItemId),
+          price: toDecimal128(itemPrice.price),
+        }))
+      : [];
+  });
+  if (itemPrices.length > 0) await FreightItemPriceModel.insertMany(itemPrices);
 }
 
-function optionalDecimal(value: string | null): Types.Decimal128 | null {
-  return value === null ? null : toDecimal128(value);
+/** Removes the set-price item prices hanging off the zone-rate rows a filter names. */
+async function deleteItemPricesOf(rows: Record<string, unknown>): Promise<void> {
+  const found = await ZoneRateModel.find(rows)
+    .select({ _id: 1 })
+    .lean<Array<{ _id: Types.ObjectId }>>();
+  if (found.length === 0) return;
+  await FreightItemPriceModel.deleteMany({ zoneRateId: { $in: found.map((row) => row._id) } });
 }
 
 /**
- * A stored row's weight charge and hook-bin prices, as strings.
+ * A stored row's weight charge, as strings.
  *
- * Rows written before fixed pricing carry none of these fields, and read as
- * per-m² with no hook bins offered — exactly what they priced.
+ * Rows written before fixed pricing carry neither field, and read as per-m² —
+ * exactly what they priced.
  */
 function weightChargeOf(row: RawZoneRate): {
   weightChargeKind: WeightChargeKind;
   fixedWeightCharge: string | null;
-  hookBin5: string | null;
-  hookBin10: string | null;
-  hookBin15: string | null;
 } {
   const read = (value: Types.Decimal128 | null | undefined) =>
     value === null || value === undefined ? null : fromDecimal128(value);
@@ -1828,9 +1837,6 @@ function weightChargeOf(row: RawZoneRate): {
   return {
     weightChargeKind: row.weightChargeKind ?? 'per-m2',
     fixedWeightCharge: read(row.fixedWeightCharge),
-    hookBin5: read(row.hookBin5),
-    hookBin10: read(row.hookBin10),
-    hookBin15: read(row.hookBin15),
   };
 }
 

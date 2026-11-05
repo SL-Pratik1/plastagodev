@@ -1,9 +1,7 @@
 import {
-  HOOK_BIN_RATE_FIELDS,
   pickupName,
   type AwaitingCallUp,
   type CallUpRequest,
-  type FreightItem,
   type PageMeta,
   type PortalBookingDraft,
   type PortalChangeRequest,
@@ -24,6 +22,9 @@ import { logger } from '../../lib/logger.js';
 import { assertPlausibleReadyDate } from '../../lib/ready-date.js';
 import { notificationService } from '../notifications/notification.service.js';
 import { accountRepository } from '../accounts/account.repository.js';
+import { brandRepository } from '../brands/brand.repository.js';
+import { freightItemRepository } from '../freight-items/freight-item.repository.js';
+import { freightItemService } from '../freight-items/freight-item.service.js';
 import { pricingInputsFor } from '../jobs/job.repository.js';
 import { jobService, type Caller as JobCaller } from '../jobs/job.service.js';
 import { callUpService, type CallUpOutcome } from '../queues/call-up.service.js';
@@ -74,7 +75,7 @@ export const portalService = {
    */
   async scope(caller: Caller): Promise<PortalScopeContract> {
     const account = await requireAccount(caller);
-    const settings = await settingsRepository.get();
+    const brand = await brandRepository.findLetterhead(account.brandId);
 
     return {
       accountId: account.id,
@@ -84,11 +85,12 @@ export const portalService = {
       capturesWeight: account.captureMode === 'area-and-weight',
       poRequired: account.poPolicy === 'required-before-invoice',
       /*
-       * The office's prefix travels with the scope because the customer has to
+       * Their BRAND's prefix travels with the scope because the customer has to
        * quote the same number back when they pay (Matt, 7:07), and the portal
-       * cannot read office settings.
+       * cannot read brands. One account is on one brand, so one prefix is right
+       * for every invoice they can see.
        */
-      invoiceNumberPrefix: settings.invoicing.invoiceNumberPrefix,
+      invoiceNumberPrefix: brand?.invoicePrefix ?? '',
       canSeePricing: canSeePricing(caller),
       /*
        * What this field is NOT: the enforcement. The server narrows the query
@@ -268,7 +270,7 @@ export const portalService = {
         purchaseOrderId: draft.purchaseOrderId,
         readyDate: draft.readyDate,
         serviceLevel: draft.serviceLevel,
-        freightItem: portalFreightItem(draft.bagCount),
+        freightItemId: await portalFreightItemId(draft.bagCount),
         /*
          * ⚠️ Null means "the purchase order has it" — the builder's supervisor
          * genuinely does not know (Matt, 29:21). The office booking path takes a
@@ -409,7 +411,7 @@ export const portalService = {
         purchaseOrderId: draft.purchaseOrderId,
         readyDate: draft.readyDate,
         serviceLevel: draft.serviceLevel,
-        freightItem: portalFreightItem(draft.bagCount),
+        freightItemId: await portalFreightItemId(draft.bagCount),
         expectedAreaM2: draft.expectedAreaM2 ?? 0,
         bagCount: draft.bagCount,
         notes: draft.notes,
@@ -445,11 +447,14 @@ export const portalService = {
     const priced = await pricingInputsFor(id);
     if (!priced) throw AppError.notFound('No such job');
 
-    // The same rule as booking: bags asked for means bagged. A hook bin is
+    // The same rule as booking: bags asked for means bagged. An item the
+    // office chose — a hook bin, or anything else without a system role — is
     // the office's to change, never the portal's.
-    const freightItem = HOOK_BIN_ITEMS.has(priced.freightItem)
-      ? priced.freightItem
-      : portalFreightItem(input.bagCount);
+    const current = await freightItemRepository.findById(priced.freightItemId);
+    const freightItemId =
+      current && current.role === null
+        ? priced.freightItemId
+        : await portalFreightItemId(input.bagCount);
 
     /*
      * The edit is held to the booking form's rule — Matt, 21 Oct: exact m²
@@ -461,7 +466,7 @@ export const portalService = {
       zoneId: priced.zoneId,
       expectedAreaM2: input.expectedAreaM2,
       bagCount: input.bagCount,
-      freightItem,
+      freightItemId,
       onDate: input.readyDate,
     });
     if (quote.areaPriced && input.expectedAreaM2 === null) {
@@ -481,7 +486,7 @@ export const portalService = {
       targetDate: addBusinessDays(input.readyDate, slaBusinessDays),
       expectedAreaM2: input.expectedAreaM2,
       bagCount: input.bagCount,
-      freightItem,
+      freightItemId,
       serviceLevel: input.serviceLevel,
       poNumber: input.poNumber.trim() || null,
       notes: input.notes,
@@ -500,7 +505,7 @@ export const portalService = {
     if (
       input.expectedAreaM2 !== priced.expectedAreaM2 ||
       input.bagCount !== priced.bagCount ||
-      freightItem !== priced.freightItem
+      freightItemId !== priced.freightItemId
     ) {
       await jobService.reprice(id, account.rateCardId, {
         actor: caller.name,
@@ -827,18 +832,14 @@ function toJobCaller(caller: Caller): JobCaller {
   };
 }
 
-const HOOK_BIN_ITEMS = new Set<FreightItem>(
-  Object.keys(HOOK_BIN_RATE_FIELDS) as FreightItem[],
-);
-
 /**
- * Bagged or hand load, for a portal booking.
+ * Bagged or hand load, for a portal booking — the two system freight items.
  *
  * The "Crane on site" box used to decide this, and it is gone — Matt, 21 Oct:
  * *"There will never be a crane on site."* Bags asked for means bagged.
  */
-function portalFreightItem(bagCount: number): FreightItem {
-  return bagCount > 0 ? 'plasterboard-bagged' : 'plasterboard-hand-load';
+async function portalFreightItemId(bagCount: number): Promise<string> {
+  return (await freightItemService.forRole(bagCount > 0 ? 'bagged' : 'hand-load')).id;
 }
 
 /**

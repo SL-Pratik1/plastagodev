@@ -20,7 +20,7 @@ export const CERTIFICATES_COLLECTION = 'certificates';
  * would quietly disagree with the PDF somebody already submitted to an auditor,
  * which is the one failure this record exists to prevent.
  *
- * ⚠️ The tonnage is the RECOVERED weight from the tip-off reconciliation
+ * ⚠️ The weight is the RECOVERED weight from the tip-off reconciliation
  * (M4.4) — never derived from the m² used for pricing. Those are two different
  * quantities: m² is the board installed, kg is what came back on the truck.
  */
@@ -47,6 +47,18 @@ const certificateSchema = new Schema(
     accountId: { type: Schema.Types.ObjectId, required: true, ref: 'Account' },
     /** Frozen copy — the certificate must read the same in five years. */
     accountName: { type: String, required: true, trim: true },
+    /** Frozen copy of the customer's own address — "ISSUED TO" (2 Nov). */
+    accountAddress: { type: String, default: null, trim: true },
+
+    /**
+     * REFERENCE → `brands._id`. The letterhead, colour, badge and wording it
+     * prints (2 Nov).
+     *
+     * Taken from the customer at preparation and then FROZEN, like everything
+     * else here: a customer who later moves brand must not change the company
+     * named on a certificate that is already in somebody's Green Star pack.
+     */
+    brandId: { type: Schema.Types.ObjectId, required: true, ref: 'Brand' },
 
     /** Set when the scope narrows to one site or one job. */
     siteName: { type: String, default: null, trim: true },
@@ -61,8 +73,12 @@ const certificateSchema = new Schema(
     /** REFERENCE → `jobs._id`, on a single-job certificate. */
     jobId: { type: Schema.Types.ObjectId, default: null, ref: 'Job' },
     jobNumber: { type: Number, default: null, min: 1 },
+    /** Frozen copy of the job's PO, printed beside the pickup number. Job scope only. */
+    poNumber: { type: String, default: null, trim: true },
     /** `YYYY-MM-DD` — the day the material left the site. Job scope only. */
     collectedOn: { type: String, default: null },
+    /** The instant it left, for the time printed beside that date. Job scope only. */
+    collectedAt: { type: Date, default: null },
 
     periodFrom: { type: String, required: true },
     periodTo: { type: String, required: true },
@@ -80,13 +96,16 @@ const certificateSchema = new Schema(
     areaM2: { type: Number, default: null, min: 0 },
 
     /**
-     * The number the whole document exists for.
+     * The number the whole document exists for, in WHOLE KILOGRAMS.
      *
      * Matt's own wording: *"Your job of X amount of square metres had X amount
      * of waste, and that has been successfully diverted from landfill."* Both
      * figures appear; only this one is auditable.
+     *
+     * Kilograms since 2 Nov (Matt: kg, not tonnes). It replaced
+     * `tonnesDiverted`, which was rounded to 0.1 t — see `certificate.migration`.
      */
-    tonnesDiverted: { type: Number, required: true, min: 0, default: 0 },
+    kgDiverted: { type: Number, required: true, min: 0, default: 0 },
 
     /* ── The audit trail, frozen with the figures ─────────────────────── */
 

@@ -70,7 +70,8 @@ export const UserSignInSchema = z
     id: ObjectIdSchema,
     at: IsoDateTimeSchema,
     channel: z.enum(['email', 'sms']),
-    outcome: z.enum(['success', 'failed-code', 'expired-code', 'locked-out']),
+    // `failed-password` since staff passwords (2 Nov); `locked-out` covers both factors.
+    outcome: z.enum(['success', 'failed-code', 'expired-code', 'locked-out', 'failed-password']),
     device: z.string(),
   })
   .meta({ id: 'UserSignIn' });

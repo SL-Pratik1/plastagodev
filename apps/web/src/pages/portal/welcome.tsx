@@ -1,4 +1,8 @@
-import { AccountOnboardingSchema, type AccountOnboarding } from '@plastago/shared';
+import {
+  AccountOnboardingSchema,
+  type AccountOnboarding,
+  type AccountOnboardingInput,
+} from '@plastago/shared';
 import { useAuth } from '@/features/auth/auth-context';
 import { AdministratorOnly } from '@/features/portal/administrator-only';
 import {
@@ -84,7 +88,7 @@ function WelcomeScreen() {
     formState: { errors, isSubmitting },
     setError,
     setValue,
-  } = useForm<AccountOnboarding>({
+  } = useForm<AccountOnboardingInput, unknown, AccountOnboarding>({
     resolver: zodResolver(AccountOnboardingSchema),
     mode: 'onTouched',
     values: {
@@ -96,7 +100,8 @@ function WelcomeScreen() {
       postcode: details?.postcode ?? '',
       accountsContactName: details?.accountsContactName ?? '',
       accountsContactEmail: details?.accountsContactEmail ?? '',
-      certificateEmail: details?.certificateEmail ?? '',
+      // One box, comma-separated — the schema splits it into the list.
+      certificateEmails: details?.certificateEmails.join(', ') ?? '',
     },
   });
 
@@ -276,16 +281,15 @@ function WelcomeScreen() {
             <Field
               id="onb-certificate-email"
               label="Recycling certificates emailed to"
-              error={errors.certificateEmail?.message}
-              hint="Often a compliance or sustainability address. Leave blank to use your accounts email."
+              error={errors.certificateEmails?.message}
+              hint="Separate several with commas. Often a compliance or sustainability address."
             >
               {(control) => (
                 <Input
                   {...control}
-                  type="email"
                   inputMode="email"
-                  placeholder="esg@company.com.au"
-                  {...register('certificateEmail')}
+                  placeholder="esg@company.com.au, site@company.com.au"
+                  {...register('certificateEmails')}
                 />
               )}
             </Field>

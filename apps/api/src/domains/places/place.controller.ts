@@ -4,7 +4,13 @@ import type { ValidatedRequest } from '../../middleware/validate.js';
 import { AppError } from '../../lib/app-error.js';
 import type { Caller } from './place.service.js';
 import { placeService } from './place.service.js';
-import type { PlaceIdParamsSchema, SearchPlacesQuerySchema } from './place.schemas.js';
+import type {
+  AddressIdParamsSchema,
+  AddressSessionQuerySchema,
+  AddressSuggestQuerySchema,
+  PlaceIdParamsSchema,
+  SearchPlacesQuerySchema,
+} from './place.schemas.js';
 
 /**
  * Controller layer — HTTP in, HTTP out. No business rules, no Mongoose.
@@ -19,6 +25,30 @@ export const placeController = {
   ): Promise<void> => {
     const places = await placeService.search(req.validated.query.q);
     res.json(places);
+  },
+
+  suggestAddresses: async (
+    req: ValidatedRequest<{ query: typeof AddressSuggestQuerySchema }>,
+    res: Response,
+  ): Promise<void> => {
+    const { q, session } = req.validated.query;
+    res.json(await placeService.suggestAddresses(q, session));
+  },
+
+  lookUpAddress: async (
+    req: ValidatedRequest<{
+      params: typeof AddressIdParamsSchema;
+      query: typeof AddressSessionQuerySchema;
+    }>,
+    res: Response,
+  ): Promise<void> => {
+    const address = await placeService.lookUpAddress(
+      req.validated.params.id,
+      req.validated.query.session,
+    );
+    // The form keeps what was typed; this only says there is nothing to fill in.
+    if (!address) throw AppError.notFound('That address could not be looked up — type it in');
+    res.json(address);
   },
 
   list: async (req: Request, res: Response): Promise<void> => {

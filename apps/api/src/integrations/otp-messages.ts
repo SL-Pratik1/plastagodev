@@ -1,4 +1,5 @@
 import { env } from '../config/env.js';
+import { renderTemplate } from './email-templates/render.js';
 import type { OutboundEmail, OutboundSms } from './messaging.js';
 
 /**
@@ -26,38 +27,17 @@ function minutesFrom(seconds: number): number {
 }
 
 export function buildOtpEmail(to: string, code: string): OutboundEmail {
-  const brand = env.OTP_SENDER_NAME;
-  const minutes = minutesFrom(env.OTP_TTL_SECONDS);
-
-  const text = [
-    `Your ${brand} sign-in code is ${code}`,
-    '',
-    `Enter it on the sign-in screen. It expires in ${String(minutes)} minutes.`,
-    '',
-    `If you didn't try to sign in, you can ignore this email — but if it keeps`,
-    `happening, tell the office.`,
-  ].join('\n');
-
-  // Inline styles only: Outlook strips <style> blocks, and a broken layout on a
-  // sign-in code reads as a phishing attempt.
-  const html = `
-<div style="font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:16px;line-height:1.5;color:#1B3820;max-width:480px">
-  <p style="margin:0 0 20px">Your ${escapeHtml(brand)} sign-in code is:</p>
-  <p style="margin:0 0 20px;font-size:34px;font-weight:700;letter-spacing:6px;color:#1B3820">${escapeHtml(code)}</p>
-  <p style="margin:0 0 20px">Enter it on the sign-in screen. It expires in ${String(minutes)} minutes.</p>
-  <p style="margin:0;color:#5a6b5c;font-size:14px">
-    If you didn&rsquo;t try to sign in, you can ignore this email &mdash; but if it keeps
-    happening, tell the office.
-  </p>
-</div>`.trim();
-
   return {
     to,
-    // No code in the subject: notification previews on a lock screen are
-    // readable by anyone holding the phone.
-    subject: `Your ${brand} sign-in code`,
-    text,
-    html,
+    /*
+     * The wording is a template (Matt, 2 Nov). Two rules from above are kept
+     * by the template check rather than by hand: `{{code}}` must stay in the
+     * email, and may never go in the subject — a lock-screen preview is
+     * readable by anyone holding the phone.
+     */
+    ...renderTemplate('sign-in-code', {
+      values: { code, minutes: minutesFrom(env.OTP_TTL_SECONDS) },
+    }),
   };
 }
 
@@ -73,12 +53,4 @@ export function buildOtpSms(to: string, code: string): OutboundSms {
       `${brand}: your sign-in code is ${code}. ` +
       `Expires in ${String(minutes)} min. Never share it.`,
   };
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
 }

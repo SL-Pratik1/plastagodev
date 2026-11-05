@@ -2,6 +2,7 @@ import {
   ROLE_LABELS,
   USER_STATUS_LABELS,
   USER_STATUSES,
+  isOfficeRole,
   type UserListItem,
 } from '@plastago/shared';
 import {
@@ -17,6 +18,7 @@ import {
 import {
   BanIcon,
   CheckIcon,
+  KeyRoundIcon,
   MoreHorizontalIcon,
   SendIcon,
   UserPlusIcon,
@@ -33,7 +35,13 @@ import { useAuth } from '@/features/auth/auth-context';
 import { UserFormDialog } from '@/features/users/components/user-form-dialog';
 import { assignableRoles, isCustomerRole } from '@/features/users/roles';
 import { useAccountOptions } from '@/features/lookups/queries';
-import { useResendInvite, useSetUserStatus, useUser, useUserList } from '@/features/users/queries';
+import {
+  useResendInvite,
+  useSendPasswordLink,
+  useSetUserStatus,
+  useUser,
+  useUserList,
+} from '@/features/users/queries';
 import { describeError } from '@/lib/error-message';
 import { formatDateTime, formatMobile } from '@/lib/format';
 
@@ -86,6 +94,7 @@ export function AdminUsersPage() {
   const editing = useUser(editingId ?? undefined);
   const setStatus = useSetUserStatus();
   const resendInvite = useResendInvite();
+  const sendPasswordLink = useSendPasswordLink();
 
   const filters: readonly FilterDefinition[] = [
     {
@@ -151,6 +160,24 @@ export function AdminUsersPage() {
           result.detail ?? 'Nothing went out. Check their email and mobile, or tell them by phone.',
         );
       }
+    } catch (caught) {
+      const described = describeError(caught);
+      toast.error(described.title, described.detail);
+    }
+  };
+
+  /*
+   * Office staff create their OWN password (Matt, 2 Nov; the user's choice,
+   * 3 Nov) — the office can only send them the link to do it, for a first
+   * password or a forgotten one.
+   */
+  const sendLink = async (user: UserListItem) => {
+    try {
+      const { sentTo } = await sendPasswordLink.mutateAsync(user.id);
+      toast.success(
+        'Password link sent',
+        `Emailed to ${sentTo}. It works once, for 72 hours — ${user.name} chooses the password.`,
+      );
     } catch (caught) {
       const described = describeError(caught);
       toast.error(described.title, described.detail);
@@ -244,6 +271,16 @@ export function AdminUsersPage() {
               }}
             >
               Resend invitation
+            </MenuItem>
+          )}
+          {row.status !== 'suspended' && row.email && row.roles.some(isOfficeRole) && (
+            <MenuItem
+              icon={KeyRoundIcon}
+              onSelect={() => {
+                void sendLink(row);
+              }}
+            >
+              Send password link
             </MenuItem>
           )}
           <MenuSeparator />

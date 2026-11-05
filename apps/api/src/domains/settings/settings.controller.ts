@@ -17,6 +17,7 @@ import { AppError } from '../../lib/app-error.js';
 import type { Request } from 'express';
 import { todayInSydney } from '../../lib/business-day.js';
 import type { ValidatedRequest } from '../../middleware/validate.js';
+import { freightItemService } from '../freight-items/freight-item.service.js';
 import { pricingService } from './pricing.service.js';
 import type {
   DriverListParamsSchema,
@@ -48,29 +49,6 @@ export const settingsController = {
   ): Promise<void> => {
     const saved = await settingsService.saveInvoicing(req.validated.body, callerOf(req));
     res.json(saved);
-  },
-
-  /* ── The invoice logo (M7.5) ─────────────────────────────────────────── */
-
-  presignLogo: async (
-    req: ValidatedRequest<{ body: typeof LogoUploadRequestSchema }>,
-    res: Response,
-  ): Promise<void> => {
-    res.json(await settingsService.presignLogo(req.validated.body, callerOf(req)));
-  },
-
-  /** 200 with the link to the logo now in force. */
-  confirmLogo: async (
-    req: ValidatedRequest<{ body: typeof LogoConfirmSchema }>,
-    res: Response,
-  ): Promise<void> => {
-    const logoUrl = await settingsService.confirmLogo(req.validated.body.key, callerOf(req));
-    res.json({ logoUrl });
-  },
-
-  removeLogo: async (req: Request, res: Response): Promise<void> => {
-    await settingsService.removeLogo(callerOf(req));
-    res.status(204).send();
   },
 
   /* ── The certificate signature (M9.5) ─────────────────────────────────── */
@@ -127,7 +105,7 @@ export const settingsController = {
     req: ValidatedRequest<{ query: typeof QuoteQuerySchema }>,
     res: Response,
   ): Promise<void> => {
-    const { rateCardId, zoneId, expectedAreaM2, bagCount, freightItem, onDate } =
+    const { rateCardId, zoneId, expectedAreaM2, bagCount, freightItemId, onDate } =
       req.validated.query;
 
     const preview = await pricingService.quote({
@@ -135,7 +113,7 @@ export const settingsController = {
       zoneId,
       expectedAreaM2: expectedAreaM2 ?? null,
       bagCount: bagCount ?? 0,
-      freightItem: freightItem ?? 'plasterboard-bagged',
+      freightItemId: freightItemId ?? (await freightItemService.forRole('bagged')).id,
       /*
        * ⚠️ Today's date in SYDNEY, not `new Date()` sliced to ten characters.
        * A preview asked for at 9am on the 1st would otherwise price on the

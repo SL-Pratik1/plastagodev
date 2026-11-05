@@ -1,4 +1,4 @@
-import { BRAND_IDS, ROLES, USER_STATUSES, normaliseMobile } from '@plastago/shared';
+import { ROLES, USER_STATUSES, normaliseMobile } from '@plastago/shared';
 import { Schema, model, type InferSchemaType } from 'mongoose';
 import { BRANDS_COLLECTION } from '../brands/brand.model.js';
 
@@ -90,9 +90,9 @@ const userSchema = new Schema(
     notes: { type: String, required: false, default: '', trim: true },
     /** REFERENCE → `accounts._id`. Only ever set for the two customer roles. */
     accountId: { type: Schema.Types.ObjectId, ref: 'Account', default: null },
-    /** REFERENCES → `brands._id`. Slug keys — see `brand.model.ts`. */
+    /** REFERENCES → `brands._id`. Which brands this person works for. */
     brandIds: {
-      type: [{ type: String, ref: 'Brand', enum: BRAND_IDS }],
+      type: [{ type: Schema.Types.ObjectId, ref: 'Brand' }],
       required: true,
       default: [],
     },
@@ -198,6 +198,17 @@ const authChallengeSchema = new Schema(
      * account exists (see `revealUnknownIdentifier`). Verification always fails.
      */
     decoy: { type: Boolean, required: true, default: false },
+    /**
+     * `second-factor` when the code follows a correct staff PASSWORD (2 Nov).
+     * Only such a code can mint a session carrying an office role, or earn a
+     * trusted PC — see `auth/staff-login-policy.ts`.
+     */
+    purpose: {
+      type: String,
+      required: true,
+      enum: ['sign-in', 'second-factor'],
+      default: 'sign-in',
+    },
     /** For the audit trail of sign-in attempts (§9). */
     requestIp: { type: String, default: null },
     /**
@@ -250,21 +261,21 @@ export const USER_JSON_SCHEMA = {
       items: { enum: [...ROLES] },
     },
     status: { enum: [...USER_STATUSES] },
+    // References, so the type is the one thing worth pinning here.
     brandIds: {
       bsonType: 'array',
-      items: { enum: [...BRAND_IDS] },
+      items: { bsonType: 'objectId' },
     },
-    // Reference, so the type is the one thing worth pinning here.
     accountId: { bsonType: ['objectId', 'null'] },
   },
 } as const;
 
 export const BRAND_JSON_SCHEMA = {
   bsonType: 'object',
-  required: ['_id', 'label', 'active'],
+  required: ['_id', 'name', 'active'],
   properties: {
-    _id: { enum: [...BRAND_IDS] },
-    label: { bsonType: 'string', minLength: 1 },
+    _id: { bsonType: 'objectId' },
+    name: { bsonType: 'string', minLength: 1 },
     active: { bsonType: 'bool' },
   },
 } as const;

@@ -1,5 +1,4 @@
 import {
-  BRAND_LABELS,
   CAPTURE_MODE_LABELS,
   CAPTURE_MODES,
   PO_POLICIES,
@@ -17,6 +16,7 @@ import { DataTableToolbar } from '@/components/data-table/data-table-toolbar';
 import type { DataTableColumn, FilterDefinition } from '@/components/data-table/types';
 import { useListQuery } from '@/components/data-table/use-list-query';
 import { PageHeader } from '@/components/page-header';
+import { useBrandLookup } from '@/features/brands/queries';
 import { useCustomerList } from '@/features/customers/queries';
 import { useRateCardOptions } from '@/features/lookups/queries';
 import { formatRelative } from '@/lib/format';
@@ -99,7 +99,7 @@ function filtersWith(rateCards: readonly { value: string; label: string }[]): Fi
 }
 
 /**
- * The grid's columns, given the rate-card names.
+ * The grid's columns, given the rate-card and brand names.
  *
  * ── Why this is a function and not a constant ─────────────────────────────
  * It was a constant until rate cards stopped being a compile-time enum. The
@@ -113,6 +113,7 @@ function filtersWith(rateCards: readonly { value: string; label: string }[]): Fi
  */
 function columnsWith(
   rateCardLabels: ReadonlyMap<string, string>,
+  brandName: (id: string) => string,
 ): readonly DataTableColumn<AccountListItem>[] {
   return [
     {
@@ -131,7 +132,7 @@ function columnsWith(
       id: 'brand',
       header: 'Brand',
       priority: 'secondary',
-      cell: (row) => <Badge variant="secondary">{BRAND_LABELS[row.brandId]}</Badge>,
+      cell: (row) => <Badge variant="secondary">{brandName(row.brandId)}</Badge>,
     },
     {
       id: 'status',
@@ -223,6 +224,7 @@ export function AdminCustomersPage() {
    */
   const rateCards = useRateCardOptions().data ?? [];
   const rateCardLabels = new Map(rateCards.map((card) => [card.value, card.label]));
+  const brands = useBrandLookup();
 
   return (
     <div className="space-y-6">
@@ -247,7 +249,7 @@ export function AdminCustomersPage() {
 
         <DataTable
           caption="Customer accounts"
-          columns={columnsWith(rateCardLabels)}
+          columns={columnsWith(rateCardLabels, brands.nameOf)}
           rows={data?.data ?? []}
           getRowId={(row) => row.id}
           isPending={isPending}

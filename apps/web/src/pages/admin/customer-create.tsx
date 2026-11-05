@@ -4,9 +4,10 @@ import {
   ACCOUNT_TYPE_LABELS,
   AccountDraftSchema,
   AccountTypeSchema,
-  BRAND_LABELS,
   CAPTURE_MODES,
   CAPTURE_MODE_LABELS,
+  CERTIFICATE_DELIVERIES,
+  CERTIFICATE_DELIVERY_LABELS,
   PO_POLICIES,
   PO_POLICY_LABELS,
   type AccountType,
@@ -28,11 +29,12 @@ import {
 } from '@plastago/ui';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { BuildingIcon } from 'lucide-react';
+import { useEffect } from 'react';
 import { useForm, useWatch } from 'react-hook-form';
 import * as z from 'zod';
 import { Link, useNavigate } from 'react-router';
 import { PageHeader } from '@/components/page-header';
-import { CONFIGURED_BRAND_IDS, IS_MULTI_BRAND } from '@/config/brands';
+import { useActiveBrands } from '@/features/brands/queries';
 import { useCreateCustomer } from '@/features/customers/queries';
 import { useRateCardOptions, useSelectableZones } from '@/features/lookups/queries';
 import { normaliseAbnInput } from '@/lib/format';
@@ -92,7 +94,16 @@ const CustomerFormSchema = AccountDraftSchema.extend({
    * list loads and after, so `defaultValues` never has to wait on a fetch.
    */
   primaryZoneId: z.string(),
+  // '' until the brands load — and the message below is the office's, not "24-character hex".
+  brandId: z.string(),
 }).superRefine((values, ctx) => {
+  if (values.brandId === '') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['brandId'],
+      message: 'Choose the brand this customer trades with.',
+    });
+  }
   if (values.primaryZoneId === '') {
     ctx.addIssue({
       code: 'custom',
@@ -138,14 +149,17 @@ export function AdminCustomerCreatePage() {
   /* Live zones only: a new customer is never assigned to a retired one. */
   const zones = useSelectableZones();
 
+  const activeBrands = useActiveBrands();
+
   const {
     register,
     handleSubmit,
     control,
+    getFieldState,
     formState: { errors, isSubmitting },
     setError,
     setValue,
-  } = useForm<CustomerForm>({
+  } = useForm<CustomerForm, unknown, z.output<typeof CustomerFormSchema>>({
     resolver: zodResolver(CustomerFormSchema),
     mode: 'onTouched',
     defaultValues: {
@@ -154,7 +168,8 @@ export function AdminCustomerCreatePage() {
       abn: '',
       // Empty, not 'builder' — see `CustomerFormSchema`.
       accountType: '',
-      brandId: 'plastago',
+      // Filled in from the first trading brand once the brands load — see below.
+      brandId: '',
       // Empty, not 'default' — see `CustomerFormSchema`.
       rateCardId: '',
       poPolicy: 'not-required',
@@ -166,7 +181,9 @@ export function AdminCustomerCreatePage() {
       sendInvitation: false,
       notes: '',
       receivesCertificates: false,
-      certificateEmail: '',
+      certificateDelivery: 'email',
+      // One box, comma-separated — the schema splits it into the list.
+      certificateEmails: '',
     },
   });
 
@@ -175,6 +192,34 @@ export function AdminCustomerCreatePage() {
   const accountType = useWatch({ control, name: 'accountType' });
   const sendInvitation = useWatch({ control, name: 'sendInvitation' });
   const receivesCertificates = useWatch({ control, name: 'receivesCertificates' });
+  const certificateDelivery = useWatch({ control, name: 'certificateDelivery' });
+  const brandId = useWatch({ control, name: 'brandId' });
+
+  /*
+   * A brand's payment terms are the STARTING value for its new customers
+   * (2 Nov) — so choosing a brand fills them in, unless somebody has already
+   * typed this customer's own. Each customer can still differ, as before.
+   */
+  const applyBrand = (id: string) => {
+    const brand = activeBrands.find((candidate) => candidate.id === id);
+    if (brand && !getFieldState('paymentTermsDays').isDirty) {
+      setValue('paymentTermsDays', brand.paymentTermsDays);
+    }
+  };
+
+  /*
+   * The first trading brand, once the list has loaded. With one brand the
+   * picker is hidden and this IS the choice; with several it is a sensible
+   * start. Only while nothing is chosen, so a pick is never overwritten.
+   */
+  const firstBrand = activeBrands[0];
+  useEffect(() => {
+    if (brandId !== '' || !firstBrand) return;
+    setValue('brandId', firstBrand.id);
+    if (!getFieldState('paymentTermsDays').isDirty) {
+      setValue('paymentTermsDays', firstBrand.paymentTermsDays);
+    }
+  }, [brandId, firstBrand, setValue, getFieldState]);
 
   const submit = handleSubmit(async (values) => {
     try {
@@ -188,7 +233,7 @@ export function AdminCustomerCreatePage() {
         accountType: values.accountType as AccountType,
         receivesCertificates,
         // Only kept when ticked — an unticked box should not save a hidden address.
-        certificateEmail: receivesCertificates ? (values.certificateEmail ?? '') : '',
+        certificateEmails: receivesCertificates ? values.certificateEmails : [],
       });
 
       /*
@@ -372,23 +417,27 @@ export function AdminCustomerCreatePage() {
             </Field>
 
             {/*
-              One configured brand is not a choice, so the form submits its
-              default — the same rule the conversion dialog follows.
-
-              It used to list every id in `BRAND_IDS`, which is the set the
-              SCHEMA accepts so that records already carrying EasyLift or BrickGo
-              keep their label. Neither trades, so offering them here let the
-              office open an account under a brand that does not operate. The set
-              a person can choose from follows `config/brands`; re-listing one
-              there brings this field back.
+              One trading brand is not a choice, so the form submits it — the
+              same rule the conversion dialog follows. Only TRADING brands are
+              offered: an archived one stays on its old records but takes no new
+              customers. Shown regardless when something is wrong with it, so an
+              error never sits on a hidden field.
             */}
-            {IS_MULTI_BRAND && (
+            {(activeBrands.length > 1 || errors.brandId) && (
               <Field id="cc-brand" label="Brand" required error={errors.brandId?.message}>
                 {(aria) => (
-                  <Select {...aria} {...register('brandId')}>
-                    {CONFIGURED_BRAND_IDS.map((brand) => (
-                      <option key={brand} value={brand}>
-                        {BRAND_LABELS[brand]}
+                  <Select
+                    {...aria}
+                    {...register('brandId', {
+                      onChange: (event: { target: { value: string } }) => {
+                        applyBrand(event.target.value);
+                      },
+                    })}
+                  >
+                    {brandId === '' && <option value="">Choose a brand</option>}
+                    {activeBrands.map((brand) => (
+                      <option key={brand.id} value={brand.id}>
+                        {brand.name}
                       </option>
                     ))}
                   </Select>
@@ -441,7 +490,7 @@ export function AdminCustomerCreatePage() {
               label="Payment terms"
               required
               error={errors.paymentTermsDays?.message}
-              hint="Days. Their standard is 7."
+              hint="Days. Starts at the brand's standard terms."
             >
               {(aria) => (
                 <Input
@@ -494,31 +543,54 @@ export function AdminCustomerCreatePage() {
               <span>
                 <span className="block text-sm font-medium">Receives certificates</span>
                 <span className="block text-xs text-muted-foreground">
-                  A Certificate of Recycling is issued and emailed after each crane-weighed pickup.
-                  Needs m² + kg above and a certificate email.
+                  A Certificate of Recycling is issued after each crane-weighed pickup. Needs m² +
+                  kg above.
                 </span>
               </span>
             </label>
 
             {receivesCertificates && (
-              <Field
-                id="cc-certificate-email"
-                label="Certificates emailed to"
-                required
-                error={errors.certificateEmail?.message}
-                hint="Often a sustainability or ESG mailbox, not accounts."
-                className="sm:col-span-2"
-              >
-                {(aria) => (
-                  <Input
-                    {...aria}
-                    type="email"
-                    inputMode="email"
-                    placeholder="esg@company.com.au"
-                    {...register('certificateEmail')}
-                  />
-                )}
-              </Field>
+              <>
+                {/* Matt, 2 Nov — some customers only want them in the portal. */}
+                <Field
+                  id="cc-certificate-delivery"
+                  label="How certificates reach them"
+                  error={errors.certificateDelivery?.message}
+                  className="sm:col-span-2"
+                >
+                  {(aria) => (
+                    <Select {...aria} {...register('certificateDelivery')}>
+                      {CERTIFICATE_DELIVERIES.map((delivery) => (
+                        <option key={delivery} value={delivery}>
+                          {CERTIFICATE_DELIVERY_LABELS[delivery]}
+                        </option>
+                      ))}
+                    </Select>
+                  )}
+                </Field>
+
+                <Field
+                  id="cc-certificate-email"
+                  label="Certificates emailed to"
+                  required={certificateDelivery === 'email'}
+                  error={errors.certificateEmails?.message}
+                  hint={
+                    certificateDelivery === 'email'
+                      ? 'Separate several with commas. Often a sustainability or ESG mailbox, not accounts.'
+                      : 'Optional — used only if you resend one. Separate several with commas.'
+                  }
+                  className="sm:col-span-2"
+                >
+                  {(aria) => (
+                    <Input
+                      {...aria}
+                      inputMode="email"
+                      placeholder="esg@company.com.au, site@company.com.au"
+                      {...register('certificateEmails')}
+                    />
+                  )}
+                </Field>
+              </>
             )}
           </CardContent>
         </Card>

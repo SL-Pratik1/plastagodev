@@ -17,6 +17,9 @@ import {
   DriverJobWeightsPage,
   DriverPreStartPage,
   DriverReportDefectPage,
+  PublicJobPhotosPage,
+  ForgotPasswordPage,
+  SetPasswordPage,
   DriverRunSheetPage,
   DriversPage,
   DriverTipOffPage,
@@ -194,8 +197,19 @@ export const router = createBrowserRouter([
         children: [
           { path: 'sign-in', element: <SignInPage /> },
           { path: 'verify', element: <VerifyOtpPage /> },
+          // Office staff passwords (Matt, 2 Nov): asking for a link, and using one.
+          { path: 'forgot-password', element: load(<ForgotPasswordPage />) },
+          { path: 'set-password', element: load(<SetPasswordPage />) },
         ],
       },
+
+      /*
+       * The public photo page behind the link on every invoice (Matt, 2 Nov).
+       * OUTSIDE `RequireAuth` on purpose: the people it is for — a builder's
+       * accounts clerk — have no login, and the token in the path is the
+       * access check. Served on every surface; the invoice prints the console's.
+       */
+      { path: 'photos/:token', element: load(<PublicJobPhotosPage />) },
 
       // ── Authenticated ─────────────────────────────────────────────────
       {

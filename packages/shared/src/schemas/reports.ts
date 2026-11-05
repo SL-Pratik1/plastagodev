@@ -6,7 +6,7 @@ import {
   NonEmptyStringSchema,
   ObjectIdSchema,
 } from './primitives.js';
-import { ZoneSchema } from './party.js';
+import { BrandIdSchema, ZoneSchema } from './party.js';
 
 /**
  * Reporting (M9.1–M9.3, M9.6) and diversion certificates (M9.5 · F52 · W15).
@@ -82,6 +82,88 @@ export const MonthlyVolumeReportSchema = z
     totalChargesExGst: MoneySchema,
   })
   .meta({ id: 'MonthlyVolumeReport' });
+
+/* ── Pickup volumes (Matt, 2 Nov) ────────────────────────────────────────── */
+
+/** How many customers one Pickup Volumes report can be run for at once. */
+export const PICKUP_VOLUME_MAX_CUSTOMERS = 50;
+/**
+ * How many job rows one report returns. The charts and totals always cover
+ * every matching job; past this the table stops and says so, because a
+ * browser — and a spreadsheet anyone reads — is not the place for 20,000 rows.
+ */
+export const PICKUP_VOLUME_MAX_ROWS = 5000;
+
+/**
+ * Matt's "Monthly Pickup Volumes" — the TransVirtual export he sends today,
+ * run for one customer or several at once (*"filterable by multiple
+ * customers"*). Empty `accountIds` means every customer.
+ */
+export const PickupVolumeFiltersSchema = z
+  .object({
+    from: IsoDateSchema,
+    to: IsoDateSchema,
+    accountIds: z.array(ObjectIdSchema).max(PICKUP_VOLUME_MAX_CUSTOMERS),
+    suburb: z.string().nullable(),
+    /* A plain string, for the same bookmark reason as `ReportFiltersSchema.zoneId`. */
+    zoneId: z.string().trim().max(40).nullable(),
+    driverId: ObjectIdSchema.nullable(),
+  })
+  .meta({ id: 'PickupVolumeFilters' });
+
+/** One completed pickup — a row of Matt's "Site Data" table. */
+export const PickupVolumeRowSchema = z
+  .object({
+    jobId: ObjectIdSchema,
+    jobNumber: z.number().int().positive(),
+    customer: z.string(),
+    zone: z.string(),
+    /** The SYDNEY day it was collected. */
+    pickedUpOn: IsoDateSchema,
+    /** "Job Ref" on Matt's sheet — the customer's PO. */
+    jobRef: z.string().nullable(),
+    address: z.string(),
+    suburb: z.string(),
+    areaM2: z.number().nonnegative().nullable(),
+    /** Whole kilograms. Null where the job was not weighed — never a misleading 0. */
+    weightKg: z.number().int().nonnegative().nullable(),
+  })
+  .meta({ id: 'PickupVolumeRow' });
+
+/** "Daily Pickup Volume (kgs)" — one bar per day that had a pickup. */
+export const PickupVolumeDaySchema = z
+  .object({
+    date: IsoDateSchema,
+    jobs: z.number().int().nonnegative(),
+    weightKg: z.number().int().nonnegative(),
+  })
+  .meta({ id: 'PickupVolumeDay' });
+
+/** "Monthly Pickup Volume (kgs) by Zone" — one bar per zone. */
+export const PickupVolumeZoneSchema = z
+  .object({
+    zoneId: z.string(),
+    label: NonEmptyStringSchema,
+    jobs: z.number().int().nonnegative(),
+    weightKg: z.number().int().nonnegative(),
+  })
+  .meta({ id: 'PickupVolumeZone' });
+
+export const PickupVolumeReportSchema = z
+  .object({
+    filters: PickupVolumeFiltersSchema,
+    /** Customer, then zone, then day — the order Matt's sheet reads in. */
+    rows: z.array(PickupVolumeRowSchema),
+    /** True when more jobs matched than `PICKUP_VOLUME_MAX_ROWS`; the totals still cover all of them. */
+    truncated: z.boolean(),
+    byDay: z.array(PickupVolumeDaySchema),
+    byZone: z.array(PickupVolumeZoneSchema),
+    totalJobs: z.number().int().nonnegative(),
+    totalAreaM2: z.number().nonnegative(),
+    /** Null when nothing in the report was weighed — m²-only customers (M2.3). */
+    totalWeightKg: z.number().int().nonnegative().nullable(),
+  })
+  .meta({ id: 'PickupVolumeReport' });
 
 /** M9.3 — the Sydney / Wollongong / Newcastle split. */
 export const ZoneVolumeRowSchema = z
@@ -206,6 +288,17 @@ export const CertificateSchema = z
     state: CertificateStateSchema,
     accountId: ObjectIdSchema,
     accountName: NonEmptyStringSchema,
+    /**
+     * The customer's own address, frozen at preparation — "ISSUED TO" on the
+     * document (2 Nov). Null where the customer has none on file.
+     */
+    accountAddress: z.string().nullable(),
+    /**
+     * The brand it is issued under — letterhead, colour, badge and wording.
+     * Frozen with the figures: a customer moving brand later must not change
+     * the company named on a certificate already in a Green Star pack.
+     */
+    brandId: BrandIdSchema,
     /** Set when the scope is a single site or job. */
     siteName: z.string().nullable(),
     /**
@@ -214,19 +307,28 @@ export const CertificateSchema = z
      */
     siteAddress: z.string().nullable(),
     jobNumber: z.number().int().positive().nullable(),
+    /** The job's PO, printed beside the pickup number. Null on a multi-job certificate. */
+    poNumber: z.string().nullable(),
     /** The day the material left the site. Null on a multi-job certificate. */
     collectedOn: IsoDateSchema.nullable(),
+    /** The moment it left — the time printed beside that date. Null on a multi-job certificate. */
+    collectedAt: IsoDateTimeSchema.nullable(),
     periodFrom: IsoDateSchema,
     periodTo: IsoDateSchema,
     jobs: z.number().int().nonnegative(),
     /**
      * Null where no job in scope has a recorded area — a fixed-price builder's
      * POs carry none (Matt, 31:04). The certificate is still valid: the figure
-     * that matters on it is `tonnesDiverted`, which comes from the weighbridge.
+     * that matters on it is `kgDiverted`, which comes from the weighbridge.
      */
     areaM2: z.number().nonnegative().nullable(),
-    /** From the tip-off reconciliation, not from the priced m². */
-    tonnesDiverted: z.number().nonnegative(),
+    /**
+     * Whole kilograms, from the tip-off reconciliation — not from the priced m².
+     *
+     * Kilograms, not tonnes (Matt, 2 Nov). Stored exactly as printed: the old
+     * tonnes figure was rounded to 0.1 t, which turned 1,840 kg into "1.8".
+     */
+    kgDiverted: z.number().int().nonnegative(),
 
     /* ── The audit trail, frozen at preparation ─────────────────────────── */
 
@@ -262,6 +364,11 @@ export type ReportFilters = z.infer<typeof ReportFiltersSchema>;
 export type VolumeRow = z.infer<typeof VolumeRowSchema>;
 export type MonthlyVolumePoint = z.infer<typeof MonthlyVolumePointSchema>;
 export type MonthlyVolumeReport = z.infer<typeof MonthlyVolumeReportSchema>;
+export type PickupVolumeFilters = z.infer<typeof PickupVolumeFiltersSchema>;
+export type PickupVolumeRow = z.infer<typeof PickupVolumeRowSchema>;
+export type PickupVolumeDay = z.infer<typeof PickupVolumeDaySchema>;
+export type PickupVolumeZone = z.infer<typeof PickupVolumeZoneSchema>;
+export type PickupVolumeReport = z.infer<typeof PickupVolumeReportSchema>;
 export type ZoneVolumeRow = z.infer<typeof ZoneVolumeRowSchema>;
 export type ZoneVolumeReport = z.infer<typeof ZoneVolumeReportSchema>;
 export type FinancialRow = z.infer<typeof FinancialRowSchema>;

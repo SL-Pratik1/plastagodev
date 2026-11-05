@@ -1,7 +1,13 @@
-import type { Certificate } from '@plastago/shared';
+import {
+  standardCertificateOutcome,
+  type Certificate,
+  type TemplatePreview,
+} from '@plastago/shared';
+import { AppError } from '../../lib/app-error.js';
 import { logger } from '../../lib/logger.js';
 import { renderCertificatePdf } from '../../integrations/certificate-pdf.js';
 import { buildKey, getStorage } from '../../integrations/storage.js';
+import { brandRepository, type BrandLetterhead } from '../brands/brand.repository.js';
 import { settingsRepository } from '../settings/settings.repository.js';
 import { reportRepository } from './report.repository.js';
 
@@ -11,42 +17,51 @@ const log = logger.child({ module: 'certificate-render' });
  * Producing the Certificate of Recycling PDF (M9.5 · F52).
  *
  * ── Why this is its own service ───────────────────────────────────────────
- * Rendering needs two domains that the reporting service has no other reason
- * to know about — the settings that hold the branding and signature, and object
- * storage. Putting that inside `reportService` would give the reporting domain
- * a storage dependency for one method; putting it inside the renderer would
- * make a drawing module perform I/O.
+ * Rendering needs domains that the reporting service has no other reason to
+ * know about — the brand whose letterhead it prints, the settings that hold the
+ * signer, and object storage. Putting that inside `reportService` would give
+ * the reporting domain a storage dependency for one method; putting it inside
+ * the renderer would make a drawing module perform I/O.
  *
  * So this is the seam, exactly as `invoiceRenderService` is for invoices: it
- * READS from settings and storage, hands the renderer a flat snapshot, and
- * writes back exactly one thing — the storage key.
+ * READS, hands the renderer a flat snapshot, and writes back exactly one thing
+ * — the storage key.
  */
 
-/** Cached for a batch, because every certificate shares one set of branding. */
-export interface CertificateRenderContext {
-  branding: Awaited<ReturnType<typeof settingsRepository.get>>['invoicing'];
+interface CertificateBranding {
+  letterhead: BrandLetterhead;
   logo: Uint8Array | null;
+  /** Read only while the brand has the badge switched on — no storage trip otherwise. */
+  gbcaBadge: Uint8Array | null;
+}
+
+/**
+ * Shared by a batch of renders.
+ *
+ * ⚠️ The signer is read ONCE, and each brand's letterhead once per brand on
+ * first use. The logo and the signature are storage round trips, and doing
+ * them per certificate to draw the same images is the difference between a
+ * bulk render that finishes and one that times out.
+ */
+export interface CertificateRenderContext {
+  signer: { name: string; title: string };
   signature: Uint8Array | null;
+  brands: Map<string, Promise<CertificateBranding | null>>;
 }
 
 export const certificateRenderService = {
-  /**
-   * Build the context a batch of renders shares.
-   *
-   * ⚠️ Fetched ONCE per batch. The logo and the signature are storage round
-   * trips, and doing them per certificate to draw the same two images is the
-   * difference between a bulk render that finishes and one that times out.
-   */
+  /** Build the context a batch of renders shares. */
   async context(): Promise<CertificateRenderContext> {
-    const settings = await settingsRepository.get();
-    const branding = settings.invoicing;
+    const { invoicing } = await settingsRepository.get();
 
-    const [logo, signature] = await Promise.all([
-      loadImage(branding.logoKey, 'logo'),
-      loadImage(branding.certificateSignatureKey, 'signature'),
-    ]);
-
-    return { branding, logo, signature };
+    return {
+      signer: {
+        name: invoicing.certificateSignatureName,
+        title: invoicing.certificateSignatureTitle,
+      },
+      signature: await loadImage(invoicing.certificateSignatureKey, 'signature'),
+      brands: new Map(),
+    };
   },
 
   /**
@@ -61,10 +76,20 @@ export const certificateRenderService = {
     certificate: Certificate,
     context: CertificateRenderContext,
   ): Promise<string> {
+    const branding = await brandingFor(certificate.brandId, context);
+    if (!branding) {
+      throw AppError.dependencyUnavailable(
+        'The brand this certificate was issued under no longer exists. Check Settings → Brands.',
+      );
+    }
+
     const pdf = await renderCertificatePdf({
       certificate,
-      branding: context.branding,
-      logo: context.logo,
+      branding: branding.letterhead,
+      logo: branding.logo,
+      gbcaBadge: branding.gbcaBadge,
+      outcomeText: outcomeTextOf(branding.letterhead),
+      signer: context.signer,
       signature: context.signature,
     });
 
@@ -114,10 +139,115 @@ export const certificateRenderService = {
       return null;
     }
   },
+
+  /**
+   * A sample certificate on one brand, as it would print today (2 Nov).
+   *
+   * So the office can see the letterhead, colour, badge and — above all — the
+   * "Material & recycling outcome" wording they typed before a customer does.
+   * Obviously invented data, and never stored against any record.
+   */
+  async preview(brandId: string): Promise<TemplatePreview> {
+    const context = await this.context();
+    const branding = await brandingFor(brandId, context);
+    if (!branding) throw AppError.notFound('That brand could not be found');
+
+    const pdf = await renderCertificatePdf({
+      certificate: sampleCertificate(brandId),
+      branding: branding.letterhead,
+      logo: branding.logo,
+      gbcaBadge: branding.gbcaBadge,
+      outcomeText: outcomeTextOf(branding.letterhead),
+      signer: context.signer,
+      signature: context.signature,
+    });
+
+    const key = buildKey({
+      scope: 'brands',
+      ownerId: brandId,
+      kind: 'certificate-preview',
+      contentType: 'application/pdf',
+    });
+    await getStorage().put(key, pdf, 'application/pdf');
+
+    log.info({ brandId }, 'certificate preview rendered');
+
+    return {
+      url: await getStorage().presignDownload(key),
+      fileName: `Preview — ${branding.letterhead.name} certificate.pdf`,
+    };
+  },
 };
 
+/**
+ * The letterhead a certificate prints: the brand it was issued under, cached
+ * per brand for a batch.
+ */
+async function brandingFor(
+  brandId: string,
+  context: CertificateRenderContext,
+): Promise<CertificateBranding | null> {
+  let entry = context.brands.get(brandId);
+  if (!entry) {
+    entry = (async () => {
+      const letterhead = await brandRepository.findLetterhead(brandId);
+      if (!letterhead) return null;
+      const [logo, gbcaBadge] = await Promise.all([
+        loadImage(letterhead.logoKey, 'logo'),
+        letterhead.showGbcaBadge ? loadImage(letterhead.gbcaBadgeKey, 'gbca badge') : null,
+      ]);
+      return { letterhead, logo, gbcaBadge };
+    })();
+    context.brands.set(brandId, entry);
+  }
+  return entry;
+}
+
+/** The brand's own outcome wording, or the standard wording in its name when it has none. */
+function outcomeTextOf(letterhead: BrandLetterhead): string {
+  return letterhead.certificateOutcomeText.trim() || standardCertificateOutcome(letterhead.name);
+}
+
+/**
+ * The certificate a preview claims to be about — obviously invented, so a
+ * preview that escapes into an inbox cannot be mistaken for a real one.
+ */
+function sampleCertificate(brandId: string): Certificate {
+  return {
+    id: '000000000000000000000000',
+    reference: 'PG-CERT-SAMPLE',
+    scope: 'job',
+    state: 'issued',
+    accountId: '000000000000000000000000',
+    accountName: 'Sample Constructions Pty Ltd',
+    accountAddress: '1 Sample Street, Sampleton 2000',
+    brandId,
+    siteName: 'Sample Estate',
+    siteAddress: 'Lot 42, 42 Example Road, Sydney',
+    jobNumber: 99999,
+    poNumber: 'PO-SAMPLE-001',
+    collectedOn: '2026-09-01',
+    collectedAt: '2026-09-01T05:25:00.000Z',
+    periodFrom: '2026-09-01',
+    periodTo: '2026-09-01',
+    jobs: 1,
+    areaM2: 180,
+    kgDiverted: 1840,
+    weightBasis: 'weighed',
+    docketNumber: 'WB-SAMPLE',
+    tippedOffAt: '2026-09-01T07:10:00.000Z',
+    issuedAt: '2026-09-02T00:00:00.000Z',
+    issuedTo: null,
+    issuedByName: null,
+    hasPdf: false,
+  };
+}
+
 /** Image bytes from storage, or null where there are none or they cannot be read. */
-async function loadImage(key: string, what: 'logo' | 'signature'): Promise<Uint8Array | null> {
+async function loadImage(
+  key: string,
+  what: 'logo' | 'signature' | 'gbca badge',
+): Promise<Uint8Array | null> {
   if (key.trim() === '') return null;
 
   try {

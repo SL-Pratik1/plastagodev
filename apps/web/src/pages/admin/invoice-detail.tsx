@@ -30,7 +30,7 @@ import {
   useSendInvoices,
 } from '@/features/invoices/queries';
 import { useInvoiceDownloads } from '@/features/invoices/use-invoice-downloads';
-import { useSettings } from '@/features/settings/queries';
+import { useBrandLookup } from '@/features/brands/queries';
 import { describeError } from '@/lib/error-message';
 import {
   formatDate,
@@ -59,7 +59,8 @@ export function AdminInvoiceDetailPage() {
   const toast = useToast();
 
   const { data: invoice, error, isPending, refetch } = useInvoice(invoiceId);
-  const prefix = useSettings().data?.invoicing.invoiceNumberPrefix ?? '';
+  // The invoice's own brand's prefix — each brand prints its own (2 Nov).
+  const prefix = useBrandLookup().prefixOf(invoice?.brandId);
   const sendInvoices = useSendInvoices();
   const recordPo = useRecordPo();
   const retryXero = useRetryXero();

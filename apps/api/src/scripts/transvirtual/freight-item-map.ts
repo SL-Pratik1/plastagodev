@@ -1,4 +1,4 @@
-import type { FreightItem } from '@plastago/shared';
+import type { LegacyFreightItemKey } from '../../domains/freight-items/freight-item.migration.js';
 
 /**
  * TransVirtual's free-text item description → this system's 5-value
@@ -25,7 +25,7 @@ import type { FreightItem } from '@plastago/shared';
  * platform's own Freight Items config), too new to have accumulated
  * history by this capture date.
  */
-export function resolveFreightItem(tvDescription: string): FreightItem | null {
+export function resolveFreightItem(tvDescription: string): LegacyFreightItemKey | null {
   const desc = tvDescription.trim().toLowerCase();
   if (desc === '') return null;
   if (desc.includes('hand load')) return 'plasterboard-hand-load';

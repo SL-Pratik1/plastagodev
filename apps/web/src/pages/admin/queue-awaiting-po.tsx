@@ -23,7 +23,7 @@ import { AgeBadge } from '@/components/queues/age-badge';
 import { useRecordPo } from '@/features/invoices/queries';
 import { useAccountOptions } from '@/features/lookups/queries';
 import { useAwaitingPoChase, useAwaitingPoList } from '@/features/queues/queries';
-import { useSettings } from '@/features/settings/queries';
+import { useBrandLookup } from '@/features/brands/queries';
 import { describeError } from '@/lib/error-message';
 import { formatDateTime, formatInvoiceNumber, formatMoney, formatRelative } from '@/lib/format';
 
@@ -131,7 +131,8 @@ export function AdminQueueAwaitingPoPage() {
     }
   };
 
-  const prefix = useSettings().data?.invoicing.invoiceNumberPrefix ?? '';
+  // Each row prints its own brand's prefix (2 Nov) — the queue can span brands.
+  const brands = useBrandLookup();
 
   const columns: readonly DataTableColumn<AwaitingPoItem>[] = [
     {
@@ -142,7 +143,7 @@ export function AdminQueueAwaitingPoPage() {
       cell: (row) => (
         <span className="block">
           <span className="font-mono font-medium">
-            {formatInvoiceNumber(row.invoiceNumber, prefix)}
+            {formatInvoiceNumber(row.invoiceNumber, brands.prefixOf(row.brandId))}
           </span>
           <span className="block text-xs text-muted-foreground">Additional charges</span>
         </span>

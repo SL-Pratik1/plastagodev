@@ -1,4 +1,4 @@
-import { isValidAbn, DEFAULT_RATE_CARD_ID, PROTECTED_SERVICE_CODES } from '@plastago/shared';
+import { DEFAULT_RATE_CARD_ID, PROTECTED_SERVICE_CODES } from '@plastago/shared';
 import type {
   AdditionalServiceCreate,
   AdditionalServiceSetting,
@@ -32,6 +32,9 @@ import { settingsRepository } from './settings.repository.js';
 import { buildKey, getStorage, SETTINGS_OWNER } from '../../integrations/storage.js';
 import { renderInvoicePdf } from '../../integrations/invoice-pdf.js';
 import { invoiceRenderService } from '../invoices/invoice-render.service.js';
+import { brandRepository } from '../brands/brand.repository.js';
+import { freightItemRepository } from '../freight-items/freight-item.repository.js';
+import { photoLinkService } from '../photo-links/photo-link.service.js';
 import { todayInSydney } from '../../lib/business-day.js';
 
 const log = logger.child({ module: 'settings' });
@@ -82,197 +85,25 @@ export const settingsService = {
   /**
    * M7 — invoicing.
    *
-   * The bank fields are validated as a pair: an invoice that prints a BSB with
-   * no account number gets paid into nothing, and the customer finds out weeks
-   * later.
+   * What is left here is workflow and the certificate signer. The letterhead —
+   * company, ABN, bank, logo, prefix, payment terms, footer, GBCA — moved to
+   * the brand (2 Nov) and is validated there.
    */
   async saveInvoicing(input: InvoicingSettings, caller: Caller): Promise<Settings['invoicing']> {
     assertWriter(caller);
-
-    const bsb = input.bankBsb.trim();
-    const account = input.bankAccount.trim();
-
-    if ((bsb === '') !== (account === '')) {
-      throw AppError.validation('Bank details must be given together, or left blank together', [
-        {
-          path: bsb === '' ? 'bankBsb' : 'bankAccount',
-          message: 'Both a BSB and an account number are needed to print payment details',
-        },
-      ]);
-    }
-
-    if (bsb !== '' && !/^\d{3}-?\d{3}$/.test(bsb)) {
-      throw AppError.validation('That BSB does not look right', [
-        { path: 'bankBsb', message: 'A BSB is six digits, e.g. 062-000' },
-      ]);
-    }
-
-    /*
-     * Bank details without an account NAME.
-     *
-     * Allowed but refused-by-default would be the wrong trade either way, so
-     * this is a hard refusal: the payer's own banking software asks for the
-     * account name, and an invoice that omits it generates a phone call on
-     * every first payment from every new customer.
-     */
-    if (bsb !== '' && input.bankAccountName.trim() === '') {
-      throw AppError.validation('Payment details need the account name too', [
-        {
-          path: 'bankAccountName',
-          message: 'The name the account is held in — their bank will ask for it',
-        },
-      ]);
-    }
-
-    /*
-     * ⚠️ An ABN is what makes this a TAX invoice.
-     *
-     * Under GST law a tax invoice over $82.50 must carry the supplier's ABN,
-     * and a customer is entitled to withhold payment without one. Refused as
-     * a pair with the company name for the same reason the bank fields are:
-     * half a letterhead is worse than none, because it looks finished.
-     */
-    const abn = input.companyAbn.replace(/\s/g, '');
-    if (abn !== '' && !/^\d{11}$/.test(abn)) {
-      throw AppError.validation('That ABN does not look right', [
-        { path: 'companyAbn', message: 'An ABN is eleven digits, e.g. 51 824 753 556' },
-      ]);
-    }
-
-    /*
-     * Eleven digits is a shape, not a check.
-     *
-     * ⚠️ This is the one ABN that appears on every tax invoice PlastaGo issues,
-     * so a transposed digit here is wrong on all of them at once — and the
-     * customer's accountant is who finds out. `11111111111` passed the length
-     * test happily. Empty still saves: an ABN nobody has typed yet is a
-     * half-configured letterhead, which the pairing rule below already covers.
-     */
-    if (abn !== '' && !isValidAbn(abn)) {
-      throw AppError.validation('That is not a valid ABN', [
-        { path: 'companyAbn', message: 'Check it on ABN Lookup — the digits do not add up' },
-      ]);
-    }
-
-    if (input.companyName.trim() === '' && abn !== '') {
-      throw AppError.validation('An ABN needs the name it belongs to', [
-        { path: 'companyName', message: 'Which entity issues these invoices?' },
-      ]);
-    }
 
     await settingsRepository.saveInvoicing(input);
     const saved = await settingsRepository.get();
     return saved.invoicing;
   },
 
-  /* ── The invoice logo (M7.5) ───────────────────────────────────────────── */
-
-  /**
-   * Somewhere to PUT the logo bytes.
-   *
-   * ── Why the key is not stored yet ─────────────────────────────────────────
-   * ⚠️ Handing back a ticket is not the same as having a logo. If `logoKey`
-   * were written here, an upload the browser then abandoned — a closed tab, a
-   * dropped connection — would leave every invoice pointing at an object that
-   * does not exist. The renderer degrades to text on a missing logo, so the
-   * failure would be silent and permanent.
-   *
-   * So the client uploads first and confirms second, and until it confirms the
-   * invoices keep the logo they had.
-   */
-  async presignLogo(input: LogoUploadRequest, caller: Caller): Promise<PresignedUpload> {
-    assertWriter(caller);
-
-    const key = buildKey({
-      scope: 'settings',
-      ownerId: SETTINGS_OWNER,
-      kind: 'logo',
-      contentType: input.contentType,
-    });
-
-    return getStorage().presignUpload({
-      key,
-      contentType: input.contentType,
-      contentLength: input.contentLength,
-    });
-  },
-
-  /**
-   * Confirm the bytes landed, and point the invoices at them.
-   *
-   * ⚠️ The object is READ back before it is accepted. A key that 404s means the
-   * PUT never completed, and storing it would replace a working logo with a
-   * blank space on every invoice from then on — so a failed upload leaves the
-   * previous one exactly where it was.
-   */
-  async confirmLogo(key: string, caller: Caller): Promise<string | null> {
-    assertWriter(caller);
-
-    /*
-     * The key came back from a client, so the path it names is checked.
-     *
-     * ⚠️ Matched on the LOGO segment specifically, not merely on `settings`.
-     * The looser test admitted `settings/singleton/template-preview/…`, which
-     * is a PDF — and a PDF stored as the logo fails to embed, so the renderer
-     * would fall back to text and every invoice would quietly lose its mark
-     * with nothing reporting an error. Found in QA by reading the two key
-     * shapes side by side.
-     *
-     * Anchored with the separator on both sides so a crafted key cannot smuggle
-     * the segment in as part of a longer name.
-     */
-    if (!LOGO_KEY_SEGMENT.test(key)) {
-      throw AppError.validation('That is not an invoice logo', [
-        { path: 'key', message: 'Upload the logo again' },
-      ]);
-    }
-
-    try {
-      await getStorage().get(key);
-    } catch {
-      throw AppError.validation('The logo did not finish uploading', [
-        { path: 'key', message: 'Try the upload again' },
-      ]);
-    }
-
-    const previous = await settingsRepository.logoKey();
-    await settingsRepository.setLogoKey(key);
-
-    /*
-     * The old object is removed only AFTER the new one is stored. The other
-     * order leaves a window where the invoices have no logo at all, and a
-     * failure inside it makes that permanent.
-     */
-    if (previous !== '' && previous !== key) await removeQuietly(previous);
-
-    log.info({ key }, 'invoice logo updated');
-    return (await settingsRepository.get()).invoicing.logoUrl;
-  },
-
-  /** Take the logo off the invoices. They fall back to the company name in text. */
-  async removeLogo(caller: Caller): Promise<void> {
-    assertWriter(caller);
-
-    const previous = await settingsRepository.logoKey();
-    if (previous === '') return;
-
-    await settingsRepository.setLogoKey('');
-    await removeQuietly(previous);
-
-    log.info('invoice logo removed');
-  },
-
   /* ── The certificate signature (M9.5 · F52) ────────────────────────────── */
 
   /*
-   * ── Why this repeats the logo's three steps rather than sharing them ─────
-   * It very nearly does share them, and that is the point of the near-miss:
-   * the two differ in the one place that matters, which is the key segment
-   * each will accept back from a client. Parameterising that into a single
-   * pair of methods makes the guard a variable, and a guard whose value
-   * arrives from the caller is not a guard — it is how a template PDF ends up
-   * stored as the logo, which is the exact bug the segment test was added to
-   * stop. Two short, explicit paths, each naming its own segment.
+   * Two steps, like a brand's logo: the browser PUTs the image to storage
+   * first, and only a confirmed upload changes what the certificates print.
+   * The key segment it will accept back is fixed here, never a parameter — a
+   * guard whose value arrives from the caller is not a guard.
    */
 
   async presignCertificateSignature(
@@ -368,6 +199,14 @@ export const settingsService = {
       throw AppError.conflict(`A template with the id "${id}" already exists`);
     }
 
+    // A new template only on a brand still trading — the same rule as a new customer.
+    const brand = await brandRepository.findLetterhead(input.brandId);
+    if (!brand?.active) {
+      throw AppError.validation('Choose a brand that is still active', [
+        { path: 'brandId', message: 'That brand does not exist or has been archived' },
+      ]);
+    }
+
     await settingsRepository.createInvoiceTemplate(id, input);
     log.info({ templateId: id, layout: input.layout }, 'invoice template created');
 
@@ -383,6 +222,13 @@ export const settingsService = {
 
     if (!(await settingsRepository.findInvoiceTemplate(id))) {
       throw AppError.notFound(`No invoice template is configured for "${id}"`);
+    }
+
+    // An archived brand is still a real one: a template on it may be renamed or recoloured.
+    if (!(await brandRepository.findLetterhead(input.brandId))) {
+      throw AppError.validation('Choose a brand', [
+        { path: 'brandId', message: 'That brand does not exist' },
+      ]);
     }
 
     /*
@@ -447,14 +293,19 @@ export const settingsService = {
     );
     if (!template) throw AppError.notFound(`No invoice template is configured for "${id}"`);
 
-    const context = await invoiceRenderService.context();
+    // The template's OWN brand — previewing an EasyLift template on PlastaGo's letterhead proves nothing.
+    const branding = await invoiceRenderService.brandingFor(template.brandId);
+    if (!branding) throw AppError.notFound('The brand this template prints for no longer exists');
 
     const pdf = await renderInvoicePdf({
-      invoice: sampleInvoice(template.name),
+      invoice: sampleInvoice(template.name, template.brandId),
       template,
-      branding: context.branding,
-      invoiceNumberPrefix: context.invoiceNumberPrefix,
-      logo: context.logo,
+      branding: branding.letterhead,
+      invoiceNumberPrefix: branding.invoiceNumberPrefix,
+      logo: branding.logo,
+      gbcaBadge: branding.gbcaBadge,
+      // The right address with no real job behind it — a preview opens no photos.
+      photoLink: photoLinkService.sampleUrl(),
       jobContext: SAMPLE_JOB_CONTEXT,
     });
 
@@ -1246,6 +1097,34 @@ async function assertPricesEveryZone(rates: readonly ZoneRateInput[]): Promise<v
       })),
     );
   }
+
+  /*
+   * A price for a freight item that is not a set-price item (Matt, 2 Nov).
+   * Stored, it would price nothing and confuse whoever reads the table next.
+   * A switched-off item may keep its price: re-issuing a schedule must not
+   * have to drop it.
+   */
+  const named = rates.flatMap((rate) =>
+    rate.itemPrices.map((itemPrice) => itemPrice.freightItemId),
+  );
+  if (named.length > 0) {
+    const setPrice = new Set(
+      (await freightItemRepository.list())
+        .filter((item) => item.pricing === 'set-price')
+        .map((item) => item.id),
+    );
+    const wrong = [...new Set(named)].filter((id) => !setPrice.has(id));
+    if (wrong.length > 0) {
+      throw AppError.validation(
+        'Only set-price freight items have a price on a rate card',
+        wrong.map(() => ({
+          path: 'zones',
+          message:
+            'A price is for a freight item that does not have a set price — reload and try again',
+        })),
+      );
+    }
+  }
 }
 
 async function assertCardExists(id: string): Promise<void> {
@@ -1360,13 +1239,13 @@ const SAMPLE_JOB_CONTEXT = {
  * drawings actually look different from `standard` in the preview, which is the
  * whole reason somebody opens it.
  */
-function sampleInvoice(templateName: string): Invoice {
+function sampleInvoice(templateName: string, brandId: string): Invoice {
   return {
     id: '000000000000000000000000',
     invoiceNumber: 99_999,
     kind: 'base',
     status: 'draft',
-    brandId: 'plastago',
+    brandId,
     accountId: '000000000000000000000000',
     accountName: 'Sample Constructions Pty Ltd',
     jobId: null,
@@ -1418,18 +1297,15 @@ async function removeQuietly(key: string): Promise<void> {
   try {
     await getStorage().remove(key);
   } catch (error) {
-    log.warn({ err: error, key }, 'old logo could not be removed — left in storage');
+    log.warn({ err: error, key }, 'old signature could not be removed — left in storage');
   }
 }
 
 /**
- * The shape of a key `buildKey` mints for the invoice logo.
+ * The shape of a key `buildKey` mints for the certificate signature (M9.5).
  *
- * `<prefix?>/settings/singleton/logo/<uuid>.<ext>` — the prefix is optional
- * because `S3_KEY_PREFIX` is. Anchored at the end so the segment cannot be a
- * substring of a longer directory name.
+ * `<prefix?>/settings/singleton/certificate-signature/<uuid>.<ext>` — the
+ * prefix is optional because `S3_KEY_PREFIX` is. Anchored at the end so the
+ * segment cannot be a substring of a longer directory name.
  */
-const LOGO_KEY_SEGMENT = /(?:^|\/)settings\/singleton\/logo\/[^/]+$/;
-
-/** The same anchored test for the certificate signature (M9.5). */
 const SIGNATURE_KEY_SEGMENT = /(?:^|\/)settings\/singleton\/certificate-signature\/[^/]+$/;

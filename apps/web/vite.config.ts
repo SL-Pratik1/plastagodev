@@ -108,6 +108,16 @@ const CHART_ONLY_PACKAGES =
   /[\\/]node_modules[\\/](recharts|victory-vendor|d3-[^\\/]+|internmap|decimal\.js-light|eventemitter3|reselect|redux|redux-thunk|immer|@reduxjs[\\/]toolkit|react-redux|es-toolkit)[\\/]/;
 
 /**
+ * ExcelJS — the `spreadsheet` chunk, for the Pickup Volumes download (2 Nov).
+ *
+ * About 1 MB, and needed only when somebody clicks "Download Excel". Without its
+ * own group the catch-all `vendor` chunk would take it, and every surface —
+ * the driver's phone included — would load a spreadsheet writer to boot. Its
+ * browser build is one self-contained file, so the group holds nothing else.
+ */
+const SPREADSHEET_ONLY_PACKAGES = /[\\/]node_modules[\\/]exceljs[\\/]/;
+
+/**
  * Fail the build if starting the app needs a chunk the service worker skips.
  *
  * Walks the static imports out from every entry chunk. Anything reached there is
@@ -292,8 +302,11 @@ export function createViteConfig(surface: ActiveSurface = 'all') {
    * grid library would otherwise land in the precached `tanstack` chunk beside
    * React Query, and nobody would notice until a driver's install got 45 kB
    * heavier. A `globIgnores` entry matching nothing costs nothing.
+   *
+   * `spreadsheet` is ExcelJS, behind the console's Pickup Volumes download —
+   * ~1 MB that no phone should precache.
    */
-  const OFFICE_ONLY_CHUNKS = ['charts', 'tables'] as const;
+  const OFFICE_ONLY_CHUNKS = ['charts', 'tables', 'spreadsheet'] as const;
 
   return defineConfig({
     plugins: [
@@ -481,6 +494,8 @@ export function createViteConfig(surface: ActiveSurface = 'all') {
         'react-hook-form',
         '@hookform/resolvers/zod',
         'dexie',
+        // Behind the Pickup Volumes "Download Excel" button only.
+        'exceljs',
       ],
     },
 
@@ -543,9 +558,13 @@ export function createViteConfig(surface: ActiveSurface = 'all') {
               { name: 'tanstack', test: /@tanstack/, priority: 40 },
               // The sign-in screen uses it, so it boots with every surface.
               { name: 'forms', test: /react-hook-form|@hookform/, priority: 35 },
+              { name: 'spreadsheet', test: SPREADSHEET_ONLY_PACKAGES, priority: 32 },
               {
                 name: 'vendor',
-                test: (id) => /[\\/]node_modules[\\/]/.test(id) && !CHART_ONLY_PACKAGES.test(id),
+                test: (id) =>
+                  /[\\/]node_modules[\\/]/.test(id) &&
+                  !CHART_ONLY_PACKAGES.test(id) &&
+                  !SPREADSHEET_ONLY_PACKAGES.test(id),
                 priority: 30,
               },
               { name: 'charts', test: CHART_ONLY_PACKAGES, priority: 20 },

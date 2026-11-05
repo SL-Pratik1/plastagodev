@@ -1,6 +1,18 @@
 import type { ApiClient } from '@plastago/api-client';
 import {
   API_PREFIX,
+  AddressDetailsSchema,
+  AddressSuggestionsSchema,
+  BrandSchema,
+  FreightItemSchema,
+  type FreightItemWrite,
+  EmailPreviewSchema,
+  EmailTemplateSchema,
+  EmailTestResultSchema,
+  type EmailTemplateKey,
+  type EmailTemplateWrite,
+  PublicJobPhotosSchema,
+  type BrandWrite,
   DashboardSummarySchema,
   DriverListOptionSchema,
   DriverListsSchema,
@@ -34,6 +46,11 @@ import {
 } from '@plastago/shared';
 import * as z from 'zod';
 import type {
+  BrandImageSlot,
+  BrandService,
+  FreightItemService,
+  EmailTemplateService,
+  PublicPhotoService,
   DashboardService,
   DriverService,
   ListQuery,
@@ -98,6 +115,22 @@ export function createHttpLookupService(api: ApiClient): LookupService {
           // valid request for "show me the list", not a skipped call.
           searchParams: { q: query },
           schema: z.array(PlaceSchema),
+        }),
+      ),
+
+    addressSuggestions: (query: string, session: string) =>
+      viaService(() =>
+        api.request(`${base}/addresses`, {
+          searchParams: { q: query, session },
+          schema: AddressSuggestionsSchema,
+        }),
+      ),
+
+    address: (id: string, session: string) =>
+      viaService(() =>
+        api.request(`${base}/addresses/${encodeURIComponent(id)}`, {
+          searchParams: { session },
+          schema: AddressDetailsSchema,
         }),
       ),
   };
@@ -197,6 +230,15 @@ export function createHttpUserService(api: ApiClient): UserService {
         api.request(`${base}/${id}/resend-invite`, {
           method: 'POST',
           schema: InvitationResultSchema,
+        }),
+      ),
+
+    /** The masked address a set-password link went to (2 Nov). */
+    sendPasswordLink: (id: string) =>
+      viaService(() =>
+        api.request(`${base}/${id}/password-link`, {
+          method: 'POST',
+          schema: z.object({ sentTo: z.string() }),
         }),
       ),
   };
@@ -318,7 +360,7 @@ export function createHttpSettingsService(api: ApiClient): SettingsService {
         }),
       ),
 
-    /* ── The invoice logo (M7.5) ───────────────────────────────────────── */
+    /* ── The certificate signature (M9.5 · F52) ────────────────────────── */
 
     /**
      * Ask, PUT, confirm.
@@ -326,49 +368,9 @@ export function createHttpSettingsService(api: ApiClient): SettingsService {
      * ⚠️ The bytes go STRAIGHT to storage, not through this API — the second
      * step below is a bare `fetch` to a presigned URL, deliberately not
      * `api.request`, which would attach this app's credentials and JSON
-     * handling to somebody else's host.
-     *
-     * The headers are not advisory: they are signed into the URL, so a PUT that
-     * alters one fails at the bucket rather than here.
+     * handling to somebody else's host. The headers are signed into the URL,
+     * so a PUT that alters one fails at the bucket rather than here.
      */
-    uploadLogo: async (file: File) => {
-      const ticket = await viaService(() =>
-        api.request(`${base}/invoicing/logo`, {
-          method: 'POST',
-          body: { contentType: file.type, contentLength: file.size },
-          schema: PresignedUploadSchema,
-        }),
-      );
-
-      const response = await fetch(ticket.uploadUrl, {
-        method: 'PUT',
-        headers: ticket.headers,
-        body: file,
-      });
-
-      if (!response.ok) {
-        throw new Error(`The logo could not be uploaded (${String(response.status)})`);
-      }
-
-      const { logoUrl } = await viaService(() =>
-        api.request(`${base}/invoicing/logo`, {
-          method: 'PUT',
-          body: { key: ticket.key },
-          schema: LogoConfirmedSchema,
-        }),
-      );
-
-      return logoUrl;
-    },
-
-    removeLogo: async () => {
-      await viaService(() =>
-        api.request(`${base}/invoicing/logo`, { method: 'DELETE', schema: NoContentSchema }),
-      );
-    },
-
-    /* ── The certificate signature (M9.5 · F52) ────────────────────────── */
-
     uploadCertificateSignature: async (file: File) => {
       const path = `${base}/invoicing/certificate-signature`;
 
@@ -583,7 +585,147 @@ export function createHttpSettingsService(api: ApiClient): SettingsService {
 }
 
 /** What the confirm answers with — the link to the logo now in force. */
-const LogoConfirmedSchema = z.object({ logoUrl: z.string().nullable() });
 const SignatureConfirmedSchema = z.object({ certificateSignatureUrl: z.string().nullable() });
+
+/* ── The public photo page (2 Nov) ──────────────────────────────────────── */
+
+export function createHttpPublicPhotoService(api: ApiClient): PublicPhotoService {
+  return {
+    view: (token: string) =>
+      viaService(() =>
+        api.request(`${API_PREFIX}/public/job-photos/${encodeURIComponent(token)}`, {
+          schema: PublicJobPhotosSchema,
+        }),
+      ),
+  };
+}
+
+/* ── Brands (2 Nov) ──────────────────────────────────────────────────────── */
+
+export function createHttpEmailTemplateService(api: ApiClient): EmailTemplateService {
+  const base = `${API_PREFIX}/email-templates`;
+  const one = (key: EmailTemplateKey) => `${base}/${encodeURIComponent(key)}`;
+
+  return {
+    list: () => viaService(() => api.request(base, { schema: z.array(EmailTemplateSchema) })),
+
+    save: (key: EmailTemplateKey, input: EmailTemplateWrite) =>
+      viaService(() =>
+        api.request(one(key), { method: 'PUT', body: input, schema: EmailTemplateSchema }),
+      ),
+
+    reset: (key: EmailTemplateKey) =>
+      viaService(() => api.request(one(key), { method: 'DELETE', schema: EmailTemplateSchema })),
+
+    preview: (key: EmailTemplateKey, input: EmailTemplateWrite) =>
+      viaService(() =>
+        api.request(`${one(key)}/preview`, {
+          method: 'POST',
+          body: input,
+          schema: EmailPreviewSchema,
+        }),
+      ),
+
+    sendTest: (key: EmailTemplateKey, input: EmailTemplateWrite) =>
+      viaService(() =>
+        api.request(`${one(key)}/test`, {
+          method: 'POST',
+          body: input,
+          schema: EmailTestResultSchema,
+        }),
+      ),
+  };
+}
+
+export function createHttpFreightItemService(api: ApiClient): FreightItemService {
+  const base = `${API_PREFIX}/freight-items`;
+
+  return {
+    list: () => viaService(() => api.request(base, { schema: z.array(FreightItemSchema) })),
+
+    create: (input: FreightItemWrite) =>
+      viaService(() =>
+        api.request(base, { method: 'POST', body: input, schema: FreightItemSchema }),
+      ),
+
+    update: (id: string, input: FreightItemWrite) =>
+      viaService(() =>
+        api.request(`${base}/${id}`, { method: 'PUT', body: input, schema: FreightItemSchema }),
+      ),
+
+    archive: (id: string) =>
+      viaService(() =>
+        api.request(`${base}/${id}/archive`, { method: 'POST', schema: FreightItemSchema }),
+      ),
+
+    restore: (id: string) =>
+      viaService(() =>
+        api.request(`${base}/${id}/restore`, { method: 'POST', schema: FreightItemSchema }),
+      ),
+  };
+}
+
+export function createHttpBrandService(api: ApiClient): BrandService {
+  const base = `${API_PREFIX}/brands`;
+  const LABELS: Record<BrandImageSlot, string> = { logo: 'logo', 'gbca-badge': 'GBCA badge' };
+
+  return {
+    list: () => viaService(() => api.request(base, { schema: z.array(BrandSchema) })),
+
+    create: (input: BrandWrite) =>
+      viaService(() => api.request(base, { method: 'POST', body: input, schema: BrandSchema })),
+
+    update: (id: string, input: BrandWrite) =>
+      viaService(() =>
+        api.request(`${base}/${id}`, { method: 'PUT', body: input, schema: BrandSchema }),
+      ),
+
+    archive: (id: string) =>
+      viaService(() =>
+        api.request(`${base}/${id}/archive`, { method: 'POST', schema: BrandSchema }),
+      ),
+
+    restore: (id: string) =>
+      viaService(() =>
+        api.request(`${base}/${id}/restore`, { method: 'POST', schema: BrandSchema }),
+      ),
+
+    /**
+     * Ask, PUT, confirm — the same three steps as the certificate signature,
+     * and for the same reasons: the bytes go straight to storage with signed
+     * headers, and the brand only changes on the confirm.
+     */
+    uploadImage: async (id: string, slot: BrandImageSlot, file: File) => {
+      const path = `${base}/${id}/images/${slot}`;
+
+      const ticket = await viaService(() =>
+        api.request(path, {
+          method: 'POST',
+          body: { contentType: file.type, contentLength: file.size },
+          schema: PresignedUploadSchema,
+        }),
+      );
+
+      const response = await fetch(ticket.uploadUrl, {
+        method: 'PUT',
+        headers: ticket.headers,
+        body: file,
+      });
+
+      if (!response.ok) {
+        throw new Error(`The ${LABELS[slot]} could not be uploaded (${String(response.status)})`);
+      }
+
+      return viaService(() =>
+        api.request(path, { method: 'PUT', body: { key: ticket.key }, schema: BrandSchema }),
+      );
+    },
+
+    removeImage: (id: string, slot: BrandImageSlot) =>
+      viaService(() =>
+        api.request(`${base}/${id}/images/${slot}`, { method: 'DELETE', schema: BrandSchema }),
+      ),
+  };
+}
 
 

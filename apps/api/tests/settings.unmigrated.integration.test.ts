@@ -103,7 +103,7 @@ async function insertPreM7Template(): Promise<void> {
   await mongoose.connection.collection('invoicetemplates').insertOne({
     _id: 'pg-m2' as unknown as mongoose.Types.ObjectId,
     name: 'PlastaGo Recycling Invoice (m²)',
-    brandId: 'plastago',
+    brandId: new mongoose.Types.ObjectId(),
     showsWeight: false,
     // Deliberately absent: layout, accentColour.
   });
@@ -125,19 +125,19 @@ describe('reading settings from a database the migration has not touched', () =>
     expect(() => SettingsSchema.parse(settings)).not.toThrow();
   });
 
-  it('reads an absent branding field as empty, not undefined', async () => {
+  it('reads an absent signer field as empty, not undefined', async () => {
     if (!reachable) return;
 
     await insertPreM7Settings();
     const settings = await settingsRepository.get();
 
     // Empty is the right answer as well as the safe one: the renderer omits an
-    // empty field from the page rather than printing a placeholder.
-    expect(settings.invoicing.companyName).toBe('');
-    expect(settings.invoicing.companyAbn).toBe('');
-    expect(settings.invoicing.bankAccountName).toBe('');
-    expect(settings.invoicing.termsText).toBe('');
-    expect(settings.invoicing.logoKey).toBe('');
+    // empty field from the page rather than printing a placeholder. (The
+    // letterhead fields this used to cover live on the brand since 2 Nov.)
+    expect(settings.invoicing.certificateSignatureName).toBe('');
+    expect(settings.invoicing.certificateSignatureTitle).toBe('');
+    expect(settings.invoicing.certificateSignatureKey).toBe('');
+    expect(settings.invoicing.certificateSignatureUrl).toBeNull();
   });
 
   it('gives an undated template a layout and a colour it can render with', async () => {

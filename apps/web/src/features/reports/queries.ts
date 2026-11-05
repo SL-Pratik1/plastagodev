@@ -1,5 +1,5 @@
-import type { ReportFilters } from '@plastago/shared';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { PickupVolumeFilters, ReportFilters } from '@plastago/shared';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { queryKeys } from '@/lib/query-keys';
 import { useServices } from '@/services/services-context';
 import type { ListQuery } from '@/services/types';
@@ -11,6 +11,22 @@ import type { ListQuery } from '@/services/types';
  * four times slower for no benefit.
  */
 const REPORT_CACHE = { staleTime: 5 * 60 * 1000 } as const;
+
+/**
+ * Matt's Pickup Volumes report (2 Nov). `keepPreviousData` because ticking one
+ * more customer re-runs it: the last report stays on screen, marked as
+ * refreshing, rather than the whole tab blinking back to a skeleton.
+ */
+export function usePickupVolumeReport(filters: PickupVolumeFilters, enabled: boolean) {
+  const { reports } = useServices();
+  return useQuery({
+    queryKey: queryKeys.reports.pickupVolumes(filters),
+    queryFn: () => reports.pickupVolumes(filters),
+    enabled,
+    placeholderData: keepPreviousData,
+    ...REPORT_CACHE,
+  });
+}
 
 export function useMonthlyVolumeReport(filters: ReportFilters, enabled: boolean) {
   const { reports } = useServices();
@@ -76,4 +92,10 @@ export function useCertificatePdf() {
 export function useResendCertificate() {
   const { reports } = useServices();
   return useMutation({ mutationFn: (id: string) => reports.resendCertificate(id) });
+}
+
+/** A sample certificate on one brand (2 Nov) — renders on demand, changes nothing. */
+export function usePreviewCertificate() {
+  const { reports } = useServices();
+  return useMutation({ mutationFn: (brandId: string) => reports.previewCertificate(brandId) });
 }

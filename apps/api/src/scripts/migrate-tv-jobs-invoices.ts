@@ -32,6 +32,8 @@ import { jobRepository } from '../domains/jobs/job.repository.js';
 import { JobModel } from '../domains/jobs/job.model.js';
 import { SettingsModel, SETTINGS_SINGLETON_ID } from '../domains/settings/settings.model.js';
 import { settingsRepository } from '../domains/settings/settings.repository.js';
+import { ensureBrand } from '../domains/brands/brand.seed.js';
+import { seedFreightItemIds } from '../domains/freight-items/freight-item.migration.js';
 import { assertTargetMatchesConnection, parseMigrationCli } from './transvirtual/cli.js';
 import { resolveFreightItem } from './transvirtual/freight-item-map.js';
 import { MigrationReport } from './transvirtual/report.js';
@@ -142,6 +144,8 @@ async function migrateJobs(
   assertColumns(rows, ['ConsignmentNumber', 'CustomerCode'], 'jobs.json');
   report.read('job', rows.length);
 
+  // Bagged and hand load are records with ids now (2 Nov), so they are looked up once.
+  const freightItemIds = await seedFreightItemIds();
   let maxJobNumber = 0;
 
   for (const row of rows) {
@@ -197,7 +201,7 @@ async function migrateJobs(
           jobNumber,
           accountId: account.id,
           accountName: account.name,
-          brandId: 'plastago',
+          brandId: await ensureBrand('PlastaGo'),
           builderName: senderName,
           siteName: senderName ? `${senderName} — ${senderSuburb}` : senderSuburb,
           lotNumber: lotMatch?.[1] ?? null,
@@ -223,7 +227,7 @@ async function migrateJobs(
           readyDate,
           targetDate,
           serviceLevel: 'standard',
-          freightItem,
+          freightItemId: freightItemIds[freightItem],
           expectedAreaM2: null,
           bagCount: 0,
           notes: statusResolution.confident ? '' : `[TV-MIGRATION] raw status: ${rawStatus} — unmapped, verify.`,
@@ -346,7 +350,7 @@ async function migrateInvoices(
           status,
           accountId: account.id,
           accountName: account.name,
-          brandId: 'plastago',
+          brandId: await ensureBrand('PlastaGo'),
           jobId: null,
           jobNumber: null,
           poNumber: null,

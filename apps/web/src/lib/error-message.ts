@@ -105,6 +105,22 @@ const GENERIC: Record<ServiceErrorCode, ErrorPresentation> = {
     detail: 'Wait for the countdown before requesting another code.',
     retryable: false,
   },
+  // Office staff passwords (2 Nov).
+  PASSWORD_INCORRECT: {
+    title: 'That email or password isn’t right',
+    detail: 'Check them, or use “Forgot password?” on the sign-in screen.',
+    retryable: false,
+  },
+  PASSWORD_REQUIRED: {
+    title: 'Sign in with your password',
+    detail: 'Office staff sign in with their email and password on the console.',
+    retryable: false,
+  },
+  PASSWORD_LINK_INVALID: {
+    title: 'This link no longer works',
+    detail: 'Ask for a new one from “Forgot password?” on the sign-in screen.',
+    retryable: false,
+  },
 };
 
 /**

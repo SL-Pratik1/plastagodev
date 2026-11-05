@@ -1,6 +1,6 @@
 import {
   DriverListNameSchema,
-  FreightItemSchema,
+  FreightItemIdSchema,
   IsoDateSchema,
   RateCardIdSchema,
   ServiceCodeSchema,
@@ -55,8 +55,8 @@ export const QuoteQuerySchema = z
      */
     expectedAreaM2: z.coerce.number().positive().max(100_000).nullable().optional(),
     bagCount: z.coerce.number().int().min(0).max(500).optional(),
-    /** Plasterboard when absent — the quote this endpoint always gave. */
-    freightItem: FreightItemSchema.optional(),
+    /** Bagged plasterboard when absent — the quote this endpoint always gave. */
+    freightItemId: FreightItemIdSchema.optional(),
     /**
      * The date to price AS AT (M6.2) — the job's ready date.
      *

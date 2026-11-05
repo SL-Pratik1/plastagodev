@@ -3,6 +3,7 @@ import { Badge, Button, cn } from '@plastago/ui';
 import { CameraIcon, CheckIcon, CloudUploadIcon, ImageIcon, XIcon } from 'lucide-react';
 import { useState } from 'react';
 import { useStaleUrlRefresh } from '@/lib/use-stale-url-refresh';
+import { TIMEZONE_LABEL } from '@/lib/format';
 
 /**
  * The required-photo checklist and what has been taken (M4.5).
@@ -76,6 +77,8 @@ export function PhotoThumb({
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
+    // Sydney time on any phone — the same clock the office and the public photo page use.
+    timeZone: TIMEZONE_LABEL,
   });
 
   return (

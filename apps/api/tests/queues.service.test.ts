@@ -49,6 +49,7 @@ let listedFee: string | null = null;
 interface ChaseInvoice {
   id: string;
   invoiceNumber: number;
+  brandId: string;
   accountId: string;
   accountName: string;
   jobId: string | null;
@@ -130,12 +131,14 @@ vi.mock('../src/domains/notifications/notification.repository.js', () => ({
   notificationRepository: makeFakeNotificationRepository(),
 }));
 
-/** The invoice-number prefix the PO request prints ("PGA-104234"). */
-vi.mock('../src/domains/settings/settings.repository.js', () => ({
-  settingsRepository: {
-    get: () => Promise.resolve({ invoicing: { invoiceNumberPrefix: 'PGA' } }),
-  },
-}));
+/**
+ * The invoice-number prefix the PO request prints ("PGA-104234") — the
+ * invoice's BRAND's since 2 Nov. The fake PlastaGo brand prints "PGA".
+ */
+vi.mock('../src/domains/brands/brand.repository.js', async () => {
+  const { createFakeBrandRepository } = await import('./helpers/fake-brands.js');
+  return { brandRepository: createFakeBrandRepository().repository };
+});
 
 vi.mock('../src/domains/settings/pricing.service.js', () => ({
   pricingService: {
@@ -248,6 +251,7 @@ function chaseInvoice(over: Partial<ChaseInvoice> = {}): ChaseInvoice {
   return {
     id: ID,
     invoiceNumber: 104_234,
+    brandId: '0000000000000000000000b1',
     accountId: 'acc0000000000000000000a1',
     accountName: 'Clarendon Homes',
     jobId: 'job0000000000000000000j1',

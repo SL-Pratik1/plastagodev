@@ -1,4 +1,4 @@
-import { BRAND_LABELS, ROLE_LABELS, ROLE_PRIMARY_CHANNEL } from '@plastago/shared';
+import { ROLE_LABELS, ROLE_PRIMARY_CHANNEL } from '@plastago/shared';
 import {
   Alert,
   Badge,
@@ -24,6 +24,7 @@ import { PageHeader } from '@/components/page-header';
 import { UserFormDialog } from '@/features/users/components/user-form-dialog';
 import { useAuth } from '@/features/auth/auth-context';
 import { ROLE_CAPABILITIES } from '@/features/auth/permissions';
+import { useBrandLookup } from '@/features/brands/queries';
 import { useUser } from '@/features/users/queries';
 import { isCustomerRole } from '@/features/users/roles';
 import { describeError } from '@/lib/error-message';
@@ -55,6 +56,7 @@ export function AdminUserDetailPage() {
   const navigate = useNavigate();
   const { can } = useAuth();
   const canManageAll = can('users:manage');
+  const brands = useBrandLookup();
 
   const { data: user, error, isPending, refetch } = useUser(userId);
 
@@ -229,7 +231,7 @@ export function AdminUserDetailPage() {
                       <span className="flex flex-wrap gap-1">
                         {user.brandIds.map((brand) => (
                           <Badge key={brand} variant="secondary">
-                            {BRAND_LABELS[brand]}
+                            {brands.nameOf(brand)}
                           </Badge>
                         ))}
                       </span>

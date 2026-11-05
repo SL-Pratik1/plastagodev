@@ -180,6 +180,16 @@ export function formatWeight(kilograms: number | null | undefined, fallback = '�
   return `${kilograms.toLocaleString('en-AU')} kg`;
 }
 
+/**
+ * `1840` → `1,840 kg` — always kilograms, never switching to tonnes.
+ *
+ * For certificates: Matt reads them in kg (2 Nov), and the screen has to say
+ * the same number the document does.
+ */
+export function formatKilograms(kilograms: number): string {
+  return `${kilograms.toLocaleString('en-AU')} kg`;
+}
+
 /** `0412 345 678` — how an Australian mobile is read aloud and written down. */
 export function formatMobile(mobile: string | null | undefined, fallback = '—'): string {
   if (!mobile) return fallback;

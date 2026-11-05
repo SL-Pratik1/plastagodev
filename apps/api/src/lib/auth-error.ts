@@ -34,6 +34,13 @@ export const AUTH_REASONS = [
   'CODE_EXPIRED',
   'CODE_ATTEMPTS_EXCEEDED',
   'RESEND_TOO_SOON',
+  // Staff passwords (2 Nov).
+  /** Wrong email or password — deliberately one reason, so neither is confirmed. */
+  'PASSWORD_INCORRECT',
+  /** An office account asked for a code alone. Revealed in development only. */
+  'PASSWORD_REQUIRED',
+  /** A set-password link that is wrong, used, or out of time. */
+  'PASSWORD_LINK_INVALID',
 ] as const;
 
 export type AuthReason = (typeof AUTH_REASONS)[number];
@@ -62,6 +69,9 @@ const WIRE: Record<AuthReason, { status: number; code: ErrorCode }> = {
   CODE_EXPIRED: { status: 401, code: 'UNAUTHENTICATED' },
   CODE_ATTEMPTS_EXCEEDED: { status: 429, code: 'RATE_LIMITED' },
   RESEND_TOO_SOON: { status: 429, code: 'RATE_LIMITED' },
+  PASSWORD_INCORRECT: { status: 401, code: 'UNAUTHENTICATED' },
+  PASSWORD_REQUIRED: { status: 403, code: 'FORBIDDEN' },
+  PASSWORD_LINK_INVALID: { status: 404, code: 'NOT_FOUND' },
 };
 
 /**

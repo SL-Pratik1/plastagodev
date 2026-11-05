@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Role } from '@plastago/shared';
 import { AdditionalServiceUpdateSchema } from '@plastago/shared';
 import { ZONE, createFakeSettingsRepository } from './helpers/fake-settings.js';
+import { FREIGHT } from './helpers/fake-freight-items.js';
 
 /**
  * Rate cards and additional services (M6.1, M6.2, M6.5).
@@ -18,6 +19,11 @@ import { ZONE, createFakeSettingsRepository } from './helpers/fake-settings.js';
  */
 
 let repo: ReturnType<typeof createFakeSettingsRepository>;
+
+vi.mock('../src/domains/freight-items/freight-item.repository.js', async () => {
+  const { createFakeFreightItemRepository } = await import('./helpers/fake-freight-items.js');
+  return { freightItemRepository: createFakeFreightItemRepository().repository };
+});
 
 // A GETTER, not a value: `vi.mock` factories hoist above every import.
 vi.mock('../src/domains/settings/settings.repository.js', () => ({
@@ -46,7 +52,7 @@ beforeEach(() => {
  * three would pass while the rule it is exercising checked against four.
  */
 function zones(serviceCharge = '220.00', ratePerM2 = '0.16') {
-  return repo.zoneIds().map((zoneId) => ({ zoneId, serviceCharge, ratePerM2 }));
+  return repo.zoneIds().map((zoneId) => ({ zoneId, serviceCharge, ratePerM2, itemPrices: [] }));
 }
 
 /* ── Creating a card (M6.1) ──────────────────────────────────────────────── */
@@ -121,6 +127,25 @@ describe('creating a rate card', () => {
 /* ── Issuing a schedule (M6.2) ───────────────────────────────────────────── */
 
 describe('issuing a rate schedule', () => {
+  // Matt, 2 Nov — set-price freight items carry a price per zone.
+  it('keeps a set-price item’s price, and refuses one for an item priced by the plasterboard rate', async () => {
+    const priced = zones().map((zone) => ({
+      ...zone,
+      itemPrices: [{ freightItemId: FREIGHT.hookBin10, price: '420.00' }],
+    }));
+    const card = await settingsService.issueSchedule('tier-1', { effectiveFrom: '2026-10-01', zones: priced }, ADMIN);
+    const issued = card.schedules.find((schedule) => schedule.effectiveFrom === '2026-10-01');
+    expect(issued?.zones[0]?.itemPrices).toEqual([{ freightItemId: FREIGHT.hookBin10, price: '420.00' }]);
+
+    const wrong = zones().map((zone) => ({
+      ...zone,
+      itemPrices: [{ freightItemId: FREIGHT.bagged, price: '10.00' }],
+    }));
+    await expect(
+      settingsService.issueSchedule('tier-1', { effectiveFrom: '2026-11-01', zones: wrong }, ADMIN),
+    ).rejects.toMatchObject({ status: 422, issues: [{ path: 'zones' }] });
+  });
+
   it('adds a dated version rather than overwriting the current one', async () => {
     const card = await settingsService.issueSchedule(
       'tier-1',
@@ -632,6 +657,7 @@ describe('removing a rate schedule', () => {
       .map((zoneId) => ({
         zoneId,
         ...(rates[zoneId] ?? { serviceCharge: '220.00', ratePerM2: '0.1600' }),
+        itemPrices: [],
       }));
   };
 

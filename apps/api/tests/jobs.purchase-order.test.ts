@@ -8,6 +8,7 @@ import type { JobDraft, Role } from '@plastago/shared';
 import type { BookablePurchaseOrder } from '../src/domains/queues/purchase-order.repository.js';
 import { createFakeJobRepository } from './helpers/fake-jobs.js';
 import { createFakeSettingsRepository } from './helpers/fake-settings.js';
+import { FREIGHT } from './helpers/fake-freight-items.js';
 
 /**
  * M2.12 — booking a job against a confirmed purchase order.
@@ -93,6 +94,10 @@ let taken = new Map<string, number>();
 /** What `pricingService.quote` was asked for. The assertion that matters most. */
 let quotedFor: Array<{ expectedAreaM2: number | null; bagCount: number }> = [];
 
+vi.mock('../src/domains/freight-items/freight-item.repository.js', async () => {
+  const { createFakeFreightItemRepository } = await import('./helpers/fake-freight-items.js');
+  return { freightItemRepository: createFakeFreightItemRepository().repository };
+});
 vi.mock('../src/domains/jobs/job.repository.js', () => ({
   get jobRepository() {
     return repo.repository;
@@ -236,7 +241,7 @@ function draft(overrides: Partial<JobDraft> = {}): JobDraft {
     purchaseOrderId: null,
     readyDate: '2026-09-15',
     serviceLevel: 'standard',
-    freightItem: 'plasterboard-hand-load',
+    freightItemId: FREIGHT.handLoad,
     expectedAreaM2: 0,
     bagCount: 0,
     notes: '',

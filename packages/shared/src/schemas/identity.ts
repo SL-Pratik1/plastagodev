@@ -52,6 +52,21 @@ export const ROLE_SURFACE: Record<Role, Surface> = {
 };
 
 /**
+ * The console's roles — the ones that sign in with a PASSWORD and an emailed
+ * code (Matt, 2 Nov: *"ERP Logins need to be changed to username and
+ * password with an email code 2FA"*). Drivers and customers keep the code.
+ *
+ * Derived from `ROLE_SURFACE`, not listed again: a role that belongs to the
+ * console is, by definition, one these rules protect, and two lists would
+ * drift the day a role is added.
+ */
+export const OFFICE_ROLES: readonly Role[] = ROLES.filter((role) => ROLE_SURFACE[role] === 'admin');
+
+export function isOfficeRole(role: Role): boolean {
+  return OFFICE_ROLES.includes(role);
+}
+
+/**
  * The channel §9 names as *primary* for each role — email for office, admin and
  * customer administrators; SMS for site supervisors and drivers.
  *
@@ -175,6 +190,12 @@ export const OtpChallengeSchema = z
       .string()
       .nullish()
       .describe('The sign-in code. Non-production environments only; never present in production.'),
+    /**
+     * `second-factor` when the code follows a correct staff PASSWORD (2 Nov) —
+     * the screen then offers "Trust this PC for 7 days". Absent on an ordinary
+     * code sign-in, which is how every client already reads it.
+     */
+    purpose: z.enum(['sign-in', 'second-factor']).optional(),
   })
   .meta({ id: 'OtpChallenge' });
 
@@ -188,8 +209,123 @@ export const OtpVerifySchema = z
         new RegExp(`^\\d{${String(OTP_CODE_LENGTH)}}$`),
         `Enter the ${String(OTP_CODE_LENGTH)}-digit code`,
       ),
+    /**
+     * "Trust this PC for 7 days" (Matt, 2 Nov). Honoured only on a
+     * second-factor challenge — a code alone never earns a trusted device.
+     */
+    trustDevice: z.boolean().optional(),
   })
   .meta({ id: 'OtpVerify' });
+
+/* ── Staff passwords (Matt, 2 Nov) ──────────────────────────────────────── */
+
+/** How long a ticked "Trust this PC" skips the emailed code. Matt's figure. */
+export const TRUSTED_DEVICE_DAYS = 7;
+export const STAFF_PASSWORD_MIN_LENGTH = 10;
+
+/**
+ * Passwords long enough to pass the length rule and still the first a guesser
+ * tries. Compared lowercased. Short on purpose: the length rule does most of
+ * the work, and this catches the handful that defeat it.
+ */
+const COMMON_PASSWORDS = new Set([
+  '1234567890',
+  '0123456789',
+  '12345678910',
+  'qwertyuiop',
+  'asdfghjkl;',
+  '1qaz2wsx3edc',
+  'password12',
+  'password123',
+  'password1!',
+  'passw0rd123',
+  'iloveyou12',
+  'welcome123',
+  'welcome2026',
+  'letmein123',
+  'changeme123',
+  'admin12345',
+  'administrator',
+  'qwerty1234',
+  'qwerty123456',
+  'abcdefghij',
+  'abc1234567',
+  'football123',
+  'monkey1234',
+  'sunshine123',
+  'plastago123',
+  'plastago2026',
+  'plasterboard',
+  'plasterboard1',
+]);
+
+/**
+ * A staff password (Matt, 2 Nov; the user chose NIST's rule, 3 Nov): at least
+ * ten characters, no forced mix of symbols — length beats complexity — and
+ * not one of the passwords everybody tries first. That it is not the person's
+ * own email is checked where the email is known, in the service.
+ */
+export const StaffPasswordSchema = z
+  .string()
+  .min(
+    STAFF_PASSWORD_MIN_LENGTH,
+    `Use at least ${String(STAFF_PASSWORD_MIN_LENGTH)} characters — a short phrase works well`,
+  )
+  .max(128, 'Keep it under 128 characters')
+  .refine(
+    (value) => !COMMON_PASSWORDS.has(value.toLowerCase()) && !/^(.)\1+$/.test(value),
+    'That password is too easy to guess — choose something less common',
+  )
+  .meta({ id: 'StaffPassword' });
+
+/** Step one of a staff sign-in. The password is checked, never stored or echoed. */
+export const PasswordSignInSchema = z
+  .object({
+    email: z.string().trim().toLowerCase().pipe(z.email('Enter your work email address')),
+    // Any length here: an old or wrong password is a wrong password, not a form error.
+    password: z.string().min(1, 'Enter your password').max(128),
+  })
+  .meta({ id: 'PasswordSignIn' });
+
+/**
+ * What a correct password leads to: the emailed code, or — on a PC trusted in
+ * the last seven days — straight in.
+ */
+export const PasswordSignInResultSchema = z
+  .discriminatedUnion('status', [
+    z.object({ status: z.literal('code-sent'), challenge: OtpChallengeSchema }),
+    z.object({ status: z.literal('signed-in'), session: z.lazy(() => SessionSchema) }),
+  ])
+  .meta({ id: 'PasswordSignInResult' });
+
+/** "Forgot password?" — and how existing staff set their first one. */
+export const ForgotPasswordSchema = z
+  .object({
+    email: z.string().trim().toLowerCase().pipe(z.email('Enter your work email address')),
+  })
+  .meta({ id: 'ForgotPassword' });
+
+/** The secret in a set-password link: 32 random bytes, base64url. */
+export const PasswordLinkTokenSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]{43}$/, 'This link is not complete — open it from the email again')
+  .meta({ id: 'PasswordLinkToken' });
+
+/** What a valid link is for, so the page can say "set" or "reset" and greet them. */
+export const PasswordLinkStatusSchema = z
+  .object({
+    purpose: z.enum(['set', 'reset']),
+    name: z.string(),
+    expiresAt: IsoDateTimeSchema,
+  })
+  .meta({ id: 'PasswordLinkStatus' });
+
+export const SetPasswordSchema = z
+  .object({
+    token: PasswordLinkTokenSchema,
+    password: StaffPasswordSchema,
+  })
+  .meta({ id: 'SetPassword' });
 
 /**
  * The signed-in user.
@@ -248,5 +384,10 @@ export const SessionSchema = z
 export type OtpRequest = z.infer<typeof OtpRequestSchema>;
 export type OtpChallenge = z.infer<typeof OtpChallengeSchema>;
 export type OtpVerify = z.infer<typeof OtpVerifySchema>;
+export type PasswordSignIn = z.infer<typeof PasswordSignInSchema>;
+export type PasswordSignInResult = z.infer<typeof PasswordSignInResultSchema>;
+export type ForgotPassword = z.infer<typeof ForgotPasswordSchema>;
+export type PasswordLinkStatus = z.infer<typeof PasswordLinkStatusSchema>;
+export type SetPassword = z.infer<typeof SetPasswordSchema>;
 export type AuthenticatedUser = z.infer<typeof AuthenticatedUserSchema>;
 export type Session = z.infer<typeof SessionSchema>;

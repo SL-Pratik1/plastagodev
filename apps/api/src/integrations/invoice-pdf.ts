@@ -1,5 +1,5 @@
 import { PDFDocument, StandardFonts } from 'pdf-lib';
-import type { Invoice, InvoiceLayout, InvoiceTemplate, Settings } from '@plastago/shared';
+import type { Invoice, InvoiceLayout, InvoiceTemplate } from '@plastago/shared';
 import { logger } from '../lib/logger.js';
 import {
   A4,
@@ -10,13 +10,17 @@ import {
   MUTED,
   PAPER_TINT,
   advance,
+  drawLetterheadHeader,
+  embedFooterBadge,
   formatDate,
+  link,
   paragraph,
   parseHex,
   rule,
   text,
   wrap,
   type Ctx,
+  type Letterhead,
 } from './pdf-primitives.js';
 
 const log = logger.child({ module: 'invoice-pdf' });
@@ -54,11 +58,15 @@ const log = logger.child({ module: 'invoice-pdf' });
 export interface InvoicePdfInput {
   invoice: Invoice;
   template: InvoiceTemplate;
-  branding: Settings['invoicing'];
+  branding: Letterhead;
   /** Printed in front of the number. Presentation only — see the settings note. */
   invoiceNumberPrefix: string;
   /** PNG or JPEG bytes, or null to print the company name as text instead. */
   logo: Uint8Array | null;
+  /** The brand's GBCA badge image — printed only while its switch is on. */
+  gbcaBadge: Uint8Array | null;
+  /** The public link to the job's photos, or null for an invoice with no job. */
+  photoLink: string | null;
   /** M7.5 — the job's site and collection date, for the `detailed` layout. */
   jobContext: {
     siteName: string | null;
@@ -133,8 +141,9 @@ export async function renderInvoicePdf(input: InvoicePdfInput): Promise<Buffer> 
 
   drawLines(ctx, input);
   drawTotals(ctx, input);
+  drawPhotoLink(ctx, input);
   drawPayment(ctx, input);
-  drawFooter(ctx, input);
+  await drawFooter(ctx, input);
 
   const bytes = await doc.save();
   log.info(
@@ -145,110 +154,32 @@ export async function renderInvoicePdf(input: InvoicePdfInput): Promise<Buffer> 
   return Buffer.from(bytes);
 }
 
+/**
+ * Matt's layout (2 Nov): the document type and number on the left, the
+ * brand's logo and company lines on the right — the same header the
+ * certificate prints. See `drawLetterheadHeader`.
+ */
 async function drawHeader(ctx: Ctx, input: InvoicePdfInput): Promise<void> {
-  const { branding, template, invoice } = input;
-
-  const headingTop = ctx.y;
-
-  /*
-   * The logo, or the company name set in type.
-   *
-   * Never a placeholder box: a document that reached a builder with an empty
-   * frame where a logo belongs looks broken in a way a plain wordmark does
-   * not.
-   */
-  if (input.logo) {
-    try {
-      // PNG and JPEG are the two the upload allow-list permits, and they are
-      // told apart by magic bytes rather than by a filename nobody stored.
-      const isPng = input.logo[0] === 0x89 && input.logo[1] === 0x50;
-      const image = isPng ? await ctx.doc.embedPng(input.logo) : await ctx.doc.embedJpg(input.logo);
-
-      // Bounded by height so a wide and a square logo both sit on the line.
-      const height = 34;
-      const scaled = image.scale(height / image.height);
-
-      ctx.page.drawImage(image, {
-        x: MARGIN,
-        y: ctx.y - height + 8,
-        width: scaled.width,
-        height,
-      });
-    } catch (error) {
-      /*
-       * A corrupt or unsupported logo must not cost the customer their
-       * invoice. Fall through to the wordmark and record why.
-       */
-      log.warn({ err: error, invoiceId: invoice.id }, 'logo could not be embedded — using text');
-      text(ctx, branding.companyName || 'PlastaGo', { size: 18, font: ctx.bold });
-    }
-  } else {
-    text(ctx, branding.companyName || 'PlastaGo', { size: 18, font: ctx.bold });
-  }
-
-  /* The document type, right-aligned against the logo. */
-  const heading = headingFor(template.layout, invoice.kind);
-  ctx.y = headingTop;
-  text(ctx, heading, {
-    size: 13,
-    font: ctx.bold,
-    colour: ctx.accent,
-    rightAt: MARGIN + CONTENT_WIDTH,
+  await drawLetterheadHeader(ctx, {
+    titleLines: [headingFor(input.template.layout, input.invoice.kind)],
+    reference: `${input.invoiceNumberPrefix}${String(input.invoice.invoiceNumber)}`,
+    letterhead: input.branding,
+    logo: input.logo,
   });
-
-  advance(ctx, 16);
-  text(ctx, `${input.invoiceNumberPrefix}${String(invoice.invoiceNumber)}`, {
-    size: 11,
-    font: ctx.bold,
-    rightAt: MARGIN + CONTENT_WIDTH,
-  });
-
-  advance(ctx, 22);
-  rule(ctx, ctx.accent, 2);
-  advance(ctx, 18);
 }
 
+/**
+ * Who is being billed, on the left.
+ *
+ * There is no "FROM" box any more (Matt, 2 Nov): the letterhead above already
+ * says who issued the invoice, with the ABN beside the company name.
+ */
 function drawParties(ctx: Ctx, input: InvoicePdfInput): void {
-  const { branding, invoice } = input;
-
-  const top = ctx.y;
-
-  /* Who is billing. */
-  text(ctx, 'FROM', { size: 7.5, font: ctx.bold, colour: MUTED });
+  text(ctx, 'BILL TO', { size: 7.5, font: ctx.bold, colour: MUTED });
   advance(ctx, 12);
 
-  const fromLines = [
-    branding.companyName,
-    branding.companyAbn === '' ? '' : `ABN ${branding.companyAbn}`,
-    branding.companyAddress,
-    branding.companyPhone,
-    branding.companyEmail,
-  ].filter((line) => line.trim() !== '');
-
-  for (const line of fromLines) {
-    text(ctx, line, { size: 9 });
-    advance(ctx, 12);
-  }
-
-  /*
-   * Who is being billed, in a second column on the same rows.
-   *
-   * Drawn by rewinding the cursor rather than by a real two-column layout:
-   * both blocks are short and bounded, and a column engine for two lists
-   * would be more machinery than the page needs.
-   */
-  const afterFrom = ctx.y;
-  ctx.y = top;
-  const rightColumn = MARGIN + CONTENT_WIDTH / 2;
-
-  text(ctx, 'BILL TO', { x: rightColumn, size: 7.5, font: ctx.bold, colour: MUTED });
-  advance(ctx, 12);
-
-  text(ctx, invoice.accountName, { x: rightColumn, size: 9, font: ctx.bold });
-  advance(ctx, 12);
-
-  ctx.y = Math.min(afterFrom, ctx.y);
-  advance(ctx, 10);
+  text(ctx, input.invoice.accountName, { size: 9.5, font: ctx.bold });
+  advance(ctx, 22);
 }
 
 function drawMeta(ctx: Ctx, input: InvoicePdfInput): void {
@@ -449,19 +380,77 @@ function drawTotals(ctx: Ctx, input: InvoicePdfInput): void {
   advance(ctx, 6);
 }
 
-function drawPayment(ctx: Ctx, input: InvoicePdfInput): void {
-  const { branding, invoice } = input;
+/** Largest first: the photo line's size, and how far it may shrink to stay on one line. */
+const PHOTO_LINK_SIZES = [8.5, 8, 7.5] as const;
 
-  const hasBank = branding.bankBsb.trim() !== '' && branding.bankAccount.trim() !== '';
-  if (!hasBank && branding.termsText.trim() === '') return;
+/**
+ * Where the job's photos can be seen, between two rules (Matt, 2 Nov).
+ *
+ * A public link — no login — so the accounts clerk who receives the invoice,
+ * not only somebody with a portal account, can check the collection before
+ * paying for it. Only for an invoice raised against a job: a sundry invoice
+ * has no photos to point at.
+ */
+function drawPhotoLink(ctx: Ctx, input: InvoicePdfInput): void {
+  const url = input.photoLink;
+  if (url === null) return;
 
   rule(ctx);
-  advance(ctx, 16);
+  advance(ctx, 14);
+
+  const label = 'Photos for this job are available at: ';
+  const centredAt = (width: number) => MARGIN + Math.max(0, (CONTENT_WIDTH - width) / 2);
+
+  /*
+   * One line, as Matt drew it — shrinking a touch first, because the real
+   * address (https://erp.plastago.com.au/photos/ + 43 characters) is a few
+   * points wider than the page at 8.5pt. Only a link that will not fit even
+   * then drops the address onto its own line rather than over the margin.
+   */
+  const size = PHOTO_LINK_SIZES.find(
+    (candidate) => ctx.bold.widthOfTextAtSize(label + url, candidate) <= CONTENT_WIDTH,
+  );
+
+  if (size !== undefined) {
+    const x = centredAt(ctx.bold.widthOfTextAtSize(label + url, size));
+    text(ctx, label + url, { size, font: ctx.bold, x });
+    const labelWidth = ctx.bold.widthOfTextAtSize(label, size);
+    link(ctx, url, { x: x + labelWidth, width: ctx.bold.widthOfTextAtSize(url, size), size });
+    advance(ctx, 10);
+  } else {
+    const [largest] = PHOTO_LINK_SIZES;
+    text(ctx, label.trim(), {
+      size: largest,
+      font: ctx.bold,
+      x: centredAt(ctx.bold.widthOfTextAtSize(label.trim(), largest)),
+    });
+    advance(ctx, 12);
+    const urlWidth = ctx.bold.widthOfTextAtSize(url, largest);
+    text(ctx, url, { size: largest, font: ctx.bold, x: centredAt(urlWidth) });
+    link(ctx, url, { x: centredAt(urlWidth), width: urlWidth, size: largest });
+    advance(ctx, 10);
+  }
+
+  rule(ctx);
+  advance(ctx, 18);
+}
+
+function drawPayment(ctx: Ctx, input: InvoicePdfInput): void {
+  const { branding } = input;
+
+  const hasBank = branding.bankBsb.trim() !== '' && branding.bankAccount.trim() !== '';
+  if (!hasBank && branding.paymentTermsText.trim() === '') return;
+
+  // The photo link already drew the rule above when there is one.
+  if (input.photoLink === null) {
+    rule(ctx);
+    advance(ctx, 16);
+  }
+
+  text(ctx, 'PAYMENT', { size: 7.5, font: ctx.bold, colour: MUTED });
+  advance(ctx, 13);
 
   if (hasBank) {
-    text(ctx, 'PAYMENT', { size: 7.5, font: ctx.bold, colour: MUTED });
-    advance(ctx, 13);
-
     /*
      * The account NAME is printed with the numbers, not instead of them.
      *
@@ -479,20 +468,34 @@ function drawPayment(ctx: Ctx, input: InvoicePdfInput): void {
 
     text(ctx, bankLine, { size: 9.5, font: ctx.bold });
     advance(ctx, 14);
-
-    text(
-      ctx,
-      `Please quote ${input.invoiceNumberPrefix}${String(invoice.invoiceNumber)} as the payment reference.`,
-      { size: 8.5, colour: MUTED },
-    );
-    advance(ctx, 16);
   }
 
-  paragraph(ctx, branding.termsText, { size: 8.5 });
+  /*
+   * The brand's own wording — "Payment due within 7 days of the invoice date.
+   * Please quote the invoice number as your reference." It replaces the line
+   * this used to add itself (Matt, 2 Nov), so the office says it once, in its
+   * own words, in Settings → Brands.
+   */
+  paragraph(ctx, paymentWording(branding.paymentTermsText, input.invoice.paymentTermsDays), {
+    size: 8.5,
+    colour: MUTED,
+  });
   advance(ctx, 4);
 }
 
-function drawFooter(ctx: Ctx, input: InvoicePdfInput): void {
+/**
+ * The brand's wording with `{days}` filled in from THIS invoice's terms — the
+ * same days its due date was worked out from (3 Nov).
+ *
+ * The wording is the brand's, the terms are the customer's: printed as typed,
+ * "within 7 days" sat under a 30-day customer's due date, and the one tax
+ * invoice said both.
+ */
+export function paymentWording(text: string, days: number): string {
+  return text.replace(/\{\s*days\s*\}/gi, String(days));
+}
+
+async function drawFooter(ctx: Ctx, input: InvoicePdfInput): Promise<void> {
   const { branding, template } = input;
 
   /*
@@ -502,6 +505,8 @@ function drawFooter(ctx: Ctx, input: InvoicePdfInput): void {
    */
   const footerY = 56;
 
+  const drawBadge = await embedFooterBadge(ctx, branding.showGbcaBadge ? input.gbcaBadge : null);
+
   for (const [index, page] of ctx.pages.entries()) {
     page.drawLine({
       start: { x: MARGIN, y: footerY + 22 },
@@ -510,18 +515,20 @@ function drawFooter(ctx: Ctx, input: InvoicePdfInput): void {
       color: HAIRLINE,
     });
 
-    if (branding.footerText.trim() !== '') {
-      // One line only: the footer is a strip, and a long paragraph typed into
-      // it should be clipped here rather than allowed to climb the page.
-      const [line = ''] = wrap(branding.footerText, ctx.regular, 8, CONTENT_WIDTH - 120);
-      page.drawText(line, { x: MARGIN, y: footerY + 8, size: 8, font: ctx.regular, color: MUTED });
-    }
+    drawBadge?.(page, footerY + 16);
 
-    if (branding.showGbcaBadge) {
-      page.drawText('Green Building Council of Australia member', {
-        x: MARGIN,
-        y: footerY - 4,
-        size: 7,
+    if (branding.footerText.trim() !== '') {
+      /*
+       * One line, CENTRED between the badge and the page number. A long
+       * paragraph typed into it is clipped here rather than allowed to climb
+       * the page.
+       */
+      const [line = ''] = wrap(branding.footerText, ctx.regular, 8, CONTENT_WIDTH - 2 * 130);
+      const width = ctx.regular.widthOfTextAtSize(line, 8);
+      page.drawText(line, {
+        x: MARGIN + (CONTENT_WIDTH - width) / 2,
+        y: footerY + 8,
+        size: 8,
         font: ctx.regular,
         color: MUTED,
       });

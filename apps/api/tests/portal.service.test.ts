@@ -1,5 +1,6 @@
 import type { PortalBookingDraft, Role } from '@plastago/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { FREIGHT } from './helpers/fake-freight-items.js';
 
 /**
  * The customer portal (M5).
@@ -47,7 +48,7 @@ let quoteAreaPriced = true;
 let pricedBefore = {
   expectedAreaM2: 900 as number | null,
   bagCount: 2,
-  freightItem: 'plasterboard-bagged' as string,
+  freightItemId: FREIGHT.bagged as string,
 };
 
 /** What the repository reports back. Set per test. */
@@ -63,6 +64,8 @@ const ACCOUNT = {
   name: 'Clarendon Homes',
   code: 'CLA001',
   rateCardId: 'clarendon-domaine',
+  // The fake PlastaGo brand (2 Nov) — its prefix is what the scope carries.
+  brandId: '0000000000000000000000b1',
   accountType: 'builder' as const,
   captureMode: 'area-and-weight' as 'area-and-weight' | 'area-only',
   poPolicy: 'required-before-invoice' as 'required-before-invoice' | 'not-required',
@@ -70,6 +73,10 @@ const ACCOUNT = {
 };
 
 // Matt, 21 Oct — the scope asks whether this admin must sign the terms first.
+vi.mock('../src/domains/freight-items/freight-item.repository.js', async () => {
+  const { createFakeFreightItemRepository } = await import('./helpers/fake-freight-items.js');
+  return { freightItemRepository: createFakeFreightItemRepository().repository };
+});
 vi.mock('../src/domains/terms/terms.service.js', () => ({
   termsService: { pendingFor: () => Promise.resolve(false) },
 }));
@@ -180,12 +187,14 @@ vi.mock('../src/domains/notifications/notification.service.js', () => ({
   },
 }));
 
+/* The customer's brand — whose prefix their invoices print (2 Nov). */
+vi.mock('../src/domains/brands/brand.repository.js', async () => {
+  const { createFakeBrandRepository } = await import('./helpers/fake-brands.js');
+  return { brandRepository: createFakeBrandRepository().repository };
+});
+
 vi.mock('../src/domains/settings/settings.repository.js', () => ({
   settingsRepository: {
-    get: () =>
-      Promise.resolve({
-        invoicing: { invoiceNumberPrefix: 'PGA-' },
-      }),
     /* M2.4a — a one-field read now, not a slice of the settings tree. */
     slaBusinessDays: () => Promise.resolve(5),
     fixedPriceZoneIds: () => Promise.resolve(['000000000000000000000002']),
@@ -303,7 +312,7 @@ beforeEach(() => {
   createOptions = [];
   repriced = [];
   quoteAreaPriced = true;
-  pricedBefore = { expectedAreaM2: 900, bagCount: 2, freightItem: 'plasterboard-bagged' };
+  pricedBefore = { expectedAreaM2: 900, bagCount: 2, freightItemId: FREIGHT.bagged };
 });
 
 describe('a customer sees their own account and nothing else', () => {
@@ -473,8 +482,8 @@ describe('booking (M5.1)', () => {
     await portalService.book(draft({ bagCount: 3, craneAvailable: false }), ADMIN);
     await portalService.book(draft({ bagCount: 0, craneAvailable: true }), ADMIN);
 
-    expect(jobDrafts[0]?.freightItem).toBe('plasterboard-bagged');
-    expect(jobDrafts[1]?.freightItem).toBe('plasterboard-hand-load');
+    expect(jobDrafts[0]?.freightItemId).toBe(FREIGHT.bagged);
+    expect(jobDrafts[1]?.freightItemId).toBe(FREIGHT.handLoad);
   });
 
   it('refuses a half-completed certification', async () => {
@@ -714,12 +723,12 @@ describe('changing a booking (M5.4)', () => {
       ADMIN,
     );
 
-    expect(edits[0]).toMatchObject({ freightItem: 'plasterboard-hand-load', bagCount: 0 });
+    expect(edits[0]).toMatchObject({ freightItemId: FREIGHT.handLoad, bagCount: 0 });
     expect(repriced).toHaveLength(1);
   });
 
-  it('never changes a hook bin from the portal', async () => {
-    pricedBefore.freightItem = 'hook-bin-10';
+  it('never changes a hook bin — or any item the office chose — from the portal', async () => {
+    pricedBefore.freightItemId = FREIGHT.hookBin10;
 
     await portalService.editJob(
       'job1',
@@ -734,7 +743,7 @@ describe('changing a booking (M5.4)', () => {
       ADMIN,
     );
 
-    expect(edits[0]).toMatchObject({ freightItem: 'hook-bin-10' });
+    expect(edits[0]).toMatchObject({ freightItemId: FREIGHT.hookBin10 });
   });
 
   it('routes a reschedule to the office as a request', async () => {
@@ -891,11 +900,12 @@ describe('the scope call', () => {
     expect(scope.canSeePricing).toBe(false);
   });
 
-  it('carries the office’s invoice prefix so the customer can quote it back', async () => {
+  it('carries their brand’s invoice prefix so the customer can quote it back', async () => {
     const scope = await portalService.scope(ADMIN);
 
-    // Matt, 7:07 — the customer quotes the same number when they pay.
-    expect(scope.invoiceNumberPrefix).toBe('PGA-');
+    // Matt, 7:07 — the customer quotes the same number when they pay. The
+    // prefix is their BRAND's since 2 Nov; the fake PlastaGo prints "PGA".
+    expect(scope.invoiceNumberPrefix).toBe('PGA');
     expect(scope.visibility).toBe('account');
   });
 

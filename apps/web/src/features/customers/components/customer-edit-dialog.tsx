@@ -1,4 +1,11 @@
-import { AccountUpdateSchema, type Account, type AccountUpdate } from '@plastago/shared';
+import {
+  AccountUpdateSchema,
+  CERTIFICATE_DELIVERIES,
+  CERTIFICATE_DELIVERY_LABELS,
+  type Account,
+  type AccountUpdate,
+  type AccountUpdateInput,
+} from '@plastago/shared';
 import {
   Alert,
   Button,
@@ -6,12 +13,13 @@ import {
   Dialog,
   Field,
   Input,
+  Select,
   Spinner,
   Textarea,
   useToast,
 } from '@plastago/ui';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useForm } from 'react-hook-form';
+import { useForm, useWatch } from 'react-hook-form';
 import { useUpdateCustomer } from '@/features/customers/queries';
 import { normaliseAbnInput } from '@/lib/format';
 import { describeError } from '@/lib/error-message';
@@ -67,10 +75,11 @@ export function CustomerEditDialog({
   const {
     register,
     handleSubmit,
+    control,
     formState: { errors, isSubmitting },
     setError,
     setValue,
-  } = useForm<AccountUpdate>({
+  } = useForm<AccountUpdateInput, unknown, AccountUpdate>({
     resolver: zodResolver(AccountUpdateSchema),
     mode: 'onTouched',
     /*
@@ -88,11 +97,16 @@ export function CustomerEditDialog({
       postcode: account.postcode ?? '',
       accountsContactName: accounts?.name ?? '',
       accountsContactEmail: accounts?.email ?? '',
-      certificateEmail: account.certificateEmail ?? '',
+      // One box, comma-separated — the schema splits it into the list.
+      certificateEmails: account.certificateEmails.join(', '),
       receivesCertificates: account.receivesCertificates,
+      certificateDelivery: account.certificateDelivery,
       notes: account.notes,
     },
   });
+
+  const receivesCertificates = useWatch({ control, name: 'receivesCertificates' });
+  const certificateDelivery = useWatch({ control, name: 'certificateDelivery' });
 
   const submit = handleSubmit(async (values) => {
     try {
@@ -277,8 +291,8 @@ export function CustomerEditDialog({
               <span>
                 <span className="block text-sm font-medium">Receives certificates</span>
                 <span className="block text-xs text-muted-foreground">
-                  A Certificate of Recycling is issued and emailed after each crane-weighed pickup,
-                  and their portal shows Certificates. Needs m² + kg and a certificate email.
+                  A Certificate of Recycling is issued after each crane-weighed pickup, and their
+                  portal shows Certificates. Needs m² + kg.
                 </span>
               </span>
             </label>
@@ -289,19 +303,38 @@ export function CustomerEditDialog({
             )}
           </div>
 
+          {/* Matt, 2 Nov — some customers only want them in the portal. */}
+          {receivesCertificates === true && (
+            <Field
+              id="ce-certificate-delivery"
+              label="How certificates reach them"
+              error={errors.certificateDelivery?.message}
+            >
+              {(aria) => (
+                <Select {...aria} {...register('certificateDelivery')}>
+                  {CERTIFICATE_DELIVERIES.map((delivery) => (
+                    <option key={delivery} value={delivery}>
+                      {CERTIFICATE_DELIVERY_LABELS[delivery]}
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </Field>
+          )}
+
           <Field
             id="ce-certificate-email"
             label="Recycling certificates emailed to"
-            error={errors.certificateEmail?.message}
-            hint="Often a compliance or sustainability mailbox. Needed when they receive certificates."
+            required={receivesCertificates === true && certificateDelivery === 'email'}
+            error={errors.certificateEmails?.message}
+            hint="Separate several with commas. Often a compliance or sustainability mailbox."
           >
             {(aria) => (
               <Input
                 {...aria}
-                type="email"
                 inputMode="email"
-                placeholder="esg@company.com.au"
-                {...register('certificateEmail')}
+                placeholder="esg@company.com.au, site@company.com.au"
+                {...register('certificateEmails')}
               />
             )}
           </Field>

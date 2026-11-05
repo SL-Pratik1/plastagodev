@@ -68,7 +68,8 @@ export function AuthLayout() {
 
           <ul className="space-y-5 text-sm">
             {[
-              { icon: SmartphoneIcon, text: 'No passwords — we send a one-time code' },
+              // Not "no passwords" any more: office staff have one (Matt, 2 Nov).
+              { icon: SmartphoneIcon, text: 'Secure sign-in with a one-time code' },
               { icon: ShieldCheckIcon, text: 'Photo, GPS and timestamp evidence on every job' },
               { icon: LeafIcon, text: 'Plasterboard diverted from landfill, certified' },
             ].map((item) => (

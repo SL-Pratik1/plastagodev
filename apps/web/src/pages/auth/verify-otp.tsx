@@ -6,6 +6,7 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  Checkbox,
   PinInput,
   Spinner,
   useToast,
@@ -51,6 +52,8 @@ export function VerifyOtpPage() {
   const [resending, setResending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [mustRestart, setMustRestart] = useState(false);
+  /** "Trust this PC for 7 days" (Matt, 2 Nov) — offered only after a staff password. */
+  const [trustDevice, setTrustDevice] = useState(false);
 
   const expiresIn = useCountdown(challenge?.expiresAt);
   const resendIn = useCountdown(challenge?.resendAvailableAt);
@@ -94,6 +97,7 @@ export function VerifyOtpPage() {
   if (!challenge) return <Navigate to="/auth/sign-in" replace />;
 
   const expired = expiresIn <= 0;
+  const afterPassword = challenge.purpose === 'second-factor';
 
   const submit = async (value: string) => {
     if (value.length !== OTP_CODE_LENGTH || verifying) return;
@@ -102,7 +106,7 @@ export function VerifyOtpPage() {
     setError(null);
 
     try {
-      const session = await verifyCode(value);
+      const session = await verifyCode(value, { trustDevice: afterPassword && trustDevice });
       const destination = signInTarget(session.user.role, from);
 
       toast.success(
@@ -169,6 +173,29 @@ export function VerifyOtpPage() {
         </CardHeader>
 
         <CardContent className="space-y-5">
+          {/*
+            ABOVE the code, not below it: the code submits itself on the sixth
+            digit, so a box ticked after typing would be ticked too late.
+          */}
+          {afterPassword && (
+            <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-border p-3 text-sm">
+              <Checkbox
+                checked={trustDevice}
+                onChange={(event) => {
+                  setTrustDevice(event.target.checked);
+                }}
+                disabled={verifying}
+                className="mt-0.5"
+              />
+              <span>
+                <span className="font-medium">Trust this PC for 7 days</span>
+                <span className="block text-xs text-muted-foreground">
+                  No code here until then — just your password. Don’t tick it on a shared computer.
+                </span>
+              </span>
+            </label>
+          )}
+
           <div className="space-y-2">
             <PinInput
               label={`${String(OTP_CODE_LENGTH)}-digit code`}
@@ -250,7 +277,9 @@ export function VerifyOtpPage() {
               className="focus-ring flex min-h-11 items-center gap-1.5 rounded text-left text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
             >
               <ArrowLeftIcon aria-hidden className="size-3.5" />
-              Use a different {challenge.channel === 'sms' ? 'number' : 'email'}
+              {afterPassword
+                ? 'Back to sign in'
+                : `Use a different ${challenge.channel === 'sms' ? 'number' : 'email'}`}
             </button>
           </div>
 

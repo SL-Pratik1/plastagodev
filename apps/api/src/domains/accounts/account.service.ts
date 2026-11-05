@@ -8,6 +8,7 @@ import {
   type AccountUpdate,
   type BrandId,
   type CaptureMode,
+  type CertificateDelivery,
   type CommercialTermsImpact,
   type CommercialTermsResult,
   type InvitationResult,
@@ -44,6 +45,7 @@ import { invoiceRepository } from '../invoices/invoice.repository.js';
 import { invoiceService } from '../invoices/invoice.service.js';
 // Read-only: "does this rate card exist?" is the settings domain's question.
 import { settingsRepository } from '../settings/settings.repository.js';
+import { brandRepository } from '../brands/brand.repository.js';
 // The customer's own portal login, made alongside the welcome email.
 import { userRepository } from '../users/user.repository.js';
 import {
@@ -92,9 +94,12 @@ export interface AccountProvision {
   notes: string;
   /** Whether the caller will follow up with `sendWelcome`. Validated here. */
   sendInvitation: boolean;
-  /** Matt, 21 Oct. Needs m² + kg and `certificateEmail` — see `certificateIssues`. */
+  /** Matt, 21 Oct. Needs m² + kg, and an address if emailed — see `assertCertificateRule`. */
   receivesCertificates: boolean;
-  certificateEmail: string;
+  /** Matt, 2 Nov — emailed as each is issued, or portal only. */
+  certificateDelivery: CertificateDelivery;
+  /** Already parsed into a clean list by `CertificateEmailsSchema`. */
+  certificateEmails: string[];
   /*
    * `termsAgreedOffSystem` used to be here, and was the ONE field the two doors
    * answered differently — the last thing standing between them. It went with
@@ -204,6 +209,14 @@ export const accountService = {
     await assertRateCardExists(input.rateCardId);
 
     /*
+     * WARNING: the brand must exist and be trading (2 Nov). Brands became
+     * records an administrator creates and archives, so Mongo no longer refuses
+     * an id that names nothing — and a new customer on a retired letterhead
+     * would get invoices nobody meant to send.
+     */
+    await assertBrandActive(input.brandId);
+
+    /*
      * WARNING: the zone must EXIST — the same story as the rate card above, and
      * it became true on the same day.
      *
@@ -266,11 +279,11 @@ export const accountService = {
       ]);
     }
 
-    const certificateEmail = input.certificateEmail.trim().toLowerCase();
     assertCertificateRule({
       receivesCertificates: input.receivesCertificates,
       captureMode: input.captureMode,
-      certificateEmail,
+      certificateDelivery: input.certificateDelivery,
+      certificateEmails: input.certificateEmails,
       captureModePath: 'captureMode',
     });
 
@@ -288,7 +301,8 @@ export const accountService = {
       notes: input.notes.trim(),
       contact: contactName === '' ? null : { name: contactName, email: contactEmail || null },
       receivesCertificates: input.receivesCertificates,
-      certificateEmail: certificateEmail || null,
+      certificateDelivery: input.certificateDelivery,
+      certificateEmails: input.certificateEmails,
       /*
        * Matt, 21 Oct — the onboarding tick IS the terms question. Ticked: their
        * administrator signs the terms on first sign-in. Unticked: covered by a
@@ -381,7 +395,8 @@ export const accountService = {
       notes: draft.notes,
       sendInvitation: draft.sendInvitation,
       receivesCertificates: draft.receivesCertificates,
-      certificateEmail: draft.certificateEmail,
+      certificateDelivery: draft.certificateDelivery,
+      certificateEmails: draft.certificateEmails,
     });
 
     // Last, and unable to throw — see `sendWelcome`.
@@ -444,11 +459,11 @@ export const accountService = {
 
     // Left out by an older client: keep what is stored, and still check it.
     const before = await this.get(id, caller);
-    const certificateEmail = input.certificateEmail.trim().toLowerCase();
     assertCertificateRule({
       receivesCertificates: input.receivesCertificates ?? before.receivesCertificates,
       captureMode: before.captureMode,
-      certificateEmail,
+      certificateDelivery: input.certificateDelivery ?? before.certificateDelivery,
+      certificateEmails: input.certificateEmails,
       // The capture mode is not on this form, so the tick is what gets the message.
       captureModePath: 'receivesCertificates',
     });
@@ -460,8 +475,9 @@ export const accountService = {
       addressLine: input.addressLine.trim() || null,
       suburb: input.suburb.trim() || null,
       postcode: input.postcode.trim() || null,
-      certificateEmail: certificateEmail || null,
+      certificateEmails: input.certificateEmails,
       receivesCertificates: input.receivesCertificates,
+      certificateDelivery: input.certificateDelivery,
       notes: input.notes.trim(),
       /*
        * A blank name leaves the existing contact ALONE rather than deleting it.
@@ -851,14 +867,17 @@ function scopeFor(caller: Caller): AccountScope {
  */
 /**
  * Matt, 21 Oct: certificates go *"only to certain customers"*, and a
- * certificate states weighed tonnes and is emailed. So ticking "Receives
- * certificates" needs m² + kg and an address to send it to — refused here with
- * the field to fix, rather than issuing a certificate that can never go out.
+ * certificate states a weighed figure. So ticking "Receives certificates"
+ * needs m² + kg — and, when they are EMAILED (Matt, 2 Nov), at least one
+ * address to send them to. A portal-only customer needs none: nothing is sent.
+ * Refused here with the field to fix, rather than issuing a certificate that
+ * can never go out.
  */
 function assertCertificateRule(input: {
   receivesCertificates: boolean;
   captureMode: CaptureMode;
-  certificateEmail: string;
+  certificateDelivery: CertificateDelivery;
+  certificateEmails: readonly string[];
   captureModePath: 'captureMode' | 'receivesCertificates';
 }): void {
   if (!input.receivesCertificates) return;
@@ -875,13 +894,21 @@ function assertCertificateRule(input: {
                 : 'Certificates need m² and kg — change the capture mode in Commercial terms first',
           },
         ]),
-    ...(input.certificateEmail === ''
-      ? [{ path: 'certificateEmail', message: 'Add the email certificates go to, or untick Receives certificates' }]
+    ...(input.certificateDelivery === 'email' && input.certificateEmails.length === 0
+      ? [
+          {
+            path: 'certificateEmails',
+            message: 'Add where certificates are emailed, or choose Portal only',
+          },
+        ]
       : []),
   ];
 
   if (issues.length > 0) {
-    throw AppError.validation('Receives certificates needs m² + kg and a certificate email', issues);
+    throw AppError.validation(
+      'Receives certificates needs m² + kg, and an address when they are emailed',
+      issues,
+    );
   }
 }
 
@@ -902,6 +929,14 @@ async function assertZoneExists(zoneId: string): Promise<void> {
       },
     ]);
   }
+}
+
+async function assertBrandActive(brandId: string): Promise<void> {
+  if ((await brandRepository.findLetterhead(brandId))?.active) return;
+
+  throw AppError.validation('Choose a brand that is still trading', [
+    { path: 'brandId', message: 'That brand does not exist or has been archived' },
+  ]);
 }
 
 async function assertRateCardExists(rateCardId: string): Promise<void> {

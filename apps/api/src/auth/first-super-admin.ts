@@ -1,5 +1,6 @@
-import { BRAND_IDS } from '@plastago/shared';
+import { Types } from 'mongoose';
 import { UserModel } from '../domains/auth/auth.model.js';
+import { brandRepository } from '../domains/brands/brand.repository.js';
 import { logger } from '../lib/logger.js';
 
 const log = logger.child({ module: 'first-super-admin' });
@@ -31,6 +32,8 @@ export async function ensureFirstSuperAdmin(): Promise<FirstSuperAdminOutcome> {
 
   const email = FIRST_SUPER_ADMIN.email.toLowerCase();
   const existing = await UserModel.exists({ email });
+  // Every brand trading today. Boot has already made sure there is at least one.
+  const brandIds = (await brandRepository.activeIds()).map((id) => new Types.ObjectId(id));
 
   /*
    * Upsert on the email, so a second instance booting at the same moment
@@ -53,7 +56,7 @@ export async function ensureFirstSuperAdmin(): Promise<FirstSuperAdminOutcome> {
         name: FIRST_SUPER_ADMIN.name,
         phoneNumber: null,
         jobTitle: 'Administrator',
-        brandIds: [...BRAND_IDS],
+        brandIds,
         // Better Auth's fields — the first email code verifies the address.
         emailVerified: false,
         phoneNumberVerified: false,

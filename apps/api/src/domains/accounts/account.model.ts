@@ -1,8 +1,8 @@
 import {
   ACCOUNT_STATUSES,
   ACCOUNT_TYPES,
-  BRAND_IDS,
   CAPTURE_MODES,
+  CERTIFICATE_DELIVERIES,
   CONTACT_ROLES,
   PO_POLICIES,
 } from '@plastago/shared';
@@ -45,8 +45,8 @@ const accountSchema = new Schema(
      */
     accountType: { type: String, required: true, enum: ACCOUNT_TYPES },
 
-    /** REFERENCE → `brands._id`. Slug keys, matching the auth domain. */
-    brandId: { type: String, required: true, ref: 'Brand', enum: BRAND_IDS },
+    /** REFERENCE → `brands._id`. Whose letterhead, prefix and terms the customer gets. */
+    brandId: { type: Schema.Types.ObjectId, required: true, ref: 'Brand' },
 
     /**
      * ⚠️ Decides every invoice on this account (M6.1).
@@ -98,21 +98,35 @@ const accountSchema = new Schema(
     riskAssessmentRequired: { type: Boolean, required: true, default: false },
 
     /**
-     * Where diversion certificates are emailed (Matt, 31:04).
+     * Where diversion certificates are emailed (Matt, 31:04) — up to five
+     * addresses since 2 Nov (Matt: certificate delivery options).
      *
      * A separate destination from invoices on purpose — for most builders it is
-     * a compliance or ESG mailbox with no connection to accounts payable. Null
-     * falls back to the sustainability contact, then to accounts.
+     * a compliance or ESG mailbox with no connection to accounts payable. Empty
+     * falls back to the sustainability contact. Replaced the single
+     * `certificateEmail` — see `account.migration.ts`.
      */
-    certificateEmail: { type: String, default: null, lowercase: true, trim: true },
+    certificateEmails: { type: [String], default: [] },
 
     /**
      * Matt, 21 Oct: *"an option needs to be added to customers whether they
-     * receive certificates or not."* Ticked, a certificate is issued and emailed
-     * at tip-off; not ticked, nothing is sent and the portal hides certificates.
-     * Needs m² + kg and a certificate email — see the account service.
+     * receive certificates or not."* Ticked, a certificate is issued at tip-off;
+     * not ticked, none is, nothing is sent and the portal hides certificates.
+     * Needs m² + kg — see the account service.
      */
     receivesCertificates: { type: Boolean, required: true, default: false },
+
+    /**
+     * Matt, 2 Nov — how a certificate customer gets theirs: `email` sends each
+     * one to `certificateEmails` as it is issued; `portal` sends nothing and
+     * leaves it in their portal to download.
+     */
+    certificateDelivery: {
+      type: String,
+      required: true,
+      enum: CERTIFICATE_DELIVERIES,
+      default: 'email',
+    },
 
     /**
      * Matt, 21 Oct — the onboarding tick when the account was opened. On: their

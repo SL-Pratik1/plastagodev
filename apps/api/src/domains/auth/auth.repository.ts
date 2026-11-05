@@ -5,16 +5,20 @@ import type {
   Role,
   UserStatus,
 } from '@plastago/shared';
-import mongoose from 'mongoose';
+import mongoose, { Types } from 'mongoose';
 import { getMongoDb } from '../../db/mongo.js';
 import { logger } from '../../lib/logger.js';
-import { BrandModel, brandSeedData } from '../brands/brand.model.js';
+import { BrandModel } from '../brands/brand.model.js';
+import { FreightItemModel } from '../freight-items/freight-item.model.js';
+import { EmailTemplateModel } from '../email-templates/email-template.model.js';
+import { FreightItemPriceModel } from '../settings/settings.model.js';
 import {
   AuthChallengeModel,
   COLLECTION_VALIDATORS,
   UserModel,
   type AuthChallengeDocument,
 } from './auth.model.js';
+import { PasswordLinkModel, StaffCredentialModel, TrustedDeviceModel } from './password.model.js';
 
 const log = logger.child({ module: 'auth-repository' });
 
@@ -45,7 +49,11 @@ export interface ChallengeRecord {
   attemptsRemaining: number;
   consumedAt: Date | null;
   decoy: boolean;
+  /** `second-factor` after a correct staff password — see `auth.model.ts`. */
+  purpose: ChallengePurpose;
 }
+
+export type ChallengePurpose = 'sign-in' | 'second-factor';
 
 export interface CreateChallengeInput {
   channel: AuthChannel;
@@ -58,6 +66,8 @@ export interface CreateChallengeInput {
   decoy: boolean;
   requestIp: string | null;
   purgeAt: Date;
+  /** Defaults to `sign-in`. */
+  purpose?: ChallengePurpose;
 }
 
 /** Shape of a `.lean()` user document. `strict: false` means there may be more. */
@@ -70,7 +80,7 @@ interface RawUser {
   roles: Role[];
   status: UserStatus;
   jobTitle: string | null;
-  brandIds: string[];
+  brandIds: mongoose.Types.ObjectId[];
   accountId: mongoose.Types.ObjectId | null;
   lastSignedInAt: Date | null;
 }
@@ -124,17 +134,73 @@ export const authRepository = {
    * decides where they land and what the shell shows. No validation here —
    * whether the role is one they hold is a rule, and rules live in the service.
    */
-  async findSessionActiveRole(sessionId: string): Promise<Role | null> {
-    if (!mongoose.isValidObjectId(sessionId)) return null;
+  async findSessionState(
+    sessionId: string,
+  ): Promise<{ activeRole: Role | null; passwordVerified: boolean }> {
+    if (!mongoose.isValidObjectId(sessionId)) return { activeRole: null, passwordVerified: false };
 
+    /*
+     * ONE read for both facts — this runs on every authenticated request.
+     *
+     * `passwordVerifiedAt` (2 Nov) says the session was opened with a staff
+     * PASSWORD; only such a session carries an office role — see
+     * `auth/staff-login-policy.ts`. Like `activeRole` it is a field of ours on
+     * Better Auth's row, written by a targeted `$set`.
+     */
     const row = await getMongoDb()
       .collection(SESSIONS_COLLECTION)
       .findOne(
         { _id: new mongoose.Types.ObjectId(sessionId) },
-        { projection: { activeRole: 1 } },
+        { projection: { activeRole: 1, passwordVerifiedAt: 1 } },
       );
 
-    return (row?.activeRole as Role | null | undefined) ?? null;
+    return {
+      activeRole: (row?.activeRole as Role | null | undefined) ?? null,
+      passwordVerified: row?.passwordVerifiedAt instanceof Date,
+    };
+  },
+
+  /**
+   * Marks the session Better Auth just minted as password-verified. Found by
+   * its TOKEN — the one thing the sign-in call hands back — and stamped once.
+   */
+  async markSessionPasswordVerified(token: string, at: Date): Promise<boolean> {
+    const result = await getMongoDb()
+      .collection(SESSIONS_COLLECTION)
+      .updateOne({ token }, { $set: { passwordVerifiedAt: at } });
+    return result.matchedCount === 1;
+  },
+
+  /** Ends one session by its token — one a sign-in opened but must not keep. */
+  async deleteSessionByToken(token: string): Promise<void> {
+    await getMongoDb().collection(SESSIONS_COLLECTION).deleteOne({ token });
+  },
+
+  /**
+   * Signs a person out everywhere — after a password change, so a session on
+   * a lost laptop or an old browser ends with the old password. Better Auth
+   * stores `userId` as an ObjectId; it re-reads the row on every request, so a
+   * deleted session is refused on its next use.
+   */
+  async deleteSessionsForUser(userId: string): Promise<number> {
+    if (!mongoose.isValidObjectId(userId)) return 0;
+    const result = await getMongoDb()
+      .collection(SESSIONS_COLLECTION)
+      .deleteMany({ userId: new mongoose.Types.ObjectId(userId) });
+    return result.deletedCount;
+  },
+
+  /**
+   * Hint emails ("office staff sign in with a password") sent to this address
+   * lately. Decoy challenges, because no code was sent — counted so the
+   * portal's code form cannot be used to flood a staff inbox with them.
+   */
+  async countRecentDecoys(identifier: string, since: Date): Promise<number> {
+    return AuthChallengeModel.countDocuments({
+      identifier,
+      decoy: true,
+      createdAt: { $gte: since },
+    }).exec();
   },
 
   /** Records the role this session is working as, or clears it with `null`. */
@@ -197,6 +263,7 @@ export const authRepository = {
       resendAvailableAt: input.resendAvailableAt,
       attemptsRemaining: input.attemptsRemaining,
       decoy: input.decoy,
+      purpose: input.purpose ?? 'sign-in',
       requestIp: input.requestIp,
       purgeAt: input.purgeAt,
     });
@@ -323,7 +390,19 @@ export const authRepository = {
         if (existing.has(collection)) {
           await db.command({ collMod: collection, ...options });
         } else {
-          await db.createCollection(collection, options);
+          try {
+            await db.createCollection(collection, options);
+          } catch (error) {
+            /*
+             * ⚠️ `NamespaceExists` (48): Mongoose created the collection between
+             * the listing above and this call — its models auto-create on
+             * connect. Seen on a fresh database once validators began running
+             * before the indexes (2 Nov). Apply the validator to what is there
+             * instead of skipping it with a warning.
+             */
+            if ((error as { code?: unknown }).code !== 48) throw error;
+            await db.command({ collMod: collection, ...options });
+          }
         }
         log.debug({ collection }, 'jsonSchema validator applied');
       } catch (error) {
@@ -334,32 +413,27 @@ export const authRepository = {
     }
   },
 
-  /** Upserts the three brands. Labels follow the contract, so this is safe to re-run. */
-  async seedBrands(): Promise<void> {
-    await BrandModel.bulkWrite(
-      brandSeedData().map((brand) => ({
-        updateOne: {
-          filter: { _id: brand._id },
-          // `$setOnInsert` for `active`: the office may deactivate a brand, and
-          // a boot must not undo that.
-          update: { $set: { label: brand.label }, $setOnInsert: { active: brand.active } },
-          upsert: true,
-        },
-      })),
-    );
-  },
+  /*
+   * There is no `seedBrands` any more. Brands are records the office creates
+   * (2 Nov); the boot-time migration makes sure there is always at least one.
+   */
 
   /**
-   * True when every slug points at a brand that exists.
+   * True when every id points at a brand that exists and is not archived.
    *
    * The guard to call before writing a `brandIds` reference: Mongo will not
    * check a foreign key for us (§6A.3), so "this user belongs to a brand that
-   * was never created" is a state only application code can prevent.
+   * was never created" is a state only application code can prevent. An
+   * archived brand is refused too — nobody new is put on a retired letterhead.
    */
   async brandsExist(brandIds: readonly BrandId[]): Promise<boolean> {
     if (brandIds.length === 0) return true;
     const unique = [...new Set(brandIds)];
-    const found = await BrandModel.countDocuments({ _id: { $in: unique } }).exec();
+    if (!unique.every((id) => Types.ObjectId.isValid(id))) return false;
+    const found = await BrandModel.countDocuments({
+      _id: { $in: unique.map((id) => new Types.ObjectId(id)) },
+      active: true,
+    }).exec();
     return found === unique.length;
   },
 
@@ -377,6 +451,15 @@ export const authRepository = {
       { name: 'users', model: UserModel },
       { name: 'authchallenges', model: AuthChallengeModel },
       { name: 'brands', model: BrandModel },
+      // Staff passwords (2 Nov): the unique and expiry indexes are load-bearing.
+      { name: 'staffcredentials', model: StaffCredentialModel },
+      { name: 'passwordlinks', model: PasswordLinkModel },
+      { name: 'trusteddevices', model: TrustedDeviceModel },
+      // Freight items (2 Nov): one name, one item per role, one price per item per rate row.
+      { name: 'freightitems', model: FreightItemModel },
+      { name: 'freightitemprices', model: FreightItemPriceModel },
+      // One edit per email (2 Nov).
+      { name: 'emailtemplates', model: EmailTemplateModel },
     ] as const;
 
     for (const { name, model } of models) {
@@ -414,7 +497,7 @@ function toUserRecord(raw: RawUser): UserRecord {
     roles: raw.roles,
     status: raw.status,
     jobTitle: raw.jobTitle ?? null,
-    brandIds: raw.brandIds ?? [],
+    brandIds: (raw.brandIds ?? []).map((id) => id.toString()),
     accountId: raw.accountId ? raw.accountId.toHexString() : null,
     lastSignedInAt: raw.lastSignedInAt ? raw.lastSignedInAt.toISOString() : null,
   };
@@ -434,5 +517,7 @@ function toChallengeRecord(
     attemptsRemaining: raw.attemptsRemaining,
     consumedAt: raw.consumedAt ?? null,
     decoy: raw.decoy,
+    // Rows from before staff passwords carry none — they were all plain sign-ins.
+    purpose: raw.purpose ?? 'sign-in',
   };
 }

@@ -1,4 +1,4 @@
-import { ObjectIdSchema, RoleSchema } from '@plastago/shared';
+import { ObjectIdSchema, PasswordLinkTokenSchema, RoleSchema } from '@plastago/shared';
 import * as z from 'zod';
 
 /**
@@ -44,3 +44,8 @@ export const OtpResendSchema = z
   .meta({ id: 'OtpResend' });
 
 export type OtpResend = z.infer<typeof OtpResendSchema>;
+
+/** `/password/link/:token` — the secret from a set-password link (2 Nov). */
+export const PasswordLinkParamsSchema = z
+  .object({ token: PasswordLinkTokenSchema })
+  .meta({ id: 'PasswordLinkParams' });
