@@ -11,6 +11,7 @@ import { logger } from '../../lib/logger.js';
 import { BrandModel } from '../brands/brand.model.js';
 import { FreightItemModel } from '../freight-items/freight-item.model.js';
 import { EmailTemplateModel } from '../email-templates/email-template.model.js';
+import { SmsTemplateModel } from '../sms-templates/sms-template.model.js';
 import { FreightItemPriceModel } from '../settings/settings.model.js';
 import {
   AuthChallengeModel,
@@ -460,6 +461,8 @@ export const authRepository = {
       { name: 'freightitemprices', model: FreightItemPriceModel },
       // One edit per email (2 Nov).
       { name: 'emailtemplates', model: EmailTemplateModel },
+      // One edit per text (5 Nov).
+      { name: 'smstemplates', model: SmsTemplateModel },
     ] as const;
 
     for (const { name, model } of models) {

@@ -60,8 +60,11 @@ const runSchema = new Schema(
     driverId: { type: Schema.Types.ObjectId, default: null, ref: 'User' },
     /** Frozen copy, so the board renders a row without a join per run. */
     driverName: { type: String, default: null, trim: true },
-    /** Lands properly with the fleet domain; null until a vehicle is attached. */
-    vehicleLabel: { type: String, default: null, trim: true },
+    /*
+     * No vehicle here. The run's truck is the one its driver chose that day
+     * (`vehiclechoices`, by id), read in `run.repository`. The old typed
+     * `vehicleLabel` was removed on 5 Nov by `migrateVehicleLinks`.
+     */
     /**
      * Which of this driver's runs for the day this is — 1 for the morning South
      * Coast trip, 2 for the afternoon Sydney one (Matt, 40:03).

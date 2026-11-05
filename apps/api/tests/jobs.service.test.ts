@@ -27,7 +27,7 @@ const account = {
   id: 'acc0000000000000000000a1',
   name: 'Clarendon Homes',
   brandId: 'plastago' as const,
-  rateCardId: 'clarendon-domaine' as const,
+  rateCardId: '6a000000000000000000c1d0' as const,
   status: 'active' as 'active' | 'inactive',
   riskAssessmentRequired: true,
 };
@@ -42,7 +42,7 @@ let areaState = {
   status: 'booked' as string,
   invoiceStatus: 'not-invoiced' as string,
   expectedAreaM2: null as number | null,
-  rateCardId: 'clarendon-domaine' as string | null,
+  rateCardId: '6a000000000000000000c1d0' as string | null,
 };
 const areaWrites: Array<{ jobId: string; expectedAreaM2: number }> = [];
 
@@ -1329,7 +1329,7 @@ describe('setting the m² a purchase order left out (23 Oct)', () => {
       status: 'booked',
       invoiceStatus: 'not-invoiced',
       expectedAreaM2: null,
-      rateCardId: 'clarendon-domaine',
+      rateCardId: '6a000000000000000000c1d0',
     };
     areaWrites.length = 0;
     autoInvoiced.length = 0;
@@ -1350,7 +1350,7 @@ describe('setting the m² a purchase order left out (23 Oct)', () => {
     const result = await jobService.setArea(id, 972.62, OFFICE);
 
     expect(areaWrites).toEqual([{ jobId: id, expectedAreaM2: 972.62 }]);
-    expect(jobService.reprice).toHaveBeenCalledWith(id, 'clarendon-domaine', expect.anything());
+    expect(jobService.reprice).toHaveBeenCalledWith(id, '6a000000000000000000c1d0', expect.anything());
     expect(repo.calls.events.at(-1)).toMatchObject({ label: 'm² set', detail: '972.62 m²' });
     expect(result).toEqual({ totalExGst: '375.62', invoiced: [], held: [] });
     // Still open — nothing to invoice yet.

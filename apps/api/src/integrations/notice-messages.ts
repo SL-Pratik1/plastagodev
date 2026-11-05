@@ -2,6 +2,8 @@ import { ROLE_LABELS, ROLE_SURFACE, type Role, type Surface } from '@plastago/sh
 import { env, publicUrlFor } from '../config/env.js';
 import { renderTemplate } from './email-templates/render.js';
 import type { OutboundEmail, OutboundSms } from './messaging.js';
+import { fitsOneSms, smsSafe } from './sms-templates/gsm.js';
+import { editedSms } from './sms-templates/render.js';
 
 /**
  * The words people receive from PlastaGo, other than a sign-in code.
@@ -46,42 +48,19 @@ function portal(): string {
 /* ── One SMS, not three ──────────────────────────────────────────────────── */
 
 /*
- * The GSM-7 alphabet. A single character outside it — an em dash, a curly
- * apostrophe, the ² in m² — switches the WHOLE message to UCS-2, where one SMS
- * holds 70 characters instead of 160 and every send is billed two or three
- * times over.
+ * The alphabet rules live in `sms-templates/gsm.ts`, shared with the SMS
+ * templates (5 Nov). `fitsOneSms` is re-exported because callers and tests
+ * have always found it here.
  */
-const GSM_BASIC =
-  '@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !"#¤%&\'()*+,-./0123456789:;<=>?¡' +
-  'ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà';
-/** These cost two characters each. */
-const GSM_EXTENDED = '^{}\\[~]|€';
+export { fitsOneSms };
 
-/** Whether `body` goes out as ONE standard SMS: GSM-7 and at most 160 characters. */
-export function fitsOneSms(body: string): boolean {
-  let length = 0;
-  for (const character of body) {
-    if (GSM_EXTENDED.includes(character)) length += 2;
-    else if (GSM_BASIC.includes(character)) length += 1;
-    else return false;
-  }
-  return length <= 160;
-}
-
-/**
- * Typed text made safe for GSM-7 — the characters people's keyboards and
- * address books slip in (curly quotes, dashes, a superscript two).
+/*
+ * ── An edited SMS wins (Matt, 5 Nov) ────────────────────────────────────────
+ * Every `build…Sms` below first asks `editedSms` for the Super Admin's own
+ * wording. Only when there is none does it fall through to the built-in text
+ * — which keeps its "shorten to fit one SMS" fallbacks. An edited text is sent
+ * as written, and Settings shows how many SMS it comes to.
  */
-function smsSafe(text: string): string {
-  return text
-    .replace(/[‘’‚‛`]/g, "'")
-    .replace(/[“”„]/g, '"')
-    .replace(/[‐‑‒–—―]/g, '-')
-    .replace(/…/g, '...')
-    .replace(/²/g, '2')
-    .replace(/\s/g, ' ')
-    .replace(/[^\n\r -~£¥èéùìòÇØøÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ¤¡ÄÖÑÜ§¿äöñüà€]/g, '');
-}
 
 /**
  * The first wording that fits one SMS.
@@ -141,6 +120,14 @@ export function buildInviteEmail(to: string, context: InviteContext): OutboundEm
  * token, so a forwarded message grants nothing.
  */
 export function buildInviteSms(to: string, context: InviteContext): OutboundSms {
+  const edited = editedSms('user-invite', {
+    name: context.name,
+    invitedBy: context.invitedBy,
+    role: ROLE_LABELS[context.role],
+    signInLink: signInUrl(ROLE_SURFACE[context.role]),
+  });
+  if (edited !== null) return { to, body: edited };
+
   const brand = env.OTP_SENDER_NAME;
 
   return {
@@ -402,6 +389,12 @@ function jobValues(context: { siteName: string; jobNumber: number; accountName: 
 }
 
 export function buildJobBookedSms(to: string, context: JobNoticeContext): OutboundSms {
+  const edited = editedSms('job-booked', {
+    ...jobValues(context),
+    collectionWindow: windowSentence(context),
+  });
+  if (edited !== null) return { to, body: edited };
+
   const brand = smsSafe(env.OTP_SENDER_NAME);
   const site = smsSafe(context.siteName);
   const window = smsSafe(windowSentence(context));
@@ -430,6 +423,9 @@ export function buildJobEnRouteEmail(to: string, context: JobNoticeContext): Out
 }
 
 export function buildJobEnRouteSms(to: string, context: JobNoticeContext): OutboundSms {
+  const edited = editedSms('job-en-route', jobValues(context));
+  if (edited !== null) return { to, body: edited };
+
   const brand = env.OTP_SENDER_NAME;
 
   return {
@@ -485,6 +481,14 @@ export function buildJobCompletedEmail(to: string, context: JobCompletedContext)
 }
 
 export function buildJobCompletedSms(to: string, context: JobCompletedContext): OutboundSms {
+  const edited = editedSms('job-completed', {
+    ...jobValues(context),
+    // Empty — and so its line left out — when nothing was measured or photographed.
+    areaM2: context.areaM2,
+    photoCount: context.photoCount > 0 ? context.photoCount : null,
+  });
+  if (edited !== null) return { to, body: edited };
+
   const brand = env.OTP_SENDER_NAME;
   const area = context.areaM2 === null ? '' : ` ${String(context.areaM2)} m² collected.`;
 
@@ -522,9 +526,17 @@ export function buildReadinessEmail(to: string, context: ReadinessContext): Outb
 }
 
 export function buildReadinessSms(to: string, context: ReadinessContext): OutboundSms {
+  const url = `${portal()}/portal/jobs/${context.jobId}`;
+  const edited = editedSms('pickup-reminder', {
+    siteName: context.siteName,
+    jobNumber: context.jobNumber,
+    when: context.when,
+    link: url,
+  });
+  if (edited !== null) return { to, body: edited };
+
   const brand = smsSafe(env.OTP_SENDER_NAME);
   const site = smsSafe(context.siteName);
-  const url = `${portal()}/portal/jobs/${context.jobId}`;
   const job = `job #${String(context.jobNumber)}`;
 
   return {
@@ -628,6 +640,9 @@ export function buildJobFutileEmail(to: string, context: JobFutileContext): Outb
 }
 
 export function buildJobFutileSms(to: string, context: JobFutileContext): OutboundSms {
+  const edited = editedSms('job-futile', { ...jobValues(context), reason: context.reason });
+  if (edited !== null) return { to, body: edited };
+
   const brand = smsSafe(env.OTP_SENDER_NAME);
   const site = smsSafe(context.siteName);
   const reason = smsSafe(context.reason);
@@ -649,6 +664,9 @@ export function buildJobCancelledEmail(to: string, context: JobNoticeContext): O
 }
 
 export function buildJobCancelledSms(to: string, context: JobNoticeContext): OutboundSms {
+  const edited = editedSms('job-cancelled', jobValues(context));
+  if (edited !== null) return { to, body: edited };
+
   const brand = smsSafe(env.OTP_SENDER_NAME);
   const site = smsSafe(context.siteName);
   const job = `job #${String(context.jobNumber)}`;
@@ -677,6 +695,12 @@ export function buildJobMovedEmail(
 }
 
 export function buildJobMovedSms(to: string, context: JobNoticeContext): OutboundSms {
+  const edited = editedSms('job-moved', {
+    ...jobValues(context),
+    collectionWindow: windowSentence(context),
+  });
+  if (edited !== null) return { to, body: edited };
+
   const brand = smsSafe(env.OTP_SENDER_NAME);
   const site = smsSafe(context.siteName);
   const window = smsSafe(windowSentence(context));
@@ -710,6 +734,9 @@ export interface DriverJobContext {
  * falls back to email for a driver with no mobile at all.
  */
 export function buildDriverJobCancelledSms(to: string, context: DriverJobContext): OutboundSms {
+  const edited = editedSms('driver-job-cancelled', driverValues(context));
+  if (edited !== null) return { to, body: edited };
+
   const brand = smsSafe(env.OTP_SENDER_NAME);
   const site = smsSafe(context.siteName);
   const job = `job #${String(context.jobNumber)}`;
@@ -739,6 +766,9 @@ function driverValues(context: DriverJobContext) {
 
 /** The job's date moved past the run's day, so it came off the driver's run. */
 export function buildDriverJobMovedSms(to: string, context: DriverJobContext): OutboundSms {
+  const edited = editedSms('driver-job-moved', driverValues(context));
+  if (edited !== null) return { to, body: edited };
+
   const brand = smsSafe(env.OTP_SENDER_NAME);
   const site = smsSafe(context.siteName);
   const job = `job #${String(context.jobNumber)}`;

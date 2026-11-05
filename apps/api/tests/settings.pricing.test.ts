@@ -58,49 +58,44 @@ function zones(serviceCharge = '220.00', ratePerM2 = '0.16') {
 /* ── Creating a card (M6.1) ──────────────────────────────────────────────── */
 
 describe('creating a rate card', () => {
-  it('derives the id from the name, so nobody has to invent a slug', async () => {
+  /*
+   * 5 Nov: a card gets a Mongo id. It used to be a slug of its name
+   * (`metricon-homes`) that customers and rates linked to as text.
+   */
+  it('gives the card a database id, not one made from its name', async () => {
     const card = await settingsService.createRateCard(
       { label: 'Metricon Homes', effectiveFrom: '2026-10-01', zones: zones() },
       ADMIN,
     );
 
-    expect(card.id).toBe('metricon-homes');
-    expect(repo.calls.createdRateCards).toEqual([
-      { id: 'metricon-homes', effectiveFrom: '2026-10-01' },
-    ]);
+    expect(card.id).toMatch(/^[0-9a-f]{24}$/);
+    expect(card).toMatchObject({ label: 'Metricon Homes', isDefault: false });
+    expect(repo.calls.createdRateCards).toEqual([{ id: card.id, effectiveFrom: '2026-10-01' }]);
   });
 
-  it('accepts an explicit id, for a card an external system already knows', async () => {
+  it('accepts a name with no letters in it — the name is no longer the id', async () => {
     const card = await settingsService.createRateCard(
-      { id: 'mtc-2026', label: 'Metricon Homes', effectiveFrom: '2026-10-01', zones: zones() },
+      { label: '2027', effectiveFrom: '2026-10-01', zones: zones() },
       ADMIN,
     );
 
-    expect(card.id).toBe('mtc-2026');
+    expect(card.id).toMatch(/^[0-9a-f]{24}$/);
   });
 
-  it('refuses a name that cannot become an id', async () => {
-    // A label of punctuation slugifies to nothing, and a card with a blank id
-    // is unreachable by every route that takes one.
+  it('refuses a name another card already has, ignoring case', async () => {
+    await settingsService.createRateCard(
+      { label: 'Metricon Homes', effectiveFrom: '2026-10-01', zones: zones() },
+      ADMIN,
+    );
+
     await expect(
       settingsService.createRateCard(
-        { label: '!!!', effectiveFrom: '2026-10-01', zones: zones() },
-        ADMIN,
-      ),
-    ).rejects.toMatchObject({ status: 422, issues: [{ path: 'label' }] });
-
-    expect(repo.calls.createdRateCards).toEqual([]);
-  });
-
-  it('refuses an id that already exists', async () => {
-    await expect(
-      settingsService.createRateCard(
-        { label: 'Tier 1', effectiveFrom: '2026-10-01', zones: zones() },
+        { label: '  metricon homes ', effectiveFrom: '2026-10-01', zones: zones() },
         ADMIN,
       ),
     ).rejects.toMatchObject({ status: 409 });
 
-    expect(repo.calls.createdRateCards).toEqual([]);
+    expect(repo.calls.createdRateCards).toHaveLength(1);
   });
 
   it('refuses a non-administrator, and writes nothing', async () => {
@@ -120,7 +115,7 @@ describe('creating a rate card', () => {
         { label: 'Metricon', effectiveFrom: '2026-10-01', zones: zones() },
         OPS,
       ),
-    ).resolves.toMatchObject({ id: 'metricon' });
+    ).resolves.toMatchObject({ label: 'Metricon' });
   });
 });
 
@@ -133,7 +128,7 @@ describe('issuing a rate schedule', () => {
       ...zone,
       itemPrices: [{ freightItemId: FREIGHT.hookBin10, price: '420.00' }],
     }));
-    const card = await settingsService.issueSchedule('tier-1', { effectiveFrom: '2026-10-01', zones: priced }, ADMIN);
+    const card = await settingsService.issueSchedule('6a0000000000000000000a01', { effectiveFrom: '2026-10-01', zones: priced }, ADMIN);
     const issued = card.schedules.find((schedule) => schedule.effectiveFrom === '2026-10-01');
     expect(issued?.zones[0]?.itemPrices).toEqual([{ freightItemId: FREIGHT.hookBin10, price: '420.00' }]);
 
@@ -142,25 +137,25 @@ describe('issuing a rate schedule', () => {
       itemPrices: [{ freightItemId: FREIGHT.bagged, price: '10.00' }],
     }));
     await expect(
-      settingsService.issueSchedule('tier-1', { effectiveFrom: '2026-11-01', zones: wrong }, ADMIN),
+      settingsService.issueSchedule('6a0000000000000000000a01', { effectiveFrom: '2026-11-01', zones: wrong }, ADMIN),
     ).rejects.toMatchObject({ status: 422, issues: [{ path: 'zones' }] });
   });
 
   it('adds a dated version rather than overwriting the current one', async () => {
     const card = await settingsService.issueSchedule(
-      'tier-1',
+      '6a0000000000000000000a01',
       { effectiveFrom: '2026-10-01', zones: zones('240.00', '0.18') },
       ADMIN,
     );
 
-    expect(repo.calls.issuedSchedules).toEqual([{ id: 'tier-1', effectiveFrom: '2026-10-01' }]);
+    expect(repo.calls.issuedSchedules).toEqual([{ id: '6a0000000000000000000a01', effectiveFrom: '2026-10-01' }]);
     // Two schedules now, not one replaced.
     expect(card.schedules).toHaveLength(2);
   });
 
   it('closes the previous schedule the day before the new one starts', async () => {
     const card = await settingsService.issueSchedule(
-      'tier-1',
+      '6a0000000000000000000a01',
       { effectiveFrom: '2026-10-01', zones: zones('240.00', '0.18') },
       ADMIN,
     );
@@ -175,14 +170,14 @@ describe('issuing a rate schedule', () => {
     // Two schedules opening on one date is ambiguous, and the unique index
     // would otherwise reject it with a duplicate-key error nobody can read.
     await settingsService.issueSchedule(
-      'tier-1',
+      '6a0000000000000000000a01',
       { effectiveFrom: '2026-10-01', zones: zones() },
       ADMIN,
     );
 
     await expect(
       settingsService.issueSchedule(
-        'tier-1',
+        '6a0000000000000000000a01',
         { effectiveFrom: '2026-10-01', zones: zones('999.00', '9.99') },
         ADMIN,
       ),
@@ -197,11 +192,11 @@ describe('issuing a rate schedule', () => {
    * sitting in a builder's accounts payable system.
    */
   it('refuses a schedule back-dated behind an invoiced job', async () => {
-    repo.invoicedFrom('tier-1', '2026-05-10');
+    repo.invoicedFrom('6a0000000000000000000a01', '2026-05-10');
 
     await expect(
       settingsService.issueSchedule(
-        'tier-1',
+        '6a0000000000000000000a01',
         { effectiveFrom: '2026-05-01', zones: zones('999.00', '9.99') },
         ADMIN,
       ),
@@ -213,11 +208,11 @@ describe('issuing a rate schedule', () => {
   it('refuses one starting ON the earliest invoiced date, not only before it', async () => {
     // The boundary is inclusive: a schedule starting the same day as an
     // invoiced job's ready date would reprice that very job.
-    repo.invoicedFrom('tier-1', '2026-05-10');
+    repo.invoicedFrom('6a0000000000000000000a01', '2026-05-10');
 
     await expect(
       settingsService.issueSchedule(
-        'tier-1',
+        '6a0000000000000000000a01',
         { effectiveFrom: '2026-05-10', zones: zones() },
         ADMIN,
       ),
@@ -225,11 +220,11 @@ describe('issuing a rate schedule', () => {
   });
 
   it('allows one starting the day after the earliest invoiced job', async () => {
-    repo.invoicedFrom('tier-1', '2026-05-10');
+    repo.invoicedFrom('6a0000000000000000000a01', '2026-05-10');
 
     await expect(
       settingsService.issueSchedule(
-        'tier-1',
+        '6a0000000000000000000a01',
         { effectiveFrom: '2026-05-11', zones: zones() },
         ADMIN,
       ),
@@ -244,7 +239,7 @@ describe('issuing a rate schedule', () => {
      */
     await expect(
       settingsService.issueSchedule(
-        'tier-1',
+        '6a0000000000000000000a01',
         { effectiveFrom: '2026-06-01', zones: zones() },
         ADMIN,
       ),
@@ -265,13 +260,13 @@ describe('issuing a rate schedule', () => {
   it('bounds a back-dated schedule by the one that follows it', async () => {
     // Append first, so there is a later schedule to be bounded by.
     await settingsService.issueSchedule(
-      'tier-1',
+      '6a0000000000000000000a01',
       { effectiveFrom: '2026-10-01', zones: zones('300.00', '0.20') },
       ADMIN,
     );
 
     const card = await settingsService.issueSchedule(
-      'tier-1',
+      '6a0000000000000000000a01',
       { effectiveFrom: '2026-07-01', zones: zones('250.00', '0.17') },
       ADMIN,
     );
@@ -290,12 +285,12 @@ describe('issuing a rate schedule', () => {
 
   it('keeps the windows tiling with no gap after a mid-history insert', async () => {
     await settingsService.issueSchedule(
-      'tier-1',
+      '6a0000000000000000000a01',
       { effectiveFrom: '2026-10-01', zones: zones('300.00', '0.20') },
       ADMIN,
     );
     const card = await settingsService.issueSchedule(
-      'tier-1',
+      '6a0000000000000000000a01',
       { effectiveFrom: '2026-07-01', zones: zones('250.00', '0.17') },
       ADMIN,
     );
@@ -339,7 +334,7 @@ describe('issuing a rate schedule', () => {
   it('refuses a non-administrator, and writes nothing', async () => {
     await expect(
       settingsService.issueSchedule(
-        'tier-1',
+        '6a0000000000000000000a01',
         { effectiveFrom: '2026-10-01', zones: zones() },
         OFFICE,
       ),
@@ -354,43 +349,43 @@ describe('issuing a rate schedule', () => {
 describe('pricing reads the schedule in force on the job own date', () => {
   it('prices a job on the schedule covering its date, not the newest one', async () => {
     await settingsService.issueSchedule(
-      'tier-1',
+      '6a0000000000000000000a01',
       { effectiveFrom: '2026-10-01', zones: zones('999.00', '9.99') },
       ADMIN,
     );
 
     // A September job still gets September's rate even though October's
     // schedule is now the current one. This is the whole point of M6.2.
-    const september = await repo.repository.resolveRate('tier-1', ZONE.sydney, '2026-09-15');
+    const september = await repo.repository.resolveRate('6a0000000000000000000a01', ZONE.sydney, '2026-09-15');
     expect(september?.serviceCharge).toBe('220.00');
 
-    const october = await repo.repository.resolveRate('tier-1', ZONE.sydney, '2026-10-15');
+    const october = await repo.repository.resolveRate('6a0000000000000000000a01', ZONE.sydney, '2026-10-15');
     expect(october?.serviceCharge).toBe('999.00');
   });
 
   it('switches on the boundary day itself, not the day after', async () => {
     await settingsService.issueSchedule(
-      'tier-1',
+      '6a0000000000000000000a01',
       { effectiveFrom: '2026-10-01', zones: zones('999.00', '9.99') },
       ADMIN,
     );
 
     // "Effective from 1 October" means a job ON the 1st uses the new rate.
-    const boundary = await repo.repository.resolveRate('tier-1', ZONE.sydney, '2026-10-01');
+    const boundary = await repo.repository.resolveRate('6a0000000000000000000a01', ZONE.sydney, '2026-10-01');
     expect(boundary?.serviceCharge).toBe('999.00');
 
-    const dayBefore = await repo.repository.resolveRate('tier-1', ZONE.sydney, '2026-09-30');
+    const dayBefore = await repo.repository.resolveRate('6a0000000000000000000a01', ZONE.sydney, '2026-09-30');
     expect(dayBefore?.serviceCharge).toBe('220.00');
   });
 
   it('reports which schedule priced it, so a figure traces to a decision', async () => {
     await settingsService.issueSchedule(
-      'tier-1',
+      '6a0000000000000000000a01',
       { effectiveFrom: '2026-10-01', zones: zones('999.00', '9.99') },
       ADMIN,
     );
 
-    const rate = await repo.repository.resolveRate('tier-1', ZONE.sydney, '2026-10-15');
+    const rate = await repo.repository.resolveRate('6a0000000000000000000a01', ZONE.sydney, '2026-10-15');
     expect(rate?.scheduleFrom).toBe('2026-10-01');
   });
 
@@ -400,7 +395,7 @@ describe('pricing reads the schedule in force on the job own date', () => {
      * price, and inventing one from the earliest schedule would apply figures
      * nobody had agreed at the time.
      */
-    await expect(repo.repository.resolveRate('tier-1', ZONE.sydney, '1999-01-01')).resolves.toBeNull();
+    await expect(repo.repository.resolveRate('6a0000000000000000000a01', ZONE.sydney, '1999-01-01')).resolves.toBeNull();
   });
 });
 
@@ -408,7 +403,7 @@ describe('pricing reads the schedule in force on the job own date', () => {
 
 describe('deleting a rate card', () => {
   it('refuses the default card, which every other card falls back to', async () => {
-    await expect(settingsService.deleteRateCard('default', ADMIN)).rejects.toMatchObject({
+    await expect(settingsService.deleteRateCard('6a0000000000000000000def', ADMIN)).rejects.toMatchObject({
       status: 409,
     });
 
@@ -416,9 +411,9 @@ describe('deleting a rate card', () => {
   });
 
   it('refuses a card accounts still price against', async () => {
-    repo.assignAccounts('tier-1', 3);
+    repo.assignAccounts('6a0000000000000000000a01', 3);
 
-    await expect(settingsService.deleteRateCard('tier-1', ADMIN)).rejects.toMatchObject({
+    await expect(settingsService.deleteRateCard('6a0000000000000000000a01', ADMIN)).rejects.toMatchObject({
       status: 409,
     });
 
@@ -426,8 +421,8 @@ describe('deleting a rate card', () => {
   });
 
   it('deletes one nothing references', async () => {
-    await settingsService.deleteRateCard('tier-4', ADMIN);
-    expect(repo.calls.deletedRateCards).toEqual(['tier-4']);
+    await settingsService.deleteRateCard('6a0000000000000000000a04', ADMIN);
+    expect(repo.calls.deletedRateCards).toEqual(['6a0000000000000000000a04']);
   });
 
   it('404s on a card that does not exist', async () => {
@@ -437,7 +432,7 @@ describe('deleting a rate card', () => {
   });
 
   it('refuses a non-administrator, and writes nothing', async () => {
-    await expect(settingsService.deleteRateCard('tier-4', OFFICE)).rejects.toMatchObject({
+    await expect(settingsService.deleteRateCard('6a0000000000000000000a04', OFFICE)).rejects.toMatchObject({
       status: 403,
     });
     expect(repo.calls.deletedRateCards).toEqual([]);
@@ -662,11 +657,11 @@ describe('removing a rate schedule', () => {
   };
 
   it('removes a schedule that has not started yet', async () => {
-    await settingsService.issueSchedule('default', { effectiveFrom: future, zones: zones() }, ADMIN);
+    await settingsService.issueSchedule('6a0000000000000000000def', { effectiveFrom: future, zones: zones() }, ADMIN);
 
-    await settingsService.deleteSchedule('default', future, ADMIN);
+    await settingsService.deleteSchedule('6a0000000000000000000def', future, ADMIN);
 
-    expect(repo.calls.deletedSchedules).toEqual([{ id: 'default', effectiveFrom: future }]);
+    expect(repo.calls.deletedSchedules).toEqual([{ id: '6a0000000000000000000def', effectiveFrom: future }]);
   });
 
   /*
@@ -675,10 +670,10 @@ describe('removing a rate schedule', () => {
    * move a figure on a document a builder already has.
    */
   it('refuses a schedule that has already started', async () => {
-    await settingsService.issueSchedule('default', { effectiveFrom: yesterday, zones: zones() }, ADMIN);
+    await settingsService.issueSchedule('6a0000000000000000000def', { effectiveFrom: yesterday, zones: zones() }, ADMIN);
 
     await expect(
-      settingsService.deleteSchedule('default', yesterday, ADMIN),
+      settingsService.deleteSchedule('6a0000000000000000000def', yesterday, ADMIN),
     ).rejects.toMatchObject({ status: 409 });
 
     expect(repo.calls.deletedSchedules).toEqual([]);
@@ -686,9 +681,9 @@ describe('removing a rate schedule', () => {
 
   /* Today's is what every booking taken this morning was priced on. */
   it('refuses the schedule in force today', async () => {
-    await settingsService.issueSchedule('default', { effectiveFrom: today, zones: zones() }, ADMIN);
+    await settingsService.issueSchedule('6a0000000000000000000def', { effectiveFrom: today, zones: zones() }, ADMIN);
 
-    await expect(settingsService.deleteSchedule('default', today, ADMIN)).rejects.toMatchObject({
+    await expect(settingsService.deleteSchedule('6a0000000000000000000def', today, ADMIN)).rejects.toMatchObject({
       status: 409,
     });
   });
@@ -710,15 +705,15 @@ describe('removing a rate schedule', () => {
 
   it('404s for a date the card has no schedule on', async () => {
     await expect(
-      settingsService.deleteSchedule('default', '2030-01-01', ADMIN),
+      settingsService.deleteSchedule('6a0000000000000000000def', '2030-01-01', ADMIN),
     ).rejects.toMatchObject({ status: 404 });
   });
 
   it('refuses a caller who is not an administrator', async () => {
-    await settingsService.issueSchedule('default', { effectiveFrom: future, zones: zones() }, ADMIN);
+    await settingsService.issueSchedule('6a0000000000000000000def', { effectiveFrom: future, zones: zones() }, ADMIN);
 
     await expect(
-      settingsService.deleteSchedule('default', future, OFFICE),
+      settingsService.deleteSchedule('6a0000000000000000000def', future, OFFICE),
     ).rejects.toMatchObject({ status: 403 });
   });
 });

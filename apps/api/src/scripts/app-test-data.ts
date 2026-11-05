@@ -185,7 +185,7 @@ async function main(): Promise<void> {
   const mainAccount = await ensureAccount(ACCOUNTS.main, place.zoneId, caller);
   const safety = await ensureAccount(ACCOUNTS.safety, place.zoneId, caller);
   await ensureSiteContact(safety);
-  await ensureTruck(driver.name, caller);
+  await ensureTruck(driverId, caller);
 
   if (RESET) await wipe(db, [mainAccount, safety], driver._id);
 
@@ -258,15 +258,25 @@ async function addMissingPrices(caller: { roles: readonly ['super-admin']; accou
     return;
   }
 
-  if (await settingsRepository.findRateCard('default')) {
-    await settingsService.issueSchedule('default', { effectiveFrom: PRICE_FROM, zones: rates }, caller);
+  // The fallback card is marked on its record since 5 Nov — it used to be the id 'default'.
+  const defaultId = await settingsRepository.defaultRateCardId();
+  if (defaultId) {
+    await settingsService.issueSchedule(defaultId, { effectiveFrom: PRICE_FROM, zones: rates }, caller);
   } else {
-    await settingsService.createRateCard(
-      { id: 'default', label: 'Standard', effectiveFrom: PRICE_FROM, zones: rates },
+    const card = await settingsService.createRateCard(
+      { label: 'Standard', effectiveFrom: PRICE_FROM, zones: rates },
       caller,
     );
+    await settingsRepository.markDefaultRateCard(card.id);
   }
   console.log(`prices added from ${PRICE_FROM}: ${missing.join(', ')}`);
+}
+
+/** The fallback card's id — the APT accounts are priced on it. */
+async function requireDefaultCard(): Promise<string> {
+  const id = await settingsRepository.defaultRateCardId();
+  if (!id) throw new Error('No default rate card yet — run the prices step first');
+  return id;
 }
 
 async function pickPlace() {
@@ -288,7 +298,7 @@ async function pickPlace() {
     try {
       for (const onDate of DATES) {
         await pricingService.quoteWithAppliedRate({
-          rateCardId: 'default',
+          rateCardId: await requireDefaultCard(),
           zoneId: String(place.zoneId),
           expectedAreaM2: 120,
           bagCount: 10,
@@ -332,7 +342,7 @@ async function ensureAccount(
       abn: spec.abn,
       accountType: 'builder',
       brandId: await ensureBrand('PlastaGo'),
-      rateCardId: 'default',
+      rateCardId: await requireDefaultCard(),
       // Two brakes on billing: no invoice can be sent without a PO number.
       poPolicy: 'required-before-invoice',
       // So the phone asks for kilograms — job 1 tests weights.
@@ -372,8 +382,8 @@ async function ensureSiteContact(accountId: string): Promise<void> {
   );
 }
 
-/** The truck the pre-start and defect screens need, paired to the driver by name. */
-async function ensureTruck(driverName: string, caller: { userId: string; name: string; roles: readonly ['super-admin'] }) {
+/** The truck the pre-start and defect screens need, paired to the driver by id. */
+async function ensureTruck(driverId: string, caller: { userId: string; name: string; roles: readonly ['super-admin'] }) {
   let truck = await VehicleModel.findOne({ rego: TRUCK.rego }).lean<{ _id: mongoose.Types.ObjectId }>();
   if (!truck) {
     const created = await vehicleService.create(
@@ -395,7 +405,7 @@ async function ensureTruck(driverName: string, caller: { userId: string; name: s
     truck = { _id: new mongoose.Types.ObjectId(created.id) };
     console.log(`created truck ${TRUCK.rego}`);
   }
-  await vehicleService.assignDriver(String(truck._id), driverName, caller);
+  await vehicleService.assignDriver(String(truck._id), driverId, caller);
 }
 
 function draftBase(readyDate: string, placeId: string, items: Record<LegacyFreightItemKey, string>) {

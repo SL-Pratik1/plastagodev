@@ -1362,7 +1362,8 @@ async function resolveVehicle(caller: DriverCaller, date: string): Promise<DayVe
   const chosen = await driverRepository.findVehicleChoice(caller.userId, date);
   if (chosen) return { ...chosen, chosen: true };
 
-  const paired = await driverRepository.findAssignedVehicle(caller.name);
+  // By the driver's user id since 5 Nov — it was by name.
+  const paired = await driverRepository.findAssignedVehicle(caller.userId);
   if (!paired) return null;
 
   const holder = await driverRepository.vehicleChosenBy(paired.id, date);

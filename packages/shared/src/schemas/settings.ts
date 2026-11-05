@@ -4,6 +4,7 @@ import {
   MoneySchema,
   NonEmptyStringSchema,
   NonNegativeMoneySchema,
+  ObjectIdSchema,
 } from './primitives.js';
 import { FreightItemIdSchema, FreightItemPriceSchema, FreightItemSchema } from './freight-items.js';
 import { BrandIdSchema, RateCardIdSchema, ZoneSchema, ZoneSlugSchema } from './party.js';
@@ -186,6 +187,12 @@ export const RateCardSummarySchema = z
   .object({
     id: RateCardIdSchema,
     label: NonEmptyStringSchema,
+    /**
+     * The card every other card falls back to when it has no rate for a zone —
+     * and the one card that can never be deleted (5 Nov: a flag on the record,
+     * where it used to be the card whose id was `default`).
+     */
+    isDefault: z.boolean().default(false),
     accountCount: z.number().int().nonnegative(),
     /** M6.2 — rates are versioned; a job is priced by the date it ran. */
     effectiveFrom: z.string(),
@@ -306,15 +313,12 @@ const ZoneRatesSchema = z
     message: 'Each zone may appear only once',
   });
 
-/** A brand-new card, with its opening schedule. */
+/**
+ * A brand-new card, with its opening schedule. The server gives it a Mongo id
+ * (5 Nov) — there is no id to type, and none to derive from the name.
+ */
 export const RateCardCreateSchema = z
   .object({
-    /**
-     * Optional: derived from the label when absent, which is what the form
-     * does. Supplied explicitly only when migrating a card that must keep the
-     * id an external system already knows.
-     */
-    id: RateCardIdSchema.optional(),
     /*
      * Worded, because unlabelled Zod answers an empty name with "Too small:
      * expected string to have >=1 characters" — raw validator output on a
@@ -681,7 +685,8 @@ export const INVOICE_LAYOUT_DESCRIPTIONS: Record<InvoiceLayout, string> = {
 
 export const InvoiceTemplateSchema = z
   .object({
-    id: NonEmptyStringSchema,
+    /** A Mongo id since 5 Nov — it was a slug made from the name. */
+    id: ObjectIdSchema,
     name: NonEmptyStringSchema,
     brandId: BrandIdSchema,
     /** Which quantity columns it prints — m² only, or m² and kg. */

@@ -48,7 +48,7 @@ function listItemOf(id: string, code: string, accountType: AccountType): Account
     code,
     name: `${code} Pty Ltd`,
     brandId: BRAND.plastago,
-    rateCardId: 'tier-1',
+    rateCardId: '6a0000000000000000000a01',
     accountType,
     poPolicy: 'not-required',
     captureMode: 'area-only',

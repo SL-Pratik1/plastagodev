@@ -31,6 +31,7 @@ export * from './schemas/settings.js';
 export * from './schemas/brands.js';
 export * from './schemas/freight-items.js';
 export * from './schemas/email-templates.js';
+export * from './schemas/sms-templates.js';
 export * from './schemas/public-photos.js';
 export * from './schemas/terms.js';
 export * from './openapi/index.js';

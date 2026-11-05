@@ -123,8 +123,9 @@ export const lookupRepository = {
   async rateCards(): Promise<LookupRow[]> {
     const rows = await RateCardModel.find({}, { label: 1 })
       .sort({ label: 1 })
-      .lean<Array<{ _id: string; label: string }>>();
+      .lean<Array<{ _id: unknown; label: string }>>();
 
-    return rows.map((row) => ({ value: row._id, label: row.label }));
+    // A Mongo id since 5 Nov — sent as its hex, which is what accounts store.
+    return rows.map((row) => ({ value: String(row._id), label: row.label }));
   },
 };

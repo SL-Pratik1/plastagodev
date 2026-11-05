@@ -117,6 +117,11 @@ import type {
   EmailTemplateKey,
   EmailTemplateWrite,
   EmailTestResult,
+  SmsPreview,
+  SmsTemplate,
+  SmsTemplateKey,
+  SmsTemplateWrite,
+  SmsTestResult,
   AddressDetails,
   AddressSuggestions,
   PlaceWrite,
@@ -582,8 +587,8 @@ export interface VehicleService {
    * last year has to stay attributable, the same rule as a suspended user.
    */
   setActive: (id: string, active: boolean) => Promise<Vehicle>;
-  /** `null` unassigns. The pairing is one-to-one and shows on both screens. */
-  assignDriver: (id: string, driverName: string | null) => Promise<Vehicle>;
+  /** `null` unassigns. By the driver's user id (5 Nov). One-to-one, shown on both screens. */
+  assignDriver: (id: string, driverId: string | null) => Promise<Vehicle>;
   /**
    * F43 — the input side of cost per kilometre. Returns the whole vehicle
    * because one expense moves the odometer, the totals, the cost per kilometre
@@ -663,6 +668,20 @@ export interface EmailTemplateService {
   preview: (key: EmailTemplateKey, input: EmailTemplateWrite) => Promise<EmailPreview>;
   /** Sends the edit, with sample details, to the signed-in Super Admin. */
   sendTest: (key: EmailTemplateKey, input: EmailTemplateWrite) => Promise<EmailTestResult>;
+}
+
+/**
+ * SMS templates (Matt, 5 Nov) — the wording of every outgoing text.
+ * Super Admin only. `preview` and `sendTest` take the UNSAVED edit.
+ */
+export interface SmsTemplateService {
+  list: () => Promise<SmsTemplate[]>;
+  save: (key: SmsTemplateKey, input: SmsTemplateWrite) => Promise<SmsTemplate>;
+  /** Back to the built-in wording. */
+  reset: (key: SmsTemplateKey) => Promise<SmsTemplate>;
+  preview: (key: SmsTemplateKey, input: SmsTemplateWrite) => Promise<SmsPreview>;
+  /** Sends the edit, with sample details, to the signed-in Super Admin's mobile. */
+  sendTest: (key: SmsTemplateKey, input: SmsTemplateWrite) => Promise<SmsTestResult>;
 }
 
 export interface FreightItemService {
@@ -1195,6 +1214,7 @@ export interface Services {
   readonly brands: BrandService;
   readonly freightItems: FreightItemService;
   readonly emailTemplates: EmailTemplateService;
+  readonly smsTemplates: SmsTemplateService;
   readonly publicPhotos: PublicPhotoService;
   readonly extractor: ExtractorService;
   readonly support: SupportService;

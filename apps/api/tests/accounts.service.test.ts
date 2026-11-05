@@ -52,7 +52,7 @@ vi.mock('../src/domains/portal/supervisor.repository.js', () => ({
  * service has to. Faked to a set rather than stubbed to `true`, so the refusal
  * itself is testable.
  */
-let knownRateCards = new Set<string>(['default', 'tier-1', 'clarendon-domaine']);
+let knownRateCards = new Set<string>(['6a0000000000000000000def', '6a0000000000000000000a01', '6a000000000000000000c1d0']);
 
 // Brands are records now (2 Nov): creating an account checks its brand exists and trades.
 vi.mock('../src/domains/brands/brand.repository.js', async () => {
@@ -171,7 +171,7 @@ function draft(overrides: Partial<AccountDraft> = {}): AccountDraft {
     abn: '12345678901',
     accountType: 'contractor',
     brandId: BRAND.plastago,
-    rateCardId: 'tier-1',
+    rateCardId: '6a0000000000000000000a01',
     poPolicy: 'not-required',
     captureMode: 'area-only',
     paymentTermsDays: 7,

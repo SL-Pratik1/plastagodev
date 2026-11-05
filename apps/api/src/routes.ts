@@ -5,6 +5,7 @@ import { authRouter } from './domains/auth/auth.router.js';
 import { brandRouter } from './domains/brands/brand.router.js';
 import { freightItemRouter } from './domains/freight-items/freight-item.router.js';
 import { emailTemplateRouter } from './domains/email-templates/email-template.router.js';
+import { smsTemplateRouter } from './domains/sms-templates/sms-template.router.js';
 import { publicRouter } from './domains/photo-links/photo-link.router.js';
 import { dashboardRouter } from './domains/dashboard/dashboard.router.js';
 import { dispatchRouter } from './domains/dispatch/dispatch.router.js';
@@ -62,6 +63,8 @@ export function mountRoutes(app: Express): void {
   v1.use('/freight-items', freightItemRouter);
   // Email templates (Matt, 2 Nov) — the wording of every outgoing email.
   v1.use('/email-templates', emailTemplateRouter);
+  // SMS templates (Matt, 5 Nov) — the wording of every outgoing text.
+  v1.use('/sms-templates', smsTemplateRouter);
 
   // The public photo page behind the link on every invoice (2 Nov). NO sign-in:
   // the token in the link is the access check. Rate-limited in the router.

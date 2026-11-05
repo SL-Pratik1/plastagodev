@@ -147,8 +147,8 @@ export function useAssignVehicleDriver() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ id, driverName }: { id: string; driverName: string | null }) =>
-      vehicles.assignDriver(id, driverName),
+    mutationFn: ({ id, driverId }: { id: string; driverId: string | null }) =>
+      vehicles.assignDriver(id, driverId),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.vehicles.all });
       void queryClient.invalidateQueries({ queryKey: queryKeys.drivers.all });

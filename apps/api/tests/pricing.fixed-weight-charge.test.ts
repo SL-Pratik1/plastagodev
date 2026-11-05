@@ -58,7 +58,7 @@ const { pricingService } = await import('../src/domains/settings/pricing.service
 
 function quote(overrides: Partial<Parameters<typeof pricingService.quote>[0]> = {}) {
   return pricingService.quoteWithAppliedRate({
-    rateCardId: 'wisdom',
+    rateCardId: '6a000000000000000000a150',
     zoneId: SYDNEY,
     expectedAreaM2: 823.41,
     bagCount: 0,
@@ -70,7 +70,7 @@ function quote(overrides: Partial<Parameters<typeof pricingService.quote>[0]> = 
 
 beforeEach(() => {
   rate = {
-    rateCardId: 'wisdom',
+    rateCardId: '6a000000000000000000a150',
     label: 'Wisdom Homes',
     zoneId: SYDNEY,
     zoneLabel: 'Sydney',

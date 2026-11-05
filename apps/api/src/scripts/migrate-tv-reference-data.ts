@@ -16,7 +16,7 @@
  */
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_RATE_CARD_ID } from '@plastago/shared';
+import { DEFAULT_RATE_CARD_SEED_KEY } from '@plastago/shared';
 import { connectMongo, disconnectMongo, isMongoConnected } from '../db/mongo.js';
 import { settingsRepository } from '../domains/settings/settings.repository.js';
 import { ensureBrand } from '../domains/brands/brand.seed.js';
@@ -98,9 +98,9 @@ async function main(): Promise<void> {
   report.read('rateCard', rateCardRows.length);
 
   const effectiveFrom = new Date().toISOString().slice(0, 10);
-  const rateCardsToSeed: Array<{ id: string; label: string; effectiveFrom: Date }> = [];
+  const rateCardsToSeed: Array<{ key: string; label: string; effectiveFrom: Date; isDefault?: boolean }> = [];
   const zoneRatesToSeed: Array<{
-    rateCardId: string;
+    rateCardKey: string;
     zoneId: string;
     serviceCharge: string;
     ratePerM2: string;
@@ -112,8 +112,9 @@ async function main(): Promise<void> {
   // this migration must not silently depend on `seed-settings.ts` having
   // been run first.
   rateCardsToSeed.push({
-    id: DEFAULT_RATE_CARD_ID,
+    key: DEFAULT_RATE_CARD_SEED_KEY,
     label: 'Default Customer Rates',
+    isDefault: true,
     effectiveFrom: new Date(),
   });
 
@@ -134,11 +135,11 @@ async function main(): Promise<void> {
       });
       continue;
     }
-    if (resolved.id === DEFAULT_RATE_CARD_ID) continue; // already added above
-    rateCardsToSeed.push({ id: resolved.id, label: resolved.label, effectiveFrom: new Date() });
+    if (resolved.key === DEFAULT_RATE_CARD_SEED_KEY) continue; // already added above
+    rateCardsToSeed.push({ key: resolved.key, label: resolved.label, effectiveFrom: new Date() });
     report.flag({
       entity: 'rateCard',
-      key: resolved.id,
+      key: resolved.key,
       code: 'PLACEHOLDER_PRICING',
       message: `Created with $0.00 service charge / $0.0000 per m² in every zone — TransVirtual's pricing math (weight/cubic, multi-method) has no honest translation into this system's shape. Real numbers need to be entered via Settings → "Issue new schedule" before any account is re-pointed at this card.`,
     });
@@ -147,7 +148,7 @@ async function main(): Promise<void> {
   for (const card of rateCardsToSeed) {
     for (const zoneId of zoneIdBySlug.values()) {
       zoneRatesToSeed.push({
-        rateCardId: card.id,
+        rateCardKey: card.key,
         zoneId,
         serviceCharge: '0.00',
         ratePerM2: '0.0000',

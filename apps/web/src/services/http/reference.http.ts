@@ -11,6 +11,11 @@ import {
   EmailTestResultSchema,
   type EmailTemplateKey,
   type EmailTemplateWrite,
+  SmsPreviewSchema,
+  SmsTemplateSchema,
+  SmsTestResultSchema,
+  type SmsTemplateKey,
+  type SmsTemplateWrite,
   PublicJobPhotosSchema,
   type BrandWrite,
   DashboardSummarySchema,
@@ -50,6 +55,7 @@ import type {
   BrandService,
   FreightItemService,
   EmailTemplateService,
+  SmsTemplateService,
   PublicPhotoService,
   DashboardService,
   DriverService,
@@ -632,6 +638,41 @@ export function createHttpEmailTemplateService(api: ApiClient): EmailTemplateSer
           method: 'POST',
           body: input,
           schema: EmailTestResultSchema,
+        }),
+      ),
+  };
+}
+
+export function createHttpSmsTemplateService(api: ApiClient): SmsTemplateService {
+  const base = `${API_PREFIX}/sms-templates`;
+  const one = (key: SmsTemplateKey) => `${base}/${encodeURIComponent(key)}`;
+
+  return {
+    list: () => viaService(() => api.request(base, { schema: z.array(SmsTemplateSchema) })),
+
+    save: (key: SmsTemplateKey, input: SmsTemplateWrite) =>
+      viaService(() =>
+        api.request(one(key), { method: 'PUT', body: input, schema: SmsTemplateSchema }),
+      ),
+
+    reset: (key: SmsTemplateKey) =>
+      viaService(() => api.request(one(key), { method: 'DELETE', schema: SmsTemplateSchema })),
+
+    preview: (key: SmsTemplateKey, input: SmsTemplateWrite) =>
+      viaService(() =>
+        api.request(`${one(key)}/preview`, {
+          method: 'POST',
+          body: input,
+          schema: SmsPreviewSchema,
+        }),
+      ),
+
+    sendTest: (key: SmsTemplateKey, input: SmsTemplateWrite) =>
+      viaService(() =>
+        api.request(`${one(key)}/test`, {
+          method: 'POST',
+          body: input,
+          schema: SmsTestResultSchema,
         }),
       ),
   };

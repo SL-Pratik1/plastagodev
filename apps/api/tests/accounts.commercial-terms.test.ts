@@ -18,7 +18,7 @@ const ACCOUNT_ID = 'acc0000000000000000000a1';
 const stored = {
   id: ACCOUNT_ID,
   name: 'Wisdom Homes',
-  rateCardId: 'default',
+  rateCardId: '6a0000000000000000000def',
   paymentTermsDays: 7,
   poPolicy: 'required-before-invoice' as 'required-before-invoice' | 'not-required',
   captureMode: 'area-and-weight' as 'area-and-weight' | 'area-only',
@@ -45,7 +45,7 @@ vi.mock('../src/domains/settings/settings.repository.js', () => ({
   settingsRepository: {
     findRateCard: (id: string) =>
       Promise.resolve(
-        ['default', 'wisdom'].includes(id) ? { id, label: id === 'wisdom' ? 'Wisdom Homes' : 'Standard' } : null,
+        ['6a0000000000000000000def', '6a000000000000000000a150'].includes(id) ? { id, label: id === '6a000000000000000000a150' ? 'Wisdom Homes' : 'Standard' } : null,
       ),
   },
 }));
@@ -97,7 +97,7 @@ const CUSTOMER = { roles: ['customer-administrator'] as Role[], accountId: ACCOU
 
 function terms(overrides: Partial<AccountCommercialTerms> = {}): AccountCommercialTerms {
   return {
-    rateCardId: 'wisdom',
+    rateCardId: '6a000000000000000000a150',
     paymentTermsDays: 14,
     poPolicy: 'required-before-invoice',
     captureMode: 'area-and-weight',
@@ -108,7 +108,7 @@ function terms(overrides: Partial<AccountCommercialTerms> = {}): AccountCommerci
 
 beforeEach(() => {
   Object.assign(stored, {
-    rateCardId: 'default',
+    rateCardId: '6a0000000000000000000def',
     paymentTermsDays: 7,
     poPolicy: 'required-before-invoice',
     captureMode: 'area-and-weight',
@@ -126,13 +126,13 @@ describe('changing the commercial terms', () => {
 
     expect(writes).toEqual([
       {
-        rateCardId: 'wisdom',
+        rateCardId: '6a000000000000000000a150',
         paymentTermsDays: 14,
         poPolicy: 'required-before-invoice',
         captureMode: 'area-and-weight',
       },
     ]);
-    expect(result.account.rateCardId).toBe('wisdom');
+    expect(result.account.rateCardId).toBe('6a000000000000000000a150');
   });
 
   it('leaves open jobs on their booked price by default', async () => {
@@ -150,14 +150,14 @@ describe('changing the commercial terms', () => {
     );
 
     expect(repriced).toEqual([
-      { jobId: 'job1', rateCardId: 'wisdom', reason: 'Rate card changed to Wisdom Homes' },
-      { jobId: 'job2', rateCardId: 'wisdom', reason: 'Rate card changed to Wisdom Homes' },
+      { jobId: 'job1', rateCardId: '6a000000000000000000a150', reason: 'Rate card changed to Wisdom Homes' },
+      { jobId: 'job2', rateCardId: '6a000000000000000000a150', reason: 'Rate card changed to Wisdom Homes' },
     ]);
     expect(result.repricedJobs).toBe(2);
   });
 
   it('re-prices nothing when the card did not change', async () => {
-    stored.rateCardId = 'wisdom';
+    stored.rateCardId = '6a000000000000000000a150';
 
     await accountService.setCommercialTerms(ACCOUNT_ID, terms({ repriceOpenJobs: true }), OPS);
 

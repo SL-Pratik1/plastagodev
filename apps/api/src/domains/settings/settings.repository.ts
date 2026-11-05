@@ -1,4 +1,4 @@
-import { DEFAULT_RATE_CARD_ID, DRIVER_LIST_DEFAULTS, PROTECTED_SERVICE_CODES } from '@plastago/shared';
+import { DRIVER_LIST_DEFAULTS, PROTECTED_SERVICE_CODES } from '@plastago/shared';
 import type {
   InvoicingSettings,
   AdditionalServiceCreate,
@@ -93,8 +93,10 @@ interface RawSettings {
 }
 
 interface RawRateCard {
-  _id: RateCardId;
+  _id: Types.ObjectId;
   label: string;
+  /** Absent on a row written before 5 Nov — reads as false. */
+  isDefault?: boolean;
   effectiveFrom: Date;
   effectiveTo: Date | null;
 }
@@ -108,7 +110,8 @@ interface RawItemPrice {
 
 interface RawZoneRate {
   _id: Types.ObjectId;
-  rateCardId: RateCardId;
+  /** REFERENCE → `ratecards._id`. Lean reads hand back the ObjectId. */
+  rateCardId: Types.ObjectId;
   zoneId: Types.ObjectId;
   serviceCharge: Types.Decimal128;
   ratePerM2: Types.Decimal128;
@@ -347,7 +350,7 @@ export const settingsRepository = {
       zoneSummaries(),
       FreightItemPriceModel.find().lean<RawItemPrice[]>(),
       freightItemRepository.list(),
-      AdditionalServiceModel.find().sort({ _id: 1 }).lean(),
+      AdditionalServiceModel.find().sort({ code: 1 }).lean(),
       InvoiceTemplateModel.find().sort({ _id: 1 }).lean(),
       countAccountsPerRateCard(),
       countAccountsPerTemplate(),
@@ -423,7 +426,8 @@ export const settingsRepository = {
 
     const schedulesByCard = new Map<string, Map<string, RateSchedule>>();
     for (const rate of zoneRates) {
-      const byDate = schedulesByCard.get(rate.rateCardId) ?? new Map<string, RateSchedule>();
+      const card = String(rate.rateCardId);
+      const byDate = schedulesByCard.get(card) ?? new Map<string, RateSchedule>();
       const from = isoDay(rate.effectiveFrom);
 
       const schedule = byDate.get(from) ?? {
@@ -449,7 +453,7 @@ export const settingsRepository = {
       });
 
       byDate.set(from, schedule);
-      schedulesByCard.set(rate.rateCardId, byDate);
+      schedulesByCard.set(card, byDate);
     }
 
     const today = todayInSydney();
@@ -459,7 +463,8 @@ export const settingsRepository = {
         zones,
         freightItems,
         rateCards: rateCards.map((card): RateCardSummary => {
-          const schedules = [...(schedulesByCard.get(card._id)?.values() ?? [])]
+          const cardId = String(card._id);
+          const schedules = [...(schedulesByCard.get(cardId)?.values() ?? [])]
             /*
              * Zones sorted into the DECLARED order, not the order Mongo happened
              * to return. Without this the rate table's rows reorder between two
@@ -480,11 +485,13 @@ export const settingsRepository = {
               (schedule.effectiveTo === '' || schedule.effectiveTo >= today),
           );
 
-          const accountCount = accountCounts.get(card._id) ?? 0;
+          const accountCount = accountCounts.get(cardId) ?? 0;
+          const isDefault = card.isDefault === true;
 
           return {
-            id: card._id,
+            id: cardId,
             label: card.label,
+            isDefault,
             accountCount,
             effectiveFrom: isoDay(card.effectiveFrom),
             effectiveTo: card.effectiveTo ? isoDay(card.effectiveTo) : '',
@@ -501,7 +508,7 @@ export const settingsRepository = {
              * removing it turns a priced job into a failed one. Neither is a
              * card an account names.
              */
-            deletable: card._id !== DEFAULT_RATE_CARD_ID && accountCount === 0,
+            deletable: !isDefault && accountCount === 0,
           };
         }),
         /*
@@ -520,13 +527,13 @@ export const settingsRepository = {
          * of putting the control back.
          */
         additionalServices: additionalServices
-          .filter((service) => (service._id as string) !== UNBILLED_SERVICE_CODE)
+          .filter((service) => service.code !== UNBILLED_SERVICE_CODE)
           .map((service): AdditionalServiceSetting => toService(service)),
         assumedCostPerJob: fromDecimal128(resolved.assumedCostPerJob),
       },
       invoicing: {
         templates: templates.map((template): InvoiceTemplate => {
-          const id = template._id as string;
+          const id = String(template._id);
           const assignedAccountCount = templateCounts.get(id) ?? 0;
 
           return {
@@ -608,11 +615,12 @@ export const settingsRepository = {
      * ⚠️ The fallback is resolved on the SAME date, not on today. A card with no
      * October schedule must fall back to what `default` charged in October.
      */
+    const fallbackId = rate ? null : await defaultRateCardId();
     const resolved =
       rate ??
-      (rateCardId === DEFAULT_RATE_CARD_ID
+      (fallbackId === null || fallbackId === rateCardId
         ? null
-        : await findRateOn(DEFAULT_RATE_CARD_ID, zoneId, onDate));
+        : await findRateOn(fallbackId, zoneId, onDate));
 
     if (!resolved) return null;
 
@@ -624,8 +632,10 @@ export const settingsRepository = {
     ]);
 
     return {
-      rateCardId: resolved.rateCardId,
-      label: card?.label ?? resolved.rateCardId,
+      rateCardId: String(resolved.rateCardId),
+      // Never an id on a quote: a card cannot vanish under a rate row, so this
+      // only fires on a database edited by hand.
+      label: card?.label ?? 'Rate card',
       zoneId: resolved.zoneId.toString(),
       /*
        * ⚠️ The fallback is not cosmetic. This string is written into the
@@ -677,10 +687,16 @@ export const settingsRepository = {
    * judged — on `default`.
    */
   async fixedPriceZoneIds(rateCardId: RateCardId, onDate: string): Promise<string[]> {
+    if (!isObjectId(rateCardId)) return [];
     const at = startOfSydneyDay(onDate);
+    const fallbackId = await defaultRateCardId();
+    const cards = [
+      rateCardId,
+      ...(fallbackId !== null && fallbackId !== rateCardId ? [fallbackId] : []),
+    ];
     const rows = await ZoneRateModel.find(
       {
-        rateCardId: { $in: [rateCardId, DEFAULT_RATE_CARD_ID] },
+        rateCardId: { $in: cards.map((id) => new Types.ObjectId(id)) },
         effectiveFrom: { $lte: at },
         $or: [{ effectiveTo: null }, { effectiveTo: { $gte: at } }],
       },
@@ -692,7 +708,7 @@ export const settingsRepository = {
     const own = new Map<string, boolean>();
     const fallback = new Map<string, boolean>();
     for (const row of rows) {
-      const into = row.rateCardId === rateCardId ? own : fallback;
+      const into = String(row.rateCardId) === rateCardId ? own : fallback;
       const zone = row.zoneId.toString();
       // Newest first, so the first row seen for a zone is the one in force.
       if (!into.has(zone)) into.set(zone, row.weightChargeKind === 'fixed');
@@ -705,7 +721,7 @@ export const settingsRepository = {
 
   /** One additional service by code, for pricing a charge the driver raised. */
   async findAdditionalService(code: string): Promise<AdditionalServiceSetting | null> {
-    const service = await AdditionalServiceModel.findById(code).lean();
+    const service = await AdditionalServiceModel.findOne({ code }).lean();
     return service ? toService(service) : null;
   },
 
@@ -1003,24 +1019,45 @@ export const settingsRepository = {
   /* ── Invoice templates (M7.5) ──────────────────────────────────────────── */
 
   async findInvoiceTemplate(id: string): Promise<{ id: string; name: string } | null> {
-    const template = await InvoiceTemplateModel.findById(id).lean<{ _id: string; name: string }>();
-    return template ? { id: template._id, name: template.name } : null;
+    if (!isObjectId(id)) return null;
+    const template = await InvoiceTemplateModel.findById(id).lean<{
+      _id: Types.ObjectId;
+      name: string;
+    }>();
+    return template ? { id: template._id.toHexString(), name: template.name } : null;
+  },
+
+  /**
+   * A template with this name, ignoring case — the guard that keeps two
+   * templates from sharing a name now that the name is no longer the id.
+   */
+  async findInvoiceTemplateByName(name: string): Promise<{ id: string } | null> {
+    const template = await InvoiceTemplateModel.findOne({ name: name.trim() })
+      .collation({ locale: 'en', strength: 2 })
+      .select({ _id: 1 })
+      .lean<{ _id: Types.ObjectId }>();
+    return template ? { id: template._id.toHexString() } : null;
   },
 
   async countAccountsOnTemplate(id: string): Promise<number> {
-    return AccountModel.countDocuments({ invoiceTemplateId: id });
+    if (!isObjectId(id)) return 0;
+    return AccountModel.countDocuments({ invoiceTemplateId: new Types.ObjectId(id) });
   },
 
-  async createInvoiceTemplate(id: string, input: InvoiceTemplateWrite): Promise<void> {
-    await InvoiceTemplateModel.create({ _id: id, ...input });
+  /** A new template; Mongo gives it its id (5 Nov). */
+  async createInvoiceTemplate(input: InvoiceTemplateWrite): Promise<string> {
+    const created = await InvoiceTemplateModel.create({ ...input });
+    return created._id.toHexString();
   },
 
   async updateInvoiceTemplate(id: string, input: InvoiceTemplateWrite): Promise<void> {
-    await InvoiceTemplateModel.updateOne({ _id: id }, { $set: { ...input } });
+    if (!isObjectId(id)) return;
+    await InvoiceTemplateModel.updateOne({ _id: new Types.ObjectId(id) }, { $set: { ...input } });
   },
 
   async deleteInvoiceTemplate(id: string): Promise<void> {
-    await InvoiceTemplateModel.deleteOne({ _id: id });
+    if (!isObjectId(id)) return;
+    await InvoiceTemplateModel.deleteOne({ _id: new Types.ObjectId(id) });
   },
 
   /**
@@ -1052,21 +1089,60 @@ export const settingsRepository = {
 
   async findRateCard(
     id: RateCardId,
-  ): Promise<{ id: RateCardId; label: string; effectiveFrom: string } | null> {
+  ): Promise<{ id: RateCardId; label: string; effectiveFrom: string; isDefault: boolean } | null> {
+    if (!isObjectId(id)) return null;
     const card = await RateCardModel.findById(id).lean<RawRateCard>();
     if (!card) return null;
-    return { id: card._id, label: card.label, effectiveFrom: isoDay(card.effectiveFrom) };
+    return {
+      id: card._id.toHexString(),
+      label: card.label,
+      effectiveFrom: isoDay(card.effectiveFrom),
+      isDefault: card.isDefault === true,
+    };
+  },
+
+  /**
+   * A card with this name, ignoring case — the guard that keeps two cards from
+   * sharing a name now that the name is no longer the id (5 Nov).
+   */
+  async findRateCardByLabel(label: string): Promise<{ id: RateCardId } | null> {
+    const card = await RateCardModel.findOne({ label: label.trim() })
+      .collation({ locale: 'en', strength: 2 })
+      .select({ _id: 1 })
+      .lean<{ _id: Types.ObjectId }>();
+    return card ? { id: card._id.toHexString() } : null;
+  },
+
+  /** The fallback card's id, or null on an install with none marked. */
+  async defaultRateCardId(): Promise<RateCardId | null> {
+    return defaultRateCardId();
+  },
+
+  /**
+   * Marks a card as the fallback — only while none is (one at most; the
+   * partial unique index enforces it). For setup scripts on an empty install.
+   */
+  async markDefaultRateCard(id: RateCardId): Promise<boolean> {
+    if (!isObjectId(id) || (await defaultRateCardId()) !== null) return false;
+    const result = await RateCardModel.updateOne(
+      { _id: new Types.ObjectId(id) },
+      { $set: { isDefault: true } },
+    );
+    return result.modifiedCount === 1;
   },
 
   /** Every card id that exists, for validating an account's selection. */
   async rateCardIds(): Promise<string[]> {
-    const cards = await RateCardModel.find().select({ _id: 1 }).lean<Array<{ _id: string }>>();
-    return cards.map((card) => card._id);
+    const cards = await RateCardModel.find()
+      .select({ _id: 1 })
+      .lean<Array<{ _id: Types.ObjectId }>>();
+    return cards.map((card) => card._id.toHexString());
   },
 
   /** How many accounts name this card. Blocks a delete that would orphan them. */
   async countAccountsOnRateCard(id: RateCardId): Promise<number> {
-    return AccountModel.countDocuments({ rateCardId: id });
+    if (!isObjectId(id)) return 0;
+    return AccountModel.countDocuments({ rateCardId: new Types.ObjectId(id) });
   },
 
   /**
@@ -1083,8 +1159,9 @@ export const settingsRepository = {
    * contradiction.
    */
   async earliestInvoicedDateOnCard(id: RateCardId): Promise<string | null> {
+    if (!isObjectId(id)) return null;
     const earliest = await JobModel.findOne({
-      'appliedRate.rateCardId': id,
+      'appliedRate.rateCardId': new Types.ObjectId(id),
       invoiceStatus: { $in: ['invoiced', 'paid'] },
     })
       .sort({ readyDate: 1 })
@@ -1137,19 +1214,19 @@ export const settingsRepository = {
    * administrator sees the card and issues its schedule again.
    */
   async createRateCard(input: {
-    id: RateCardId;
     label: string;
     effectiveFrom: string;
     zones: readonly ZoneRateInput[];
-  }): Promise<void> {
-    await RateCardModel.create({
-      _id: input.id,
+  }): Promise<RateCardId> {
+    const card = await RateCardModel.create({
       label: input.label,
       effectiveFrom: startOfSydneyDay(input.effectiveFrom),
       effectiveTo: null,
     });
+    const id = card._id.toHexString();
 
-    await insertSchedule(input.id, input.effectiveFrom, input.zones);
+    await insertSchedule(id, input.effectiveFrom, input.zones);
+    return id;
   },
 
   async renameRateCard(id: RateCardId, label: string): Promise<void> {
@@ -1240,7 +1317,7 @@ export const settingsRepository = {
 
   async createAdditionalService(input: AdditionalServiceCreate): Promise<void> {
     await AdditionalServiceModel.create({
-      _id: input.code,
+      code: input.code,
       label: input.label,
       kind: input.kind,
       value: toDecimal128(input.value),
@@ -1261,7 +1338,7 @@ export const settingsRepository = {
 
   async updateAdditionalService(code: string, input: AdditionalServiceUpdate): Promise<void> {
     await AdditionalServiceModel.updateOne(
-      { _id: code },
+      { code },
       {
         $set: {
           label: input.label,
@@ -1274,7 +1351,7 @@ export const settingsRepository = {
   },
 
   async deleteAdditionalService(code: string): Promise<void> {
-    await AdditionalServiceModel.deleteOne({ _id: code });
+    await AdditionalServiceModel.deleteOne({ code });
   },
 
   /**
@@ -1547,7 +1624,12 @@ export const settingsRepository = {
 
   /** Seeds the platform. Idempotent, so it is safe to run on every deploy. */
   async seed(data: {
-    rateCards: Array<{ id: RateCardId; label: string; effectiveFrom: Date }>;
+    /**
+     * Matched by LABEL (5 Nov): a card has a Mongo id now, minted on first
+     * insert, so the label is the seed's only stable handle. `key` is the
+     * seed's own name for the card, used by `zoneRates` below.
+     */
+    rateCards: Array<{ key: string; label: string; effectiveFrom: Date; isDefault?: boolean }>;
     /**
      * The zones themselves, written BEFORE the rates below.
      *
@@ -1556,7 +1638,8 @@ export const settingsRepository = {
      */
     zones: Array<{ slug: string; label: string; displayOrder: number }>;
     zoneRates: Array<{
-      rateCardId: RateCardId;
+      /** The `key` of one of `rateCards` above. */
+      rateCardKey: string;
       zoneId: Zone;
       serviceCharge: string;
       ratePerM2: string;
@@ -1573,9 +1656,10 @@ export const settingsRepository = {
      * `assignedAccountCount` and `deletable` are counted on read, so the seed
      * does not state them — the same split as `deletable` on a charge above.
      */
-    invoiceTemplates: Array<Omit<InvoiceTemplate, 'assignedAccountCount' | 'deletable'>>;
+    /** Matched by NAME, for the same reason as the cards. */
+    invoiceTemplates: Array<Omit<InvoiceTemplate, 'id' | 'assignedAccountCount' | 'deletable'>>;
     assumedCostPerJob: string;
-  }): Promise<void> {
+  }): Promise<{ rateCardIds: Record<string, RateCardId> }> {
     /*
      * Zones first, and awaited on their own before anything below runs.
      *
@@ -1612,14 +1696,34 @@ export const settingsRepository = {
       { upsert: true },
     );
 
+    /*
+     * Cards one at a time, because the rate rows need their ids. `$setOnInsert`
+     * on everything: the seed installs a card, it does not own one, so a re-run
+     * never renames a card the office renamed. Only one card may be the
+     * fallback, so `isDefault` is set only while no card has it yet.
+     */
+    const rateCardIds: Record<string, RateCardId> = {};
+    let hasDefault = (await defaultRateCardId()) !== null;
+    for (const card of data.rateCards) {
+      const makeDefault = card.isDefault === true && !hasDefault;
+      const stored = await RateCardModel.findOneAndUpdate(
+        { label: card.label },
+        {
+          $setOnInsert: {
+            label: card.label,
+            effectiveFrom: card.effectiveFrom,
+            effectiveTo: null,
+            isDefault: makeDefault,
+          },
+        },
+        { upsert: true, new: true, projection: { _id: 1 } },
+      ).lean<{ _id: Types.ObjectId }>();
+      if (!stored) throw new Error(`rate card "${card.label}" was not written`);
+      rateCardIds[card.key] = stored._id.toHexString();
+      if (makeDefault) hasDefault = true;
+    }
+
     await Promise.all([
-      ...data.rateCards.map((card) =>
-        RateCardModel.updateOne(
-          { _id: card.id },
-          { $set: { label: card.label, effectiveFrom: card.effectiveFrom } },
-          { upsert: true },
-        ),
-      ),
       /*
        * Keyed on the START DATE as well as the card and zone, because a rate
        * row is a schedule VERSION now. Without `effectiveFrom` in the filter,
@@ -1633,7 +1737,7 @@ export const settingsRepository = {
       ...data.zoneRates.map((rate) =>
         ZoneRateModel.updateOne(
           {
-            rateCardId: rate.rateCardId,
+            rateCardId: new Types.ObjectId(cardIdOf(rateCardIds, rate.rateCardKey)),
             zoneId: rate.zoneId,
             effectiveFrom: startOfSydneyDay(rate.effectiveFrom),
           },
@@ -1649,7 +1753,7 @@ export const settingsRepository = {
       ),
       ...data.additionalServices.map((service) =>
         AdditionalServiceModel.updateOne(
-          { _id: service.code },
+          { code: service.code },
           {
             $set: {
               label: service.label,
@@ -1665,7 +1769,7 @@ export const settingsRepository = {
       ),
       ...data.invoiceTemplates.map((template) =>
         InvoiceTemplateModel.updateOne(
-          { _id: template.id },
+          { name: template.name },
           {
             /*
              * ⚠️ `$setOnInsert`, not `$set`.
@@ -1687,15 +1791,36 @@ export const settingsRepository = {
         ),
       ),
     ]);
+
+    return { rateCardIds };
   },
 };
 
+/** The id the seed gave a card, by its seed key. */
+function cardIdOf(ids: Record<string, RateCardId>, key: string): RateCardId {
+  const id = ids[key];
+  if (!id) throw new Error(`seed: no rate card with the key "${key}"`);
+  return id;
+}
+
+/**
+ * The card every other card falls back to (`isDefault`) — the one the old code
+ * named `default`. One indexed read; null on an install with none marked.
+ */
+async function defaultRateCardId(): Promise<RateCardId | null> {
+  const card = await RateCardModel.findOne({ isDefault: true })
+    .select({ _id: 1 })
+    .lean<{ _id: Types.ObjectId }>();
+  return card ? card._id.toHexString() : null;
+}
+
 /** How many accounts each rate card prices. One grouped query, not one per card. */
 async function countAccountsPerRateCard(): Promise<Map<string, number>> {
-  const rows = await AccountModel.aggregate<{ _id: string; count: number }>([
+  const rows = await AccountModel.aggregate<{ _id: unknown; count: number }>([
     { $group: { _id: '$rateCardId', count: { $sum: 1 } } },
   ]);
-  return new Map(rows.map((row) => [row._id, row.count]));
+  // The group key is the ObjectId itself — keyed by its hex, as the cards are.
+  return new Map(rows.map((row) => [String(row._id), row.count]));
 }
 
 /**
@@ -1707,15 +1832,13 @@ async function countAccountsPerRateCard(): Promise<Map<string, number>> {
  * template is not stranded when it disappears — one that names it is.
  */
 async function countAccountsPerTemplate(): Promise<Map<string, number>> {
-  const rows = await AccountModel.aggregate<{ _id: string | null; count: number }>([
+  const rows = await AccountModel.aggregate<{ _id: unknown; count: number }>([
     { $match: { invoiceTemplateId: { $ne: null } } },
     { $group: { _id: '$invoiceTemplateId', count: { $sum: 1 } } },
   ]);
 
   return new Map(
-    rows
-      .filter((row): row is { _id: string; count: number } => row._id !== null)
-      .map((row) => [row._id, row.count]),
+    rows.filter((row) => row._id !== null).map((row) => [String(row._id), row.count]),
   );
 }
 
@@ -1749,13 +1872,13 @@ async function findRateOn(
    * configured, which the office can act on, rather than a 500 that says
    * nothing.
    */
-  if (!isObjectId(zoneId)) return null;
+  if (!isObjectId(zoneId) || !isObjectId(rateCardId)) return null;
   const zoneObjectId = new Types.ObjectId(zoneId);
 
   const at = startOfSydneyDay(onDate);
 
   return ZoneRateModel.findOne({
-    rateCardId,
+    rateCardId: new Types.ObjectId(rateCardId),
     zoneId: zoneObjectId,
     effectiveFrom: { $lte: at },
     $or: [{ effectiveTo: null }, { effectiveTo: { $gte: at } }],
@@ -1842,7 +1965,7 @@ function weightChargeOf(row: RawZoneRate): {
 
 /** One stored charge as the contract describes it. */
 function toService(service: {
-  _id: unknown;
+  code: string;
   label: string;
   kind: 'fixed' | 'percentage';
   value: Types.Decimal128;
@@ -1850,7 +1973,7 @@ function toService(service: {
   driverRaisable: boolean;
   systemGenerated: boolean;
 }): AdditionalServiceSetting {
-  const code = service._id as string;
+  const code = service.code;
 
   return {
     code,

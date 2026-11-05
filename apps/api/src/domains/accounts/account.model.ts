@@ -58,7 +58,8 @@ const accountSchema = new Schema(
      * at runtime, and a compile-time list here would have Mongo reject a card
      * that genuinely exists. The service checks the card exists before writing.
      */
-    rateCardId: { type: String, required: true, ref: 'RateCard' },
+    /** REFERENCE → `ratecards._id` (an ObjectId since 5 Nov; it was the card's slug). */
+    rateCardId: { type: Schema.Types.ObjectId, required: true, ref: 'RateCard' },
 
     /**
      * M7.5 — which invoice template this account's invoices print on.
@@ -72,7 +73,8 @@ const accountSchema = new Schema(
      * the invoice — see `invoices.templateName`. Reassigning an account must
      * not change how an invoice already sent to a customer would reprint.
      */
-    invoiceTemplateId: { type: String, default: null, ref: 'InvoiceTemplate' },
+    /** REFERENCE → `invoicetemplates._id` (an ObjectId since 5 Nov). */
+    invoiceTemplateId: { type: Schema.Types.ObjectId, default: null, ref: 'InvoiceTemplate' },
 
     poPolicy: { type: String, required: true, enum: PO_POLICIES },
     captureMode: { type: String, required: true, enum: CAPTURE_MODES },

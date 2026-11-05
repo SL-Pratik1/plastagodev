@@ -101,7 +101,7 @@ async function insertPreM7Settings(): Promise<void> {
 /** A template row as it looked before it carried a layout or a colour. */
 async function insertPreM7Template(): Promise<void> {
   await mongoose.connection.collection('invoicetemplates').insertOne({
-    _id: 'pg-m2' as unknown as mongoose.Types.ObjectId,
+    _id: '6b00000000000000000000a1' as unknown as mongoose.Types.ObjectId,
     name: 'PlastaGo Recycling Invoice (m²)',
     brandId: new mongoose.Types.ObjectId(),
     showsWeight: false,
@@ -180,7 +180,7 @@ describe('pricing from a database the migration has not touched', () => {
 
     await insertPreM7Settings();
     await RateCardModel.create({
-      _id: 'tier-1',
+      _id: '6a0000000000000000000a01',
       label: 'Tier 1',
       effectiveFrom: new Date('2026-04-01T00:00:00.000Z'),
       effectiveTo: null,
@@ -201,14 +201,14 @@ describe('pricing from a database the migration has not touched', () => {
     const zoneId = new mongoose.Types.ObjectId();
 
     await mongoose.connection.collection('zonerates').insertOne({
-      rateCardId: 'tier-1',
+      rateCardId: '6a0000000000000000000a01',
       zoneId,
       serviceCharge: mongoose.Types.Decimal128.fromString('220.00'),
       ratePerM2: mongoose.Types.Decimal128.fromString('0.16'),
     });
 
     await expect(
-      settingsRepository.resolveRate('tier-1', zoneId.toString(), '2026-09-11'),
+      settingsRepository.resolveRate('6a0000000000000000000a01', zoneId.toString(), '2026-09-11'),
     ).resolves.toBeNull();
   });
 
@@ -227,7 +227,7 @@ describe('pricing from a database the migration has not touched', () => {
     if (!reachable) return;
 
     await expect(
-      settingsRepository.resolveRate('tier-1', 'sydney', '2026-09-11'),
+      settingsRepository.resolveRate('6a0000000000000000000a01', 'sydney', '2026-09-11'),
     ).resolves.toBeNull();
   });
 });

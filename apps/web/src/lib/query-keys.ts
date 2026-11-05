@@ -136,6 +136,11 @@ export const queryKeys = {
     list: () => [...queryKeys.emailTemplates.all, 'list'] as const,
   },
 
+  smsTemplates: {
+    all: ['sms-templates'] as const,
+    list: () => [...queryKeys.smsTemplates.all, 'list'] as const,
+  },
+
   /**
    * I1 · M7.8 — the Xero connection's state.
    *

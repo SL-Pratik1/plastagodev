@@ -1,9 +1,9 @@
 import {
+  DEFAULT_RATE_CARD_SEED_KEY,
   SEEDED_RATE_CARD_LABELS,
   SEEDED_RATE_CARDS,
   type AdditionalServiceSetting,
   type InvoiceTemplate,
-  type RateCardId,
 } from '@plastago/shared';
 
 import mongoose from 'mongoose';
@@ -32,7 +32,7 @@ type SeededService = Omit<AdditionalServiceSetting, 'deletable'>;
  * to name it today.
  */
 /** A template as written below — its brand by seed key, resolved to an id at run time. */
-type SeededTemplate = Omit<InvoiceTemplate, 'assignedAccountCount' | 'deletable' | 'brandId'> & {
+type SeededTemplate = Omit<InvoiceTemplate, 'id' | 'assignedAccountCount' | 'deletable' | 'brandId'> & {
   brand: SeedBrandKey;
 };
 
@@ -212,7 +212,6 @@ const ADDITIONAL_SERVICES: SeededService[] = [
  */
 const INVOICE_TEMPLATES: SeededTemplate[] = [
   {
-    id: 'pg-m2',
     name: 'PlastaGo Recycling Invoice (m²)',
     brand: 'plastago',
     showsWeight: false,
@@ -220,7 +219,6 @@ const INVOICE_TEMPLATES: SeededTemplate[] = [
     accentColour: '#1a4d3a',
   },
   {
-    id: 'pg-kg-m2',
     name: 'PlastaGo Recycling Invoice (kg & m²)',
     brand: 'plastago',
     showsWeight: true,
@@ -231,7 +229,6 @@ const INVOICE_TEMPLATES: SeededTemplate[] = [
     accentColour: '#1a4d3a',
   },
   {
-    id: 'el-m2',
     name: 'EasyLift Recycling Invoice (m²)',
     brand: 'easylift',
     showsWeight: false,
@@ -239,7 +236,6 @@ const INVOICE_TEMPLATES: SeededTemplate[] = [
     accentColour: '#0f5c7a',
   },
   {
-    id: 'el-kg',
     name: 'EasyLift Recycling Invoice (kg)',
     brand: 'easylift',
     showsWeight: true,
@@ -247,7 +243,6 @@ const INVOICE_TEMPLATES: SeededTemplate[] = [
     accentColour: '#0f5c7a',
   },
   {
-    id: 'rcti',
     name: 'RCTI — recipient created tax invoice',
     brand: 'plastago',
     showsWeight: false,
@@ -311,9 +306,9 @@ async function main(): Promise<void> {
    * `default` at quote time, which is a safety net rather than a plan — the
    * office should never be quoting from a card it did not choose.
    */
-  const zoneRates = SEEDED_RATE_CARDS.flatMap((rateCardId: RateCardId) =>
+  const zoneRates = SEEDED_RATE_CARDS.flatMap((rateCardKey) =>
     SEED_ZONES.map((zone) => ({
-      rateCardId,
+      rateCardKey,
       zoneId: zoneIds.get(zone.slug) ?? '',
       serviceCharge: zone.serviceCharge,
       ratePerM2: zone.ratePerM2,
@@ -327,9 +322,11 @@ async function main(): Promise<void> {
       label: zone.label,
       displayOrder: index,
     })),
-    rateCards: SEEDED_RATE_CARDS.map((id) => ({
-      id,
-      label: SEEDED_RATE_CARD_LABELS[id],
+    rateCards: SEEDED_RATE_CARDS.map((key) => ({
+      key,
+      label: SEEDED_RATE_CARD_LABELS[key],
+      // The fallback card, marked on its record (5 Nov) — it used to be the id `default`.
+      isDefault: key === DEFAULT_RATE_CARD_SEED_KEY,
       // Start of the Sydney day, not UTC midnight — the same instant the
       // schedule rows below are written at, so a card and its opening
       // schedule cannot disagree by eleven hours.

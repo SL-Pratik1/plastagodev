@@ -141,7 +141,7 @@ vi.mock('../src/domains/users/user.repository.js', () => ({
  * rate cards are records an administrator adds now, so an id naming nothing
  * would otherwise produce an account that cannot price its first booking.
  */
-const knownRateCards = new Set<string>(['default', 'tier-1', 'tier-2', 'clarendon-domaine']);
+const knownRateCards = new Set<string>(['6a0000000000000000000def', '6a0000000000000000000a01', '6a0000000000000000000a02', '6a000000000000000000c1d0']);
 
 // Brands are records now (2 Nov): creating an account checks its brand exists and trades.
 vi.mock('../src/domains/brands/brand.repository.js', async () => {
@@ -253,7 +253,7 @@ function conversion(overrides: Partial<LeadConversion> = {}): LeadConversion {
     abn: '12345678901',
     accountType: 'builder',
     brandId: BRAND.plastago,
-    rateCardId: 'default',
+    rateCardId: '6a0000000000000000000def',
     poPolicy: 'required-before-invoice',
     captureMode: 'area-only',
     paymentTermsDays: 7,
@@ -549,7 +549,7 @@ describe('converting a lead (A.4)', () => {
       code: 'NEW001',
       name: 'Newlands Constructions Pty Ltd',
       abn: '12345678901',
-      rateCardId: 'default',
+      rateCardId: '6a0000000000000000000def',
       poPolicy: 'required-before-invoice',
       paymentTermsDays: 7,
     });

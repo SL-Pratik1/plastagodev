@@ -97,7 +97,7 @@ vi.mock('../src/domains/settings/settings.repository.js', () => ({
   settingsRepository: {
     findRateCard: (id: string) =>
       Promise.resolve(
-        id === 'tier-1' ? { id, label: 'Tier 1', effectiveFrom: '2026-04-01' } : null,
+        id === '6a0000000000000000000a01' ? { id, label: 'Tier 1', effectiveFrom: '2026-04-01' } : null,
       ),
     /*
      * The zone register, as far as the zone existence guard needs it.
@@ -149,7 +149,7 @@ const TERMS = {
   abn: '12345678901',
   accountType: 'contractor',
   brandId: BRAND.plastago,
-  rateCardId: 'tier-1',
+  rateCardId: '6a0000000000000000000a01',
   poPolicy: 'required-before-invoice',
   captureMode: 'area-and-weight',
   paymentTermsDays: 30,

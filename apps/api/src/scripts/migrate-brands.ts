@@ -8,6 +8,8 @@ import { BrandModel } from '../domains/brands/brand.model.js';
 import { migrateCertificates } from '../domains/reports/certificate.migration.js';
 import { migrateCertificateDelivery } from '../domains/accounts/account.migration.js';
 import { migrateFreightItems } from '../domains/freight-items/freight-item.migration.js';
+import { migrateVehicleLinks } from '../domains/fleet/vehicle.migration.js';
+import { migrateSettingsIds } from '../domains/settings/settings.migration.js';
 
 const log = logger.child({ script: 'migrate-brands' });
 
@@ -42,9 +44,16 @@ async function main(): Promise<void> {
   const delivery = await migrateCertificateDelivery();
   // And the freight items: records, with every job and hook-bin price pointing at them.
   const freightItems = await migrateFreightItems();
+  // And trucks/runs: linked by id, not by name (5 Nov).
+  const vehicleLinks = await migrateVehicleLinks();
+  // And rate cards, invoice templates and extra services: Mongo ids (5 Nov).
+  const settingsIds = await migrateSettingsIds();
   await BrandModel.syncIndexes();
 
-  log.info({ ...result, termsWording, certificates, delivery, freightItems }, 'migration complete');
+  log.info(
+    { ...result, termsWording, certificates, delivery, freightItems, vehicleLinks, settingsIds },
+    'migration complete',
+  );
   await mongoose.disconnect();
 }
 

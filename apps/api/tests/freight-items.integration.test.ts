@@ -69,7 +69,7 @@ describe('migrating the five fixed freight items', () => {
       { jobNumber: 3, freightItem: 'hook-bin-5' },
     ]);
     const { insertedId: rowId } = await col(ZONE_RATES_COLLECTION).insertOne({
-      rateCardId: 'default',
+      rateCardId: '6a0000000000000000000def',
       zoneId: new mongoose.Types.ObjectId(),
       serviceCharge: decimal('220.00'),
       ratePerM2: decimal('0.16'),
@@ -174,8 +174,8 @@ describe('set-price item prices on a rate card', () => {
     if (!reachable) skip();
     const ids = await seedFreightItemIds();
     const sydney = await zone('Sydney', 0);
-    await settingsRepository.createRateCard({
-      id: 'qa-card',
+    // The card's id is minted by Mongo (5 Nov) — read it back rather than naming it.
+    const qaCard = await settingsRepository.createRateCard({
       label: 'QA card',
       effectiveFrom: '2026-01-01',
       zones: [
@@ -190,29 +190,29 @@ describe('set-price item prices on a rate card', () => {
       ],
     });
 
-    const rate = await settingsRepository.resolveRate('qa-card', sydney, '2026-03-01');
+    const rate = await settingsRepository.resolveRate(qaCard, sydney, '2026-03-01');
     expect(rate).not.toBeNull();
     expect(await settingsRepository.itemPrice(rate!.zoneRateId, ids['hook-bin-10'])).toBe('420.00');
     expect(await settingsRepository.itemPrice(rate!.zoneRateId, ids['hook-bin-5'])).toBeNull();
 
     const settings = await settingsRepository.get();
     expect(settings.pricing.freightItems).toHaveLength(5);
-    const card = settings.pricing.rateCards.find((candidate) => candidate.id === 'qa-card');
+    const card = settings.pricing.rateCards.find((candidate) => candidate.id === qaCard);
     expect(card?.schedules[0]?.zones[0]?.itemPrices).toEqual([
       { freightItemId: ids['hook-bin-10'], price: '420.00' },
     ]);
 
     // A later schedule without the item: it is not offered from then on, and
     // the earlier schedule keeps its price for jobs dated inside it.
-    await settingsRepository.issueSchedule('qa-card', '2026-06-01', [
+    await settingsRepository.issueSchedule(qaCard, '2026-06-01', [
       { zoneId: sydney, serviceCharge: '230.00', ratePerM2: '0.17', weightChargeKind: 'per-m2', fixedWeightCharge: null, itemPrices: [] },
     ]);
-    const later = await settingsRepository.resolveRate('qa-card', sydney, '2026-07-01');
+    const later = await settingsRepository.resolveRate(qaCard, sydney, '2026-07-01');
     expect(await settingsRepository.itemPrice(later!.zoneRateId, ids['hook-bin-10'])).toBeNull();
-    const earlier = await settingsRepository.resolveRate('qa-card', sydney, '2026-03-01');
+    const earlier = await settingsRepository.resolveRate(qaCard, sydney, '2026-03-01');
     expect(await settingsRepository.itemPrice(earlier!.zoneRateId, ids['hook-bin-10'])).toBe('420.00');
 
-    await settingsRepository.deleteRateCard('qa-card');
+    await settingsRepository.deleteRateCard(qaCard);
     expect(await col(FREIGHT_ITEM_PRICES_COLLECTION).countDocuments()).toBe(0);
   });
 
@@ -220,8 +220,8 @@ describe('set-price item prices on a rate card', () => {
     if (!reachable) skip();
     const ids = await seedFreightItemIds();
     const sydney = await zone('Sydney', 0);
-    await settingsRepository.createRateCard({
-      id: 'qa-card',
+    // The card's id is minted by Mongo (5 Nov) — read it back rather than naming it.
+    const qaCard = await settingsRepository.createRateCard({
       label: 'QA card',
       effectiveFrom: '2026-01-01',
       zones: [
@@ -243,7 +243,7 @@ describe('set-price item prices on a rate card', () => {
       copyRatesFromZoneId: sydney,
     });
 
-    const rate = await settingsRepository.resolveRate('qa-card', coast, '2026-03-01');
+    const rate = await settingsRepository.resolveRate(qaCard, coast, '2026-03-01');
     expect(await settingsRepository.itemPrice(rate!.zoneRateId, ids['hook-bin-5'])).toBe('350.00');
   });
 });

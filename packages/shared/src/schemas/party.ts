@@ -313,44 +313,33 @@ export const PO_POLICY_LABELS: Record<PoPolicy, string> = {
 };
 
 /**
- * M6.1 — resolution order is named card → tier → default.
+ * M6.1 — resolution order is named card → default.
  *
- * ── Why this is a slug and not an enum ────────────────────────────────────
- * It WAS an enum of seven, which meant the seven were fixed at compile time:
- * an administrator could not add an eighth card for a new builder without a
- * deploy, and `accounts.rateCardId` carried the same enum so Mongo would have
- * rejected the value even if the UI had offered it.
+ * ── A Mongo id, like every other reference (5 Nov) ─────────────────────────
+ * It was a typed slug (`tier-1`, `clarendon-domaine`) made from the card's name,
+ * and accounts, zone rates and jobs linked to the card by that text. Now the
+ * card has an ordinary ObjectId and everything points at THAT; the name is just
+ * `label`. `migrateRateCardIds` converted every stored slug.
  *
- * Rate cards are business data — one per negotiated agreement — so they live in
- * the `ratecards` collection and this validates the SHAPE of an id rather than
- * enumerating which ones exist. Lowercase, digits and hyphens only, because the
- * id appears in URLs and in Xero exports.
+ * The card the old code named as `'default'` is marked `isDefault` on its record
+ * instead — nothing names a card in code any more.
  *
- * ⚠️ Consequence: a card's human name is no longer derivable from its id. Read
- * `label` off the record — `RateCardSummary.label`, `AccountListItem`'s
- * `rateCardLabel` — never a lookup table. `SEEDED_RATE_CARD_LABELS` below is
- * for the seed script only.
+ * ⚠️ A card's human name is not derivable from its id. Read `label` off the
+ * record — `RateCardSummary.label`, `AccountListItem`'s `rateCardLabel`.
  */
-export const RateCardIdSchema = z
-  .string()
-  .trim()
-  .min(1, 'A rate card needs an id')
-  .max(40, 'Keep the id short — it appears in URLs')
-  .regex(/^[a-z0-9][a-z0-9-]*$/, 'Lowercase letters, digits and hyphens only')
-  .meta({ id: 'RateCardId' });
+export const RateCardIdSchema = ObjectIdSchema.meta({ id: 'RateCardId' });
 export type RateCardId = z.infer<typeof RateCardIdSchema>;
 
 /**
- * The card every account falls back to, and the one card that may never be
- * deleted: `settingsRepository.resolveRate` uses it when a named card has no
- * entry for a zone, so removing it would turn a priced job into a failed one.
+ * The seed's KEY for the fallback card — not an id. The real default card is
+ * whichever record has `isDefault: true`; the seed marks the card with this key.
  */
-export const DEFAULT_RATE_CARD_ID = 'default';
+export const DEFAULT_RATE_CARD_SEED_KEY = 'default';
 
 /**
- * The cards the seed installs. NOT the set of cards that exist — an
- * administrator adds more at runtime, and nothing may assume this list is
- * complete. It exists so `seed-settings` has something to write.
+ * The cards the seed installs, by seed key. NOT ids, and NOT the set of cards
+ * that exist — an administrator adds more at runtime. It exists so
+ * `seed-settings` has something to write and seeds can say which card they mean.
  */
 export const SEEDED_RATE_CARDS = [
   'clarendon-domaine',
@@ -359,8 +348,9 @@ export const SEEDED_RATE_CARDS = [
   'tier-2',
   'tier-3',
   'tier-4',
-  DEFAULT_RATE_CARD_ID,
+  DEFAULT_RATE_CARD_SEED_KEY,
 ] as const;
+export type SeededRateCardKey = (typeof SEEDED_RATE_CARDS)[number];
 
 export const SEEDED_RATE_CARD_LABELS: Record<(typeof SEEDED_RATE_CARDS)[number], string> = {
   'clarendon-domaine': 'Clarendon & Domaine',
@@ -641,8 +631,10 @@ export const AccountSchema = AccountListItemSchema.extend({
    *
    * ⚠️ Resolved at render time, then FROZEN onto the invoice. Reassigning an
    * account changes the next invoice, never one already sent.
+   *
+   * REFERENCE → `invoicetemplates._id` (a Mongo id since 5 Nov; it was a slug).
    */
-  invoiceTemplateId: z.string().nullable(),
+  invoiceTemplateId: ObjectIdSchema.nullable(),
   /**
    * M4.8b — this builder requires a Site Risk Assessment before a driver starts.
    *
@@ -872,7 +864,7 @@ export type CommercialTermsResult = z.infer<typeof CommercialTermsResultSchema>;
  * reassigning an account changes its next invoice and never one already sent.
  */
 export const AccountInvoiceTemplateBodySchema = z
-  .object({ invoiceTemplateId: z.string().trim().min(1).max(60).nullable() })
+  .object({ invoiceTemplateId: ObjectIdSchema.nullable() })
   .meta({ id: 'AccountInvoiceTemplateBody' });
 
 export type AccountInvoiceTemplateBody = z.infer<typeof AccountInvoiceTemplateBodySchema>;

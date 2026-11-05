@@ -150,7 +150,8 @@ export function CommercialTermsDialog({
               >
                 {/* The current card stays listed even if the lookup does not hold it. */}
                 {!rateCards.data?.some((card) => card.value === account.rateCardId) && (
-                  <option value={account.rateCardId}>{account.rateCardId}</option>
+                  // Never the bare id: it is a Mongo id since 5 Nov, and means nothing on screen.
+                  <option value={account.rateCardId}>Current card (no longer listed)</option>
                 )}
                 {(rateCards.data ?? []).map((card) => (
                   <option key={card.value} value={card.value}>

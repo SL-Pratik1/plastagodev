@@ -1638,7 +1638,8 @@ export async function repriceableJobs(
 /** The applied-rate snapshot as it is stored — money as `Decimal128`. */
 function storedRate(rate: AppliedRate) {
   return {
-    rateCardId: rate.rateCardId,
+    // A reference since 5 Nov — the card's Mongo id, not its old slug.
+    rateCardId: new mongoose.Types.ObjectId(rate.rateCardId),
     rateCardLabel: rate.rateCardLabel,
     zoneId: new mongoose.Types.ObjectId(rate.zoneId),
     zoneLabel: rate.zoneLabel,
@@ -1729,14 +1730,14 @@ export async function areaStateOf(jobId: string): Promise<{
     status: JobStatus;
     invoiceStatus: Job['invoiceStatus'];
     expectedAreaM2: number | null;
-    appliedRate?: { rateCardId?: string } | null;
+    appliedRate?: { rateCardId?: mongoose.Types.ObjectId | string } | null;
   }>();
   if (!row) return null;
   return {
     status: row.status,
     invoiceStatus: row.invoiceStatus,
     expectedAreaM2: row.expectedAreaM2,
-    rateCardId: row.appliedRate?.rateCardId ?? null,
+    rateCardId: row.appliedRate?.rateCardId ? String(row.appliedRate.rateCardId) : null,
   };
 }
 

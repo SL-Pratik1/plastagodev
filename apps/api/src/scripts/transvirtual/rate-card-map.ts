@@ -1,7 +1,8 @@
-import { DEFAULT_RATE_CARD_ID } from '@plastago/shared';
+import { DEFAULT_RATE_CARD_SEED_KEY } from '@plastago/shared';
 
 /**
- * TransVirtual's 8 customer rate cards → this system's rate card ids.
+ * TransVirtual's 8 customer rate cards → this system's rate cards, by the seed's
+ * KEY for each (5 Nov: a card's id is a Mongo id now; the seed matches by label).
  *
  * ⚠️ These ids already exist. `packages/shared/src/schemas/party.ts`'s
  * `SEEDED_RATE_CARDS` was written FROM this same TransVirtual data —
@@ -16,16 +17,16 @@ import { DEFAULT_RATE_CARD_ID } from '@plastago/shared';
  * Confirmed against the live TransVirtual "Customer Transport Rates" listing
  * during the read-only audit (2026-09-22).
  */
-export const RATE_CARD_ID_MAP: Record<string, { id: string; label: string }> = {
-  'clarendon and domaine': { id: 'clarendon-domaine', label: 'Clarendon & Domaine' },
-  'default customer rates (default)': { id: DEFAULT_RATE_CARD_ID, label: 'Default Customer Rates' },
-  'teir 1': { id: 'tier-1', label: 'Tier 1' },
-  'teir 2': { id: 'tier-2', label: 'Tier 2' },
-  'teir 3': { id: 'tier-3', label: 'Tier 3' },
-  'teir 4': { id: 'tier-4', label: 'Tier 4' },
-  'wisdom properties group pty ltd': { id: 'wisdom', label: 'Wisdom Properties Group' },
+export const RATE_CARD_ID_MAP: Record<string, { key: string; label: string }> = {
+  'clarendon and domaine': { key: 'clarendon-domaine', label: 'Clarendon & Domaine' },
+  'default customer rates (default)': { key: DEFAULT_RATE_CARD_SEED_KEY, label: 'Default Customer Rates' },
+  'teir 1': { key: 'tier-1', label: 'Tier 1' },
+  'teir 2': { key: 'tier-2', label: 'Tier 2' },
+  'teir 3': { key: 'tier-3', label: 'Tier 3' },
+  'teir 4': { key: 'tier-4', label: 'Tier 4' },
+  'wisdom properties group pty ltd': { key: 'wisdom', label: 'Wisdom Properties Group' },
 };
 
-export function resolveRateCard(tvCardName: string): { id: string; label: string } | null {
+export function resolveRateCard(tvCardName: string): { key: string; label: string } | null {
   return RATE_CARD_ID_MAP[tvCardName.trim().toLowerCase()] ?? null;
 }

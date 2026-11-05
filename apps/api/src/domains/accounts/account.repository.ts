@@ -49,7 +49,7 @@ interface AccountFilter {
   status?: AccountStatus;
   accountType?: AccountType;
   brandId?: mongoose.Types.ObjectId;
-  rateCardId?: RateCardId;
+  rateCardId?: mongoose.Types.ObjectId;
   poPolicy?: PoPolicy;
   captureMode?: CaptureMode;
   $text?: { $search: string };
@@ -127,14 +127,15 @@ interface RawAccount {
   name: string;
   accountType: AccountType;
   brandId: mongoose.Types.ObjectId;
-  rateCardId: RateCardId;
+  /** REFERENCE → `ratecards._id`. Lean reads hand back the ObjectId (since 5 Nov). */
+  rateCardId: mongoose.Types.ObjectId;
   poPolicy: PoPolicy;
   captureMode: CaptureMode;
   status: AccountStatus;
   abn: string;
   paymentTermsDays: number;
   primaryZoneId: mongoose.Types.ObjectId;
-  invoiceTemplateId: string | null;
+  invoiceTemplateId: mongoose.Types.ObjectId | null;
   riskAssessmentRequired: boolean;
   /** Absent until the 2 Nov migration has run — read as none. */
   certificateEmails?: string[];
@@ -252,7 +253,7 @@ export const accountRepository = {
     return {
       ...toListItem(account),
       // M7.5 — null means "follow the brand", resolved when the PDF renders.
-      invoiceTemplateId: account.invoiceTemplateId ?? null,
+      invoiceTemplateId: account.invoiceTemplateId ? String(account.invoiceTemplateId) : null,
       riskAssessmentRequired: account.riskAssessmentRequired,
       certificateEmails: resolveCertificateEmails(account, contacts),
       receivesCertificates: account.receivesCertificates ?? false,
@@ -638,7 +639,9 @@ function buildFilter(query: ListAccountsQuery, scope: AccountScope): AccountFilt
   if (query.status) filter.status = query.status;
   if (query.accountType) filter.accountType = query.accountType;
   if (query.brandId) filter.brandId = new mongoose.Types.ObjectId(query.brandId);
-  if (query.rateCardId) filter.rateCardId = query.rateCardId;
+  if (query.rateCardId && mongoose.isValidObjectId(query.rateCardId)) {
+    filter.rateCardId = new mongoose.Types.ObjectId(query.rateCardId);
+  }
   if (query.poPolicy) filter.poPolicy = query.poPolicy;
   if (query.captureMode) filter.captureMode = query.captureMode;
   if (query.q) filter.$text = { $search: query.q };
@@ -665,7 +668,7 @@ function toListItem(account: RawAccount): AccountListItem {
     code: account.code,
     name: account.name,
     brandId: account.brandId.toHexString(),
-    rateCardId: account.rateCardId,
+    rateCardId: String(account.rateCardId),
     accountType: account.accountType,
     poPolicy: account.poPolicy,
     captureMode: account.captureMode,

@@ -9,7 +9,10 @@ import { migrateBrands, migrateBrandTermsWording } from './domains/brands/brand.
 import { migrateCertificates } from './domains/reports/certificate.migration.js';
 import { migrateCertificateDelivery } from './domains/accounts/account.migration.js';
 import { migrateFreightItems } from './domains/freight-items/freight-item.migration.js';
+import { migrateVehicleLinks } from './domains/fleet/vehicle.migration.js';
+import { migrateSettingsIds } from './domains/settings/settings.migration.js';
 import { emailTemplateService } from './domains/email-templates/email-template.service.js';
+import { smsTemplateService } from './domains/sms-templates/sms-template.service.js';
 import { wireExtractor } from './domains/extractor/extractor.service.js';
 import { scheduler } from './domains/notifications/scheduler.service.js';
 import { disconnectRedis } from './db/redis.js';
@@ -95,10 +98,16 @@ async function prepareDatabase(): Promise<void> {
     await migrateCertificateDelivery();
     // The five fixed freight items → records; jobs and hook-bin prices point at them (2 Nov).
     await migrateFreightItems();
+    // Trucks pair with a driver by id, not name; runs lose their typed truck (5 Nov).
+    await migrateVehicleLinks();
+    // Rate cards, invoice templates and extra services get Mongo ids; every link follows (5 Nov).
+    await migrateSettingsIds();
     await authRepository.createIndexes();
     log.info('validators, brands, certificates and indexes are in place');
     // The edited email wording, into memory where the email builders read it (2 Nov).
     emailTemplateService.startRefreshing();
+    // And the edited text-message wording, the same way (5 Nov).
+    smsTemplateService.startRefreshing();
   } catch (error) {
     log.error({ err: error }, 'database preparation failed');
     if (env.NODE_ENV === 'production') throw error;

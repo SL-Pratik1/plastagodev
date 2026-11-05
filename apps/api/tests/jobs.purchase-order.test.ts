@@ -36,7 +36,7 @@ const account = {
   id: 'acc0000000000000000000a1',
   name: 'Domaine Homes',
   brandId: 'plastago' as const,
-  rateCardId: 'clarendon-domaine' as const,
+  rateCardId: '6a000000000000000000c1d0' as const,
   status: 'active' as 'active' | 'inactive',
   riskAssessmentRequired: false,
 };
@@ -167,7 +167,7 @@ vi.mock('../src/domains/settings/pricing.service.js', () => {
    * that has nothing to do with purchase orders.
    */
   const appliedRate = {
-    rateCardId: 'clarendon-domaine',
+    rateCardId: '6a000000000000000000c1d0',
     rateCardLabel: 'Clarendon / Domaine',
     zone: 'sydney' as const,
     scheduleFrom: '2026-04-01',

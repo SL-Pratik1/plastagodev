@@ -12,6 +12,7 @@ import mongoose from 'mongoose';
 import { UNKNOWN_ZONE_LABEL, zoneLabels } from '../settings/zone-lookup.js';
 import { JobModel } from '../jobs/job.model.js';
 import { getStorage } from '../../integrations/storage.js';
+import { VehicleChoiceModel, VehicleModel } from '../fleet/vehicle.model.js';
 import { RunModel, RunTipOffModel } from './run.model.js';
 
 /**
@@ -34,7 +35,6 @@ interface RawRun {
   status: RunStatus;
   driverId: mongoose.Types.ObjectId | null;
   driverName: string | null;
-  vehicleLabel: string | null;
   sequenceForDay: number | null;
   optimisedAt: Date | null;
 }
@@ -101,9 +101,18 @@ export const runRepository = {
     const row = await RunModel.findById(runId).lean<RawRun>();
     if (!row) return null;
 
-    const [stops, tipOff] = await Promise.all([stopsOf([row._id]), tipOffOf(row._id)]);
+    const [stops, tipOff, vehicles] = await Promise.all([
+      stopsOf([row._id]),
+      tipOffOf(row._id),
+      vehicleLabelsOf([row]),
+    ]);
 
-    return toRun(row, stops.get(row._id.toHexString()) ?? EMPTY_GROUP, tipOff);
+    return toRun(
+      row,
+      stops.get(row._id.toHexString()) ?? EMPTY_GROUP,
+      tipOff,
+      vehicleLabelOf(row, vehicles),
+    );
   },
 
   /**
@@ -121,10 +130,19 @@ export const runRepository = {
     if (rows.length === 0) return [];
 
     const ids = rows.map((row) => row._id);
-    const [stops, tipOffs] = await Promise.all([stopsOf(ids), tipOffsOf(ids)]);
+    const [stops, tipOffs, vehicles] = await Promise.all([
+      stopsOf(ids),
+      tipOffsOf(ids),
+      vehicleLabelsOf(rows),
+    ]);
 
     return rows.map((row) =>
-      toRun(row, stops.get(row._id.toHexString()) ?? EMPTY_GROUP, tipOffs.get(row._id.toHexString()) ?? null),
+      toRun(
+        row,
+        stops.get(row._id.toHexString()) ?? EMPTY_GROUP,
+        tipOffs.get(row._id.toHexString()) ?? null,
+        vehicleLabelOf(row, vehicles),
+      ),
     );
   },
 
@@ -149,7 +167,11 @@ export const runRepository = {
     if (rows.length === 0) return { runs: [], newlyFinished: [] };
 
     const ids = rows.map((row) => row._id);
-    const [stops, tipOffs] = await Promise.all([stopsOf(ids), tipOffsOf(ids)]);
+    const [stops, tipOffs, vehicles] = await Promise.all([
+      stopsOf(ids),
+      tipOffsOf(ids),
+      vehicleLabelsOf(rows),
+    ]);
 
     const newlyFinished: string[] = [];
     const runs: Run[] = [];
@@ -168,6 +190,7 @@ export const runRepository = {
           finished ? { ...row, status: 'closed' } : row,
           group,
           tipOffs.get(key) ?? null,
+          vehicleLabelOf(row, vehicles),
         ),
       );
     }
@@ -574,7 +597,51 @@ interface StopGroup {
 
 const EMPTY_GROUP: StopGroup = { stops: [], totalBags: 0 };
 
-function toRun(row: RawRun, group: StopGroup, tipOff: RunTipOff | null): Run {
+/**
+ * The truck each run's driver chose for the run's day (5 Nov), keyed
+ * `driverId|date`. Two queries for the whole board.
+ *
+ * ── Why it is looked up, not stored ────────────────────────────────────────
+ * A run used to carry `vehicleLabel` as typed text, which nothing but the demo
+ * seed ever wrote. Drivers choose their truck each morning (`vehiclechoices`,
+ * by id), so the run's truck IS that choice — read here, never copied.
+ */
+async function vehicleLabelsOf(rows: readonly RawRun[]): Promise<Map<string, string>> {
+  const staffed = rows.flatMap((row) =>
+    row.driverId ? [{ driverId: row.driverId, date: row.date }] : [],
+  );
+  if (staffed.length === 0) return new Map();
+
+  const choices = await VehicleChoiceModel.find({ $or: staffed })
+    .select({ driverId: 1, date: 1, vehicleId: 1 })
+    .lean<
+      Array<{ driverId: mongoose.Types.ObjectId; date: string; vehicleId: mongoose.Types.ObjectId }>
+    >();
+  if (choices.length === 0) return new Map();
+
+  const vehicles = await VehicleModel.find({ _id: { $in: choices.map((choice) => choice.vehicleId) } })
+    .select({ label: 1 })
+    .lean<Array<{ _id: mongoose.Types.ObjectId; label: string }>>();
+  const labels = new Map(vehicles.map((vehicle) => [vehicle._id.toHexString(), vehicle.label]));
+
+  return new Map(
+    choices.flatMap((choice) => {
+      const label = labels.get(choice.vehicleId.toHexString());
+      return label ? [[`${choice.driverId.toHexString()}|${choice.date}`, label] as const] : [];
+    }),
+  );
+}
+
+function vehicleLabelOf(row: RawRun, labels: Map<string, string>): string | null {
+  return row.driverId ? (labels.get(`${row.driverId.toHexString()}|${row.date}`) ?? null) : null;
+}
+
+function toRun(
+  row: RawRun,
+  group: StopGroup,
+  tipOff: RunTipOff | null,
+  vehicleLabel: string | null,
+): Run {
   const stops = group.stops;
   const suburbs: string[] = [];
   for (const stop of stops) {
@@ -591,7 +658,7 @@ function toRun(row: RawRun, group: StopGroup, tipOff: RunTipOff | null): Run {
     status: row.status,
     driverId: row.driverId ? row.driverId.toHexString() : null,
     driverName: row.driverName,
-    vehicleLabel: row.vehicleLabel,
+    vehicleLabel,
     sequenceForDay: row.sequenceForDay,
     suburbs,
     stops,

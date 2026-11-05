@@ -91,6 +91,7 @@ import {
   useRestoreZone,
 } from '@/features/settings/queries';
 import { EmailTemplatesSection } from '@/features/email-templates/components/email-templates-section';
+import { SmsTemplatesSection } from '@/features/sms-templates/components/sms-templates-section';
 import { FreightItemsSection } from '@/features/freight-items/components/freight-items-section';
 import { useFreightItems } from '@/features/freight-items/queries';
 import { SuburbsSection } from '@/features/suburbs/components/suburbs-section';
@@ -107,6 +108,7 @@ const TABS = [
   'brands',
   'invoicing',
   'emails',
+  'sms',
   'terms',
   'driver-lists',
 ] as const;
@@ -305,6 +307,8 @@ export function AdminSettingsPage() {
           <TabsTrigger value="invoicing">Invoicing &amp; certificates</TabsTrigger>
           {/* Matt, 2 Nov: "Ability to edit all outgoing email templates". */}
           <TabsTrigger value="emails">Email templates</TabsTrigger>
+          {/* Matt, 5 Nov: "edit/customize outgoing SMS Templates too". */}
+          <TabsTrigger value="sms">SMS templates</TabsTrigger>
           <TabsTrigger value="terms">Terms &amp; conditions</TabsTrigger>
           <TabsTrigger value="driver-lists">Driver lists</TabsTrigger>
         </TabsList>
@@ -343,6 +347,9 @@ export function AdminSettingsPage() {
         </TabsPanel>
         <TabsPanel value="emails">
           <EmailTemplatesSection />
+        </TabsPanel>
+        <TabsPanel value="sms">
+          <SmsTemplatesSection />
         </TabsPanel>
 
         <TabsPanel value="driver-lists">
@@ -1388,7 +1395,16 @@ function RateCardRow({
           />
           <span className="min-w-0">
             <span className="block truncate text-sm font-medium">{card.label}</span>
-            <span className="block font-mono text-xs text-muted-foreground">{card.id}</span>
+            {/*
+              The card's id used to show here — it WAS readable (`tier-1`). It is a
+              Mongo id since 5 Nov, which means nothing to anyone, so the line now
+              says the one thing worth knowing: which card the others fall back to.
+            */}
+            {card.isDefault && (
+              <span className="block text-xs text-muted-foreground">
+                Default — other cards fall back to it
+              </span>
+            )}
           </span>
         </button>
 

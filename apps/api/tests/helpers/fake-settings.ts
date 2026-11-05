@@ -46,13 +46,13 @@ const SEEDED_SCHEDULE_FROM = '2020-01-01';
 
 /** The cards the fake starts with — the same seven the seed installs. */
 const SEEDED_CARDS: readonly RateCardId[] = [
-  'clarendon-domaine',
-  'wisdom',
-  'tier-1',
-  'tier-2',
-  'tier-3',
-  'tier-4',
-  'default',
+  '6a000000000000000000c1d0',
+  '6a000000000000000000a150',
+  '6a0000000000000000000a01',
+  '6a0000000000000000000a02',
+  '6a0000000000000000000a03',
+  '6a0000000000000000000a04',
+  '6a0000000000000000000def',
 ];
 
 /**
@@ -221,16 +221,23 @@ const SEED_SERVICES: Record<string, StoredService> = {
   },
 };
 
+/** Ids for cards and templates the fake creates — 24 hex, like Mongo's, and predictable. */
+let minted = 0;
+function mintedId(): string {
+  minted += 1;
+  return `6c${String(minted).padStart(22, '0')}`;
+}
+
 export function createFakeSettingsRepository() {
   /** Which zones each card knows about. Narrowed by a test to force a fallback. */
   let cardsWithRates = new Set<RateCardId>([
-    'clarendon-domaine',
-    'wisdom',
-    'tier-1',
-    'tier-2',
-    'tier-3',
-    'tier-4',
-    'default',
+    '6a000000000000000000c1d0',
+    '6a000000000000000000a150',
+    '6a0000000000000000000a01',
+    '6a0000000000000000000a02',
+    '6a0000000000000000000a03',
+    '6a0000000000000000000a04',
+    '6a0000000000000000000def',
   ]);
 
   /** Zones that have no rate on any card at all — the "nothing configured" path. */
@@ -361,7 +368,7 @@ export function createFakeSettingsRepository() {
 
       // Mirrors the real fallback: a card with no rate for this zone falls back
       // to `default` — resolved ON THE SAME DATE, never on today.
-      const resolved = cardsWithRates.has(rateCardId) ? rateCardId : 'default';
+      const resolved = cardsWithRates.has(rateCardId) ? rateCardId : '6a0000000000000000000def';
       if (!cardsWithRates.has(resolved)) return Promise.resolve(null);
 
       /*
@@ -602,7 +609,16 @@ export function createFakeSettingsRepository() {
       return Promise.resolve(accountsPerTemplate.get(id) ?? 0);
     },
 
-    async createInvoiceTemplate(id: string, input: InvoiceTemplateWrite): Promise<void> {
+    async findInvoiceTemplateByName(name: string): Promise<{ id: string } | null> {
+      const found = settings.invoicing.templates.find(
+        (template) => template.name.toLowerCase() === name.trim().toLowerCase(),
+      );
+      return Promise.resolve(found ? { id: found.id } : null);
+    },
+
+    /** Mongo mints the id (5 Nov); the fake mints a predictable one. */
+    async createInvoiceTemplate(input: InvoiceTemplateWrite): Promise<string> {
+      const id = mintedId();
       calls.createdTemplates.push(id);
       settings = {
         ...settings,
@@ -614,7 +630,7 @@ export function createFakeSettingsRepository() {
           ],
         },
       };
-      return Promise.resolve();
+      return Promise.resolve(id);
     },
 
     async updateInvoiceTemplate(id: string, input: InvoiceTemplateWrite): Promise<void> {
@@ -665,9 +681,25 @@ export function createFakeSettingsRepository() {
 
     async findRateCard(
       id: RateCardId,
-    ): Promise<{ id: RateCardId; label: string; effectiveFrom: string } | null> {
+    ): Promise<{ id: RateCardId; label: string; effectiveFrom: string; isDefault: boolean } | null> {
       if (!existingCards.has(id)) return Promise.resolve(null);
-      return Promise.resolve({ id, label: `${id} rates`, effectiveFrom: SEEDED_SCHEDULE_FROM });
+      return Promise.resolve({
+        id,
+        label: `${id} rates`,
+        effectiveFrom: SEEDED_SCHEDULE_FROM,
+        isDefault: id === '6a0000000000000000000def',
+      });
+    },
+
+    async findRateCardByLabel(label: string): Promise<{ id: RateCardId } | null> {
+      const found = settings.pricing.rateCards.find(
+        (card) => card.label.toLowerCase() === label.trim().toLowerCase(),
+      );
+      return Promise.resolve(found ? { id: found.id } : null);
+    },
+
+    async defaultRateCardId(): Promise<RateCardId | null> {
+      return Promise.resolve(existingCards.has('6a0000000000000000000def') ? '6a0000000000000000000def' : null);
     },
 
     async rateCardIds(): Promise<string[]> {
@@ -690,19 +722,20 @@ export function createFakeSettingsRepository() {
       return Promise.resolve(chargeUsage.get(code) ?? 0);
     },
 
+    /** Mongo mints the id (5 Nov); the fake mints a predictable one. */
     async createRateCard(input: {
-      id: RateCardId;
       label: string;
       effectiveFrom: string;
       zones: readonly ZoneRateInput[];
-    }): Promise<void> {
-      calls.createdRateCards.push({ id: input.id, effectiveFrom: input.effectiveFrom });
-      existingCards = new Set([...existingCards, input.id]);
-      cardsWithRates = new Set([...cardsWithRates, input.id]);
-      schedulesByCard = new Map(schedulesByCard).set(input.id, [input.effectiveFrom]);
-      rememberRates(input.id, input.effectiveFrom, input.zones);
-      settings = withCard(settings, input.id, input.label, input.effectiveFrom);
-      return Promise.resolve();
+    }): Promise<RateCardId> {
+      const id = mintedId();
+      calls.createdRateCards.push({ id, effectiveFrom: input.effectiveFrom });
+      existingCards = new Set([...existingCards, id]);
+      cardsWithRates = new Set([...cardsWithRates, id]);
+      schedulesByCard = new Map(schedulesByCard).set(id, [input.effectiveFrom]);
+      rememberRates(id, input.effectiveFrom, input.zones);
+      settings = withCard(settings, id, input.label, input.effectiveFrom);
+      return Promise.resolve(id);
     },
 
     async renameRateCard(id: RateCardId, label: string): Promise<void> {
@@ -879,7 +912,7 @@ export function createFakeSettingsRepository() {
           ...settings.pricing,
           rateCards: settings.pricing.rateCards.map((existing) =>
             existing.id === card
-              ? { ...existing, accountCount: count, deletable: card !== 'default' && count === 0 }
+              ? { ...existing, accountCount: count, deletable: card !== '6a0000000000000000000def' && count === 0 }
               : existing,
           ),
         },
@@ -919,6 +952,7 @@ function withCard(
           effectiveTo: '',
           zones: [],
           schedules: [{ effectiveFrom, effectiveTo: '', zones: [] }],
+          isDefault: false,
           deletable: true,
         },
       ],
@@ -1059,7 +1093,8 @@ function baseSettings(): Settings {
           },
         ],
         // `default` is never deletable — `resolveRate` falls back to it.
-        deletable: id !== 'default',
+        isDefault: id === '6a0000000000000000000def',
+        deletable: id !== '6a0000000000000000000def',
       })),
       freightItems: [...SEED_FREIGHT_ITEMS],
       additionalServices: Object.values(SEED_SERVICES).map(toContractService),
@@ -1076,7 +1111,7 @@ function baseSettings(): Settings {
        */
       templates: [
         {
-          id: 'pg-m2',
+          id: '6b00000000000000000000a1',
           name: 'PlastaGo Recycling Invoice (m²)',
           brandId: BRAND.plastago,
           showsWeight: false,

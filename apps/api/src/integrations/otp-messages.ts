@@ -1,6 +1,7 @@
 import { env } from '../config/env.js';
 import { renderTemplate } from './email-templates/render.js';
 import type { OutboundEmail, OutboundSms } from './messaging.js';
+import { editedSms } from './sms-templates/render.js';
 
 /**
  * The words a person actually receives when they sign in.
@@ -44,6 +45,11 @@ export function buildOtpEmail(to: string, code: string): OutboundEmail {
 export function buildOtpSms(to: string, code: string): OutboundSms {
   const brand = env.OTP_SENDER_NAME;
   const minutes = minutesFrom(env.OTP_TTL_SECONDS);
+
+  // The Super Admin's own wording (Matt, 5 Nov). It must keep {{code}} and may
+  // not carry a link — rule 1 above — which the template check enforces.
+  const edited = editedSms('sign-in-code', { code, minutes });
+  if (edited !== null) return { to, body: edited };
 
   // One segment (≤160 GSM-7 characters) so it arrives as a single message and
   // is billed once. Measured, not assumed — see the test.

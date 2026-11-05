@@ -925,9 +925,9 @@ export const driverRepository = {
   /**
    * M4.8a · M4.9 — the vehicle this driver is paired with.
    *
-   * ⚠️ Matched by NAME, because that is how the pairing is stored: a vehicle
-   * carries `assignedDriverName` rather than a user id (see `vehicle.model.ts`),
-   * and the index there exists for exactly this lookup.
+   * Matched by the driver's user id (`vehicles.assignedDriverId`). Until 5 Nov
+   * this matched by NAME, so two drivers called the same thing shared a truck
+   * and a renamed driver lost theirs.
    *
    * ── Why this is the only source of the rego ──────────────────────────────
    * A pre-start and a defect are records about a TRUCK, and the office finds
@@ -944,12 +944,13 @@ export const driverRepository = {
    * daily choice below comes first (Matt, 21 Oct).
    */
   async findAssignedVehicle(
-    driverName: string,
+    driverId: string,
   ): Promise<{ id: string; rego: string; label: string } | null> {
-    const name = driverName.trim();
-    if (name.length === 0) return null;
+    if (!mongoose.isValidObjectId(driverId)) return null;
 
-    const vehicle = await VehicleModel.findOne({ assignedDriverName: name })
+    const vehicle = await VehicleModel.findOne({
+      assignedDriverId: new mongoose.Types.ObjectId(driverId),
+    })
       .select({ rego: 1, label: 1 })
       .lean<{ _id: mongoose.Types.ObjectId; rego: string; label: string }>();
 

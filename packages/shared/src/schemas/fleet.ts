@@ -271,7 +271,11 @@ export const VehicleListItemSchema = z
      * The old office pairing. No longer set from the console — drivers choose
      * their vehicle each day (`driverToday`) — and kept only so app builds
      * without the vehicle picker still find their truck.
+     *
+     * By user id since 5 Nov; the name is that user's CURRENT one, read on the
+     * way out. Null when unpaired or the user is gone.
      */
+    assignedDriverId: ObjectIdSchema.nullable().default(null),
     assignedDriverName: z.string().nullable(),
     /** Who chose this vehicle for today in the driver app. Null when nobody has. */
     driverToday: z.string().nullable().default(null),

@@ -11,6 +11,7 @@ import type {
 } from '@plastago/shared';
 import mongoose from 'mongoose';
 import { centsToMoney, fromDecimal128, moneyToCents, toDecimal128 } from '../../lib/money.js';
+import { UserModel } from '../auth/auth.model.js';
 import { VehicleDefectModel } from '../driver/defect.model.js';
 import { JobPreStartModel } from '../jobs/job.model.js';
 import { VehicleChoiceModel, VehicleExpenseModel, VehicleModel } from './vehicle.model.js';
@@ -69,7 +70,7 @@ interface RawVehicle {
   year: number | null;
   odometerKm: number;
   active: boolean;
-  assignedDriverName: string | null;
+  assignedDriverId: mongoose.Types.ObjectId | null;
   registrationExpiresOn: string;
   registrationPeriodMonths: number;
   nextServiceDueOn: string | null;
@@ -148,11 +149,19 @@ export const vehicleRepository = {
 
     if (query.q) {
       const term = escapeRegex(query.q);
+      // The pairing is a user id now (5 Nov), so a search by driver name finds
+      // the drivers first and then their trucks.
+      const drivers = await UserModel.find({ name: { $regex: term, $options: 'i' } })
+        .select({ _id: 1 })
+        .limit(50)
+        .lean<Array<{ _id: mongoose.Types.ObjectId }>>();
       clauses.push({
         $or: [
           { rego: { $regex: term, $options: 'i' } },
           { label: { $regex: term, $options: 'i' } },
-          { assignedDriverName: { $regex: term, $options: 'i' } },
+          ...(drivers.length > 0
+            ? [{ assignedDriverId: { $in: drivers.map((driver) => driver._id) } }]
+            : []),
         ],
       });
     }
@@ -193,13 +202,14 @@ export const vehicleRepository = {
      * figures need every expense a vehicle has, so doing this per row is the
      * N+1 that turns a 20-truck fleet list into 41 queries.
      */
-    const [expenses, defectCounts, driversToday, checkedToday] = await Promise.all([
+    const [expenses, defectCounts, driversToday, checkedToday, pairedNames] = await Promise.all([
       VehicleExpenseModel.find({ vehicleId: { $in: ids } })
         .sort({ incurredOn: 1 })
         .lean<RawExpense[]>(),
       openDefectCounts(ids),
       driversTodayOf(ids),
       preStartedToday(ids),
+      namesOf(rows.map((row) => row.assignedDriverId)),
     ]);
 
     const byVehicle = groupByVehicle(expenses);
@@ -212,6 +222,7 @@ export const vehicleRepository = {
           defectCounts.get(row._id.toHexString()) ?? 0,
           driversToday.get(row._id.toHexString()) ?? null,
           checkedToday.has(row._id.toHexString()),
+          pairedNameOf(row, pairedNames),
         ),
       ),
       meta: {
@@ -265,7 +276,7 @@ export const vehicleRepository = {
     const row = await VehicleModel.findById(id).lean<RawVehicle>();
     if (!row) return null;
 
-    const [expenses, defects, preStartCount, driversToday, checkedToday] = await Promise.all([
+    const [expenses, defects, preStartCount, driversToday, checkedToday, pairedNames] = await Promise.all([
       VehicleExpenseModel.find({ vehicleId: row._id }).sort({ incurredOn: 1 }).lean<RawExpense[]>(),
       // By the vehicle's id, not its plate: new plates keep the history.
       VehicleDefectModel.find({ vehicleId: row._id }).sort({ occurredAt: -1 }).lean(),
@@ -274,6 +285,7 @@ export const vehicleRepository = {
       JobPreStartModel.countDocuments({ vehicleId: row._id }),
       driversTodayOf([row._id]),
       preStartedToday([row._id]),
+      namesOf([row.assignedDriverId]),
     ]);
 
     const derived = derive(expenses);
@@ -285,6 +297,7 @@ export const vehicleRepository = {
         defects.filter((defect) => defect.status !== 'resolved').length,
         driversToday.get(row._id.toHexString()) ?? null,
         checkedToday.has(row._id.toHexString()),
+        pairedNameOf(row, pairedNames),
       ),
       make: row.make,
       model: row.model,
@@ -388,22 +401,34 @@ export const vehicleRepository = {
    * a driver appearing on two trucks makes both screens lie about who is in
    * which — and the dispatch board reads this to label a run.
    */
-  async assignDriver(id: string, driverName: string | null): Promise<boolean> {
+  async assignDriver(id: string, driverId: string | null): Promise<boolean> {
     if (!mongoose.isValidObjectId(id)) return false;
+    const driver = driverId ? new mongoose.Types.ObjectId(driverId) : null;
 
-    if (driverName) {
+    if (driver) {
       await VehicleModel.updateMany(
-        { assignedDriverName: driverName, _id: { $ne: new mongoose.Types.ObjectId(id) } },
-        { $set: { assignedDriverName: null } },
+        { assignedDriverId: driver, _id: { $ne: new mongoose.Types.ObjectId(id) } },
+        { $set: { assignedDriverId: null } },
       );
     }
 
     const result = await VehicleModel.updateOne(
       { _id: new mongoose.Types.ObjectId(id) },
-      { $set: { assignedDriverName: driverName } },
+      { $set: { assignedDriverId: driver } },
     );
 
     return result.matchedCount === 1;
+  },
+
+  /** Whether `id` is an active user who holds the driver role — the only kind a truck pairs with. */
+  async isActiveDriver(id: string): Promise<boolean> {
+    if (!mongoose.isValidObjectId(id)) return false;
+    const found = await UserModel.exists({
+      _id: new mongoose.Types.ObjectId(id),
+      roles: 'driver',
+      status: 'active',
+    });
+    return found !== null;
   },
 
   /**
@@ -683,6 +708,7 @@ function toListItem(
   openDefectCount: number,
   driverToday: string | null,
   preStartToday: boolean,
+  assignedDriverName: string | null,
 ): VehicleListItem {
   return {
     id: row._id.toHexString(),
@@ -691,7 +717,8 @@ function toListItem(
     type: row.type,
     active: row.active,
     odometerKm: row.odometerKm,
-    assignedDriverName: row.assignedDriverName,
+    assignedDriverId: row.assignedDriverId ? row.assignedDriverId.toHexString() : null,
+    assignedDriverName,
     driverToday,
     preStartToday,
     costPerKm: derived.costPerKm,
@@ -729,6 +756,24 @@ async function driversTodayOf(ids: mongoose.Types.ObjectId[]): Promise<Map<strin
     .lean<Array<{ vehicleId: mongoose.Types.ObjectId; driverName: string }>>();
 
   return new Map(choices.map((choice) => [choice.vehicleId.toHexString(), choice.driverName]));
+}
+
+/** The current names of the paired drivers, in one query for the whole page. */
+async function namesOf(
+  ids: ReadonlyArray<mongoose.Types.ObjectId | null>,
+): Promise<Map<string, string>> {
+  const wanted = ids.filter((id): id is mongoose.Types.ObjectId => id !== null);
+  if (wanted.length === 0) return new Map();
+
+  const users = await UserModel.find({ _id: { $in: wanted } })
+    .select({ name: 1 })
+    .lean<Array<{ _id: mongoose.Types.ObjectId; name: string }>>();
+  return new Map(users.map((user) => [user._id.toHexString(), user.name]));
+}
+
+/** The paired driver's name, or null — also when that user has since been deleted. */
+function pairedNameOf(row: RawVehicle, names: Map<string, string>): string | null {
+  return row.assignedDriverId ? (names.get(row.assignedDriverId.toHexString()) ?? null) : null;
 }
 
 /** The vehicles (ids) with a pre-start check today (Sydney), in one query for the whole page. */

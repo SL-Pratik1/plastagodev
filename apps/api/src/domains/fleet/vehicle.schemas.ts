@@ -51,9 +51,12 @@ export const SetVehicleActiveSchema = z
   .object({ active: z.boolean() })
   .meta({ id: 'SetVehicleActive' });
 
-/** `null` unassigns. The pairing is one-to-one. */
+/**
+ * `null` unassigns. The pairing is one-to-one, and by the driver's user id
+ * (5 Nov) — it was a typed name, which broke on two drivers with one name.
+ */
 export const AssignDriverSchema = z
-  .object({ driverName: z.string().trim().max(80).nullable() })
+  .object({ driverId: ObjectIdSchema.nullable() })
   .meta({ id: 'AssignVehicleDriver' });
 
 /** W113 — booking the next service. `null` clears the booking. */

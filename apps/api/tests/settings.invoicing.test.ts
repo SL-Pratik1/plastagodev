@@ -53,12 +53,13 @@ describe('invoice templates', () => {
     accentColour: '#1a4d3a',
   };
 
-  it('creates one, deriving the id from the name', async () => {
+  // 5 Nov: a template gets a Mongo id — it used to be a slug of its name.
+  it('creates one with a database id, not one made from its name', async () => {
     const created = await settingsService.createInvoiceTemplate(newTemplate, ADMIN);
 
-    expect(created.id).toBe('metricon-invoice');
+    expect(created.id).toMatch(/^[0-9a-f]{24}$/);
     expect(created.layout).toBe('detailed');
-    expect(repo.calls.createdTemplates).toEqual(['metricon-invoice']);
+    expect(repo.calls.createdTemplates).toEqual([created.id]);
   });
 
   it('refuses a new template on an archived brand, or one that does not exist', async () => {
@@ -77,19 +78,20 @@ describe('invoice templates', () => {
     expect(repo.calls.createdTemplates).toEqual([]);
   });
 
-  it('refuses a name that cannot become an id', async () => {
-    await expect(
-      settingsService.createInvoiceTemplate({ ...newTemplate, name: '///' }, ADMIN),
-    ).rejects.toMatchObject({ status: 422, issues: [{ path: 'name' }] });
+  it('accepts a name with no letters in it — the name is no longer the id', async () => {
+    const created = await settingsService.createInvoiceTemplate({ ...newTemplate, name: '2027' }, ADMIN);
 
-    expect(repo.calls.createdTemplates).toEqual([]);
+    expect(created.id).toMatch(/^[0-9a-f]{24}$/);
   });
 
-  it('refuses a duplicate', async () => {
+  it('refuses a name another template already has, ignoring case', async () => {
     await settingsService.createInvoiceTemplate(newTemplate, ADMIN);
 
     await expect(
-      settingsService.createInvoiceTemplate(newTemplate, ADMIN),
+      settingsService.createInvoiceTemplate(
+        { ...newTemplate, name: newTemplate.name.toUpperCase() },
+        ADMIN,
+      ),
     ).rejects.toMatchObject({ status: 409 });
 
     expect(repo.calls.createdTemplates).toHaveLength(1);
@@ -97,7 +99,7 @@ describe('invoice templates', () => {
 
   it('renames and recolours one', async () => {
     const updated = await settingsService.updateInvoiceTemplate(
-      'pg-m2',
+      '6b00000000000000000000a1',
       { ...newTemplate, name: 'PlastaGo Standard', accentColour: '#0f5c7a' },
       ADMIN,
     );
@@ -119,9 +121,9 @@ describe('invoice templates', () => {
    * weeks earlier.
    */
   it('refuses to delete a template accounts still invoice on', async () => {
-    repo.assignTemplate('pg-m2', 4);
+    repo.assignTemplate('6b00000000000000000000a1', 4);
 
-    await expect(settingsService.deleteInvoiceTemplate('pg-m2', ADMIN)).rejects.toMatchObject({
+    await expect(settingsService.deleteInvoiceTemplate('6b00000000000000000000a1', ADMIN)).rejects.toMatchObject({
       status: 409,
     });
 
@@ -129,10 +131,10 @@ describe('invoice templates', () => {
   });
 
   it('deletes one nothing references', async () => {
-    await settingsService.createInvoiceTemplate(newTemplate, ADMIN);
-    await settingsService.deleteInvoiceTemplate('metricon-invoice', ADMIN);
+    const created = await settingsService.createInvoiceTemplate(newTemplate, ADMIN);
+    await settingsService.deleteInvoiceTemplate(created.id, ADMIN);
 
-    expect(repo.calls.deletedTemplates).toEqual(['metricon-invoice']);
+    expect(repo.calls.deletedTemplates).toEqual([created.id]);
   });
 
   it('404s when deleting one that does not exist', async () => {
@@ -147,10 +149,10 @@ describe('invoice templates', () => {
     ).rejects.toMatchObject({ status: 403 });
 
     await expect(
-      settingsService.updateInvoiceTemplate('pg-m2', newTemplate, OFFICE),
+      settingsService.updateInvoiceTemplate('6b00000000000000000000a1', newTemplate, OFFICE),
     ).rejects.toMatchObject({ status: 403 });
 
-    await expect(settingsService.deleteInvoiceTemplate('pg-m2', OFFICE)).rejects.toMatchObject({
+    await expect(settingsService.deleteInvoiceTemplate('6b00000000000000000000a1', OFFICE)).rejects.toMatchObject({
       status: 403,
     });
 
@@ -163,7 +165,7 @@ describe('invoice templates', () => {
 
 describe('resolving which template an invoice prints on', () => {
   it('uses the one the account names', async () => {
-    await settingsService.createInvoiceTemplate(
+    const created = await settingsService.createInvoiceTemplate(
       {
         name: 'Clarendon Invoice',
         brandId: BRAND.plastago,
@@ -174,8 +176,8 @@ describe('resolving which template an invoice prints on', () => {
       ADMIN,
     );
 
-    const resolved = await repo.repository.resolveTemplateFor('clarendon-invoice', BRAND.plastago);
-    expect(resolved?.id).toBe('clarendon-invoice');
+    const resolved = await repo.repository.resolveTemplateFor(created.id, BRAND.plastago);
+    expect(resolved?.id).toBe(created.id);
   });
 
   /*

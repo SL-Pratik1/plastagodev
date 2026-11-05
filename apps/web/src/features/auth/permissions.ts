@@ -398,6 +398,24 @@ export function can(role: Role, capability: Capability): boolean {
 }
 
 /**
+ * Another role this person holds that DOES grant `capability`, when the role
+ * they are acting as does not. Null when no switch is needed, or none would help.
+ *
+ * Matt, 5 Nov: an allocator who also drives opened the driver app, was acting
+ * as Allocator, and was sent back to the console — so he could never choose a
+ * truck. `roles` is what THIS session may use (a code-only session holds no
+ * office role), so anything returned here is a role the server will accept on
+ * `POST /auth/active-role`. In `roles` order, so the usual role comes first.
+ */
+export function heldRoleFor(
+  user: { role: Role; roles: readonly Role[] },
+  capability: Capability,
+): Role | null {
+  if (can(user.role, capability)) return null;
+  return user.roles.find((held) => held !== user.role && can(held, capability)) ?? null;
+}
+
+/**
  * Where a role lands after sign-in.
  *
  * Office and admin roles land on the console, customer roles on the portal.

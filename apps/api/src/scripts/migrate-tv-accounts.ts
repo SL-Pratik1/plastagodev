@@ -28,7 +28,6 @@ import { accountService } from '../domains/accounts/account.service.js';
 import { migrateBrands } from '../domains/brands/brand.migration.js';
 import { settingsRepository } from '../domains/settings/settings.repository.js';
 import { ensureBrand } from '../domains/brands/brand.seed.js';
-import { DEFAULT_RATE_CARD_ID } from '@plastago/shared';
 import { assertTargetMatchesConnection, parseMigrationCli } from './transvirtual/cli.js';
 import { MigrationReport } from './transvirtual/report.js';
 import { assertColumns, readGridDump } from './transvirtual/source-reader.js';
@@ -64,11 +63,10 @@ async function main(): Promise<void> {
       `Zone "${DEFAULT_ZONE_SLUG}" does not exist yet — run migrate-tv-reference-data.ts first.`,
     );
   }
-  const defaultRateCard = await settingsRepository.findRateCard(DEFAULT_RATE_CARD_ID);
-  if (!defaultRateCard) {
-    throw new Error(
-      `Rate card "${DEFAULT_RATE_CARD_ID}" does not exist yet — run migrate-tv-reference-data.ts first.`,
-    );
+  // The fallback card, marked on its record since 5 Nov (it was the id `default`).
+  const defaultRateCardId = await settingsRepository.defaultRateCardId();
+  if (!defaultRateCardId) {
+    throw new Error('There is no default rate card yet — run migrate-tv-reference-data.ts first.');
   }
 
   const rows = readGridDump(join(inputDir, 'customers.json'));
@@ -122,7 +120,7 @@ async function main(): Promise<void> {
             abn,
             accountType: 'builder',
             brandId: await ensureBrand('PlastaGo'),
-            rateCardId: DEFAULT_RATE_CARD_ID,
+            rateCardId: defaultRateCardId,
             poPolicy: 'not-required',
             captureMode: 'area-only',
             paymentTermsDays: 7,

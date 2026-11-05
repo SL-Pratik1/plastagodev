@@ -15,7 +15,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 let created: Array<Record<string, unknown>> = [];
 let updated: Array<Record<string, unknown>> = [];
 let expenses: Array<Record<string, unknown>> = [];
-let assignments: Array<{ id: string; driverName: string | null }> = [];
+let assignments: Array<{ id: string; driverId: string | null }> = [];
 let activeChanges: Array<{ id: string; active: boolean }> = [];
 let renewals: Array<{
   id: string;
@@ -64,10 +64,11 @@ vi.mock('../src/domains/fleet/vehicle.repository.js', () => ({
       activeChanges.push({ id, active });
       return Promise.resolve(true);
     },
-    assignDriver: (id: string, driverName: string | null) => {
-      assignments.push({ id, driverName });
+    assignDriver: (id: string, driverId: string | null) => {
+      assignments.push({ id, driverId });
       return Promise.resolve(true);
     },
+    isActiveDriver: (id: string) => Promise.resolve(id === TROY),
     addExpense: (input: Record<string, unknown>) => {
       expenses.push(input);
       return Promise.resolve();
@@ -121,6 +122,8 @@ const DRIVER = {
 };
 
 const ID = 'a'.repeat(24);
+/** A driver's user id — the truck pairs with this, not a name (5 Nov). */
+const TROY = 'b'.repeat(24);
 
 function vehicle(overrides: Record<string, unknown> = {}) {
   return {
@@ -130,6 +133,7 @@ function vehicle(overrides: Record<string, unknown> = {}) {
     type: 'crane-truck',
     active: true,
     odometerKm: 184_320,
+    assignedDriverId: TROY,
     assignedDriverName: 'Troy Holm',
     costPerKm: '0.42',
     lastServiceOn: '2026-06-01',
@@ -381,16 +385,16 @@ describe('taking a truck off the road', () => {
    * the dispatch board while the truck sits in a workshop.
    */
   it('clears the driver when a vehicle goes out of service', async () => {
-    stored = vehicle({ active: true, assignedDriverName: 'Troy Holm' });
+    stored = vehicle({ active: true, assignedDriverId: TROY });
 
     await vehicleService.setActive(ID, false, OPERATIONS);
 
-    expect(assignments[0]).toEqual({ id: ID, driverName: null });
+    expect(assignments[0]).toEqual({ id: ID, driverId: null });
     expect(activeChanges[0]).toEqual({ id: ID, active: false });
   });
 
   it('does not try to clear a driver that is not there', async () => {
-    stored = vehicle({ active: true, assignedDriverName: null });
+    stored = vehicle({ active: true, assignedDriverId: null, assignedDriverName: null });
 
     await vehicleService.setActive(ID, false, OPERATIONS);
 
@@ -410,7 +414,7 @@ describe('taking a truck off the road', () => {
   it('refuses to assign a driver to an out-of-service vehicle', async () => {
     stored = vehicle({ active: false });
 
-    await expect(vehicleService.assignDriver(ID, 'Troy Holm', OPERATIONS)).rejects.toMatchObject({
+    await expect(vehicleService.assignDriver(ID, TROY, OPERATIONS)).rejects.toMatchObject({
       status: 409,
     });
     expect(assignments).toHaveLength(0);
@@ -420,7 +424,26 @@ describe('taking a truck off the road', () => {
     stored = vehicle({ active: false });
 
     await expect(vehicleService.assignDriver(ID, null, OPERATIONS)).resolves.toBeDefined();
-    expect(assignments[0]?.driverName).toBeNull();
+    expect(assignments[0]?.driverId).toBeNull();
+  });
+});
+
+describe('pairing a driver (by user id, 5 Nov)', () => {
+  it('pairs an active driver by their id', async () => {
+    stored = vehicle({ active: true, assignedDriverId: null, assignedDriverName: null });
+
+    await vehicleService.assignDriver(ID, TROY, OPERATIONS);
+
+    expect(assignments).toEqual([{ id: ID, driverId: TROY }]);
+  });
+
+  it('refuses somebody who is not an active driver, naming the field', async () => {
+    stored = vehicle({ active: true });
+
+    await expect(
+      vehicleService.assignDriver(ID, 'e'.repeat(24), OPERATIONS),
+    ).rejects.toMatchObject({ status: 422, issues: [{ path: 'driverId' }] });
+    expect(assignments).toHaveLength(0);
   });
 });
 

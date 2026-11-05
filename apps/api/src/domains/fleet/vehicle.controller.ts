@@ -99,7 +99,7 @@ export const vehicleController = {
     res.json(
       await vehicleService.assignDriver(
         req.validated.params.id,
-        req.validated.body.driverName,
+        req.validated.body.driverId,
         callerFrom(req),
       ),
     );

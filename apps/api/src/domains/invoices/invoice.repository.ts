@@ -574,7 +574,9 @@ export const invoiceRepository = {
       {
         $set: {
           pdfKey: input.pdfKey,
-          templateId: input.templateId,
+          templateId: mongoose.isValidObjectId(input.templateId)
+            ? new mongoose.Types.ObjectId(input.templateId)
+            : null,
           // Frozen copy — see the note on the model.
           templateName: input.templateName,
           pdfRenderedAt: new Date(),

@@ -7,7 +7,6 @@ import {
   type BrandWriteInput,
 } from '@plastago/shared';
 import {
-  Alert,
   Badge,
   Button,
   Card,
@@ -36,7 +35,7 @@ import {
   Trash2Icon,
   UploadIcon,
 } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { Controller, useForm, useWatch } from 'react-hook-form';
 import { usePreviewCertificate } from '@/features/reports/queries';
 import { describeError } from '@/lib/error-message';
@@ -268,7 +267,10 @@ export function BrandsSection() {
             setEditing(null);
           }}
           onCreated={(created) => {
-            // Straight on to the images, which need the brand to exist first.
+            /*
+             * Only when an image did NOT upload: the brand is saved, so its own
+             * window — where each image uploads on its own — takes the retry.
+             */
             setEditing(created.id);
           }}
         />
@@ -291,6 +293,15 @@ export function BrandsSection() {
 
 /* ── The form ────────────────────────────────────────────────────────────── */
 
+/**
+ * A new brand's payment wording, as real text rather than a placeholder.
+ *
+ * ⚠️ It was the placeholder: grey text in an empty box reads as filled in, so a
+ * brand was saved believing its invoices said this — and they printed nothing.
+ */
+const STANDARD_PAYMENT_WORDING =
+  'Payment due within {days} days of the invoice date. Please quote the invoice number as your reference.';
+
 const EMPTY: BrandWriteInput = {
   name: '',
   companyName: '',
@@ -301,7 +312,7 @@ const EMPTY: BrandWriteInput = {
   colour: '#1a4d3a',
   invoicePrefix: '',
   paymentTermsDays: 7,
-  paymentTermsText: '',
+  paymentTermsText: STANDARD_PAYMENT_WORDING,
   footerText: '',
   bankAccountName: '',
   bankBsb: '',
@@ -342,6 +353,9 @@ function BrandFormDialog({ brand, onClose, onCreated }: BrandFormDialogProps) {
   const toast = useToast();
   const create = useCreateBrand();
   const update = useUpdateBrand();
+  const upload = useUploadBrandImage();
+  /** Images picked while ADDING — held here until the brand exists to take them. */
+  const [pending, setPending] = useState<PendingImages>(NO_PENDING);
 
   const {
     register,
@@ -362,20 +376,44 @@ function BrandFormDialog({ brand, onClose, onCreated }: BrandFormDialogProps) {
   // The standard outcome wording is written in the brand's name, as it is typed.
   const name = useWatch({ control, name: 'name' });
 
+  /** Adding only — an existing brand's images upload on their own, in `BrandImageField`. */
+  const choosePending = async (slot: BrandImageSlot, file: File) => {
+    const problem = imageProblem(file);
+    if (problem) {
+      toast.error(problem.title, problem.detail);
+      return;
+    }
+    try {
+      const previewUrl = await readAsDataUrl(file);
+      setPending((current) => ({ ...current, [slot]: { file, previewUrl } }));
+      // Choosing the badge is choosing to print it. The switch below turns it off.
+      if (slot === 'gbca-badge') setValue('showGbcaBadge', true, { shouldDirty: true });
+    } catch {
+      toast.error('That image could not be read', 'Choose it again, or try another file.');
+    }
+  };
+
+  const dropPending = (slot: BrandImageSlot) => {
+    setPending((current) => ({ ...current, [slot]: null }));
+    // No badge, nothing to print — the server would refuse the switch on.
+    if (slot === 'gbca-badge') setValue('showGbcaBadge', false, { shouldDirty: true });
+  };
+
   const onSubmit = async (values: BrandWrite) => {
+    let created: Brand;
     try {
       if (brand) {
         await update.mutateAsync({ id: brand.id, input: values });
         toast.success(`${values.name} saved`, 'The next invoice and certificate will use it.');
         onClose();
-      } else {
-        const created = await create.mutateAsync(values);
-        toast.success(
-          `${created.name} added`,
-          'Now add its logo and, if it has one, the GBCA badge.',
-        );
-        onCreated(created);
+        return;
       }
+      /*
+       * Created with the badge OFF: the server refuses it on before the image
+       * exists, and the image cannot exist before the brand does. It is turned
+       * on below, once the badge has landed.
+       */
+      created = await create.mutateAsync({ ...values, showGbcaBadge: false });
     } catch (caught) {
       // Field errors land on their fields — a name or prefix clash is server-only.
       if (isServiceError(caught) && Object.keys(caught.fieldErrors).length > 0) {
@@ -386,8 +424,51 @@ function BrandFormDialog({ brand, onClose, onCreated }: BrandFormDialogProps) {
       }
       const described = describeError(caught);
       toast.error(described.title, described.detail);
+      return;
     }
+
+    /*
+     * ⚠️ From here the brand EXISTS. Nothing below may report "not added" —
+     * a retry of the whole form would trip over its own name and prefix.
+     */
+    const failed: BrandImageSlot[] = [];
+    for (const slot of IMAGE_SLOTS) {
+      const image = pending[slot];
+      if (!image) continue;
+      try {
+        await upload.mutateAsync({ id: created.id, slot, file: image.file });
+      } catch {
+        failed.push(slot);
+      }
+    }
+
+    let badgeSwitchFailed = false;
+    if (values.showGbcaBadge && pending['gbca-badge'] && !failed.includes('gbca-badge')) {
+      try {
+        await update.mutateAsync({ id: created.id, input: values });
+      } catch {
+        badgeSwitchFailed = true;
+      }
+    }
+
+    if (failed.length === 0 && !badgeSwitchFailed) {
+      toast.success(`${created.name} added`, 'The next invoice and certificate will use it.');
+      onClose();
+      return;
+    }
+
+    const nouns = failed.map((slot) => IMAGE_COPY[slot].noun);
+    toast.warning(
+      `${created.name} added — but not everything saved`,
+      nouns.length > 0
+        ? `The ${nouns.join(' and ')} did not upload. Upload ${nouns.length === 1 ? 'it' : 'them'} again here.`
+        : 'The GBCA badge did not switch on. Switch it on here and save.',
+    );
+    onCreated(created);
   };
+
+  // An existing brand's badge is uploaded; a new one's is only chosen so far.
+  const hasBadge = brand ? brand.gbcaBadgeUrl !== null : pending['gbca-badge'] !== null;
 
   return (
     <Dialog
@@ -421,20 +502,30 @@ function BrandFormDialog({ brand, onClose, onCreated }: BrandFormDialogProps) {
     >
       <div className="space-y-6 py-2">
         {/*
-          The images first, and only once the brand exists: they upload on their
-          own, straight to storage, and take effect the moment they land — they
-          do not wait for "Save changes".
+          The images first. An existing brand's upload on their own, straight to
+          storage, and take effect the moment they land — they do not wait for
+          "Save changes". A NEW brand's are only chosen here, and upload when
+          "Add brand" has made somewhere to put them.
         */}
-        {brand ? (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <BrandImageField brand={brand} slot="logo" />
-            <BrandImageField brand={brand} slot="gbca-badge" />
-          </div>
-        ) : (
-          <Alert variant="info" title="Logo and GBCA badge come next">
-            Add the brand first, then upload its images in the same window.
-          </Alert>
-        )}
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          {brand
+            ? IMAGE_SLOTS.map((slot) => <BrandImageField key={slot} brand={brand} slot={slot} />)
+            : IMAGE_SLOTS.map((slot) => (
+                <ImageSlotBox
+                  key={slot}
+                  title={IMAGE_COPY[slot].title}
+                  alt={`The chosen ${IMAGE_COPY[slot].noun}`}
+                  url={pending[slot]?.previewUrl ?? null}
+                  empty={IMAGE_COPY[slot].emptyNew}
+                  note="Uploads when you add the brand."
+                  disabled={isSubmitting}
+                  onChoose={(file) => void choosePending(slot, file)}
+                  onRemove={() => {
+                    dropPending(slot);
+                  }}
+                />
+              ))}
+        </div>
 
         <form
           id="brand-form"
@@ -574,7 +665,7 @@ function BrandFormDialog({ brand, onClose, onCreated }: BrandFormDialogProps) {
                   {...aria}
                   rows={2}
                   {...register('paymentTermsText')}
-                  placeholder="Payment due within {days} days of the invoice date. Please quote the invoice number as your reference."
+                  placeholder="Left blank, the invoice prints no payment wording."
                 />
               )}
             </Field>
@@ -629,16 +720,16 @@ function BrandFormDialog({ brand, onClose, onCreated }: BrandFormDialogProps) {
                   <Switch
                     id="brand-gbca"
                     checked={field.value}
-                    disabled={!brand?.gbcaBadgeUrl && !field.value}
+                    disabled={!hasBadge && !field.value}
                     onCheckedChange={field.onChange}
                     aria-label="Show the GBCA member badge"
                   />
                   <label htmlFor="brand-gbca" className="text-sm">
                     Show the GBCA badge on invoices and certificates
                     <span className="block text-xs text-muted-foreground">
-                      {brand?.gbcaBadgeUrl
-                        ? 'Prints the badge uploaded above.'
-                        : 'Upload this year’s badge above first.'}
+                      {hasBadge
+                        ? `Prints the badge ${brand ? 'uploaded' : 'chosen'} above.`
+                        : `${brand ? 'Upload' : 'Choose'} this year’s badge above first.`}
                     </span>
                   </label>
                 </div>
@@ -690,13 +781,27 @@ function BrandFormDialog({ brand, onClose, onCreated }: BrandFormDialogProps) {
 
 /* ── The two images ──────────────────────────────────────────────────────── */
 
+const IMAGE_SLOTS: readonly BrandImageSlot[] = ['logo', 'gbca-badge'];
+
 const IMAGE_COPY: Record<
   BrandImageSlot,
-  { title: string; empty: string; removeTitle: string; removeBody: string; done: string }
+  {
+    title: string;
+    /** In a sentence — "The logo and GBCA badge did not upload." */
+    noun: string;
+    empty: string;
+    /** While adding, nothing is uploaded yet — only chosen. */
+    emptyNew: string;
+    removeTitle: string;
+    removeBody: string;
+    done: string;
+  }
 > = {
   logo: {
     title: 'Logo',
+    noun: 'logo',
     empty: 'No logo — documents print the company name instead.',
+    emptyNew: 'Optional. Without one, documents print the company name.',
     removeTitle: 'Remove the logo?',
     removeBody:
       'Invoices and certificates will print the company name as text. Documents already sent keep the logo they were drawn with.',
@@ -704,7 +809,9 @@ const IMAGE_COPY: Record<
   },
   'gbca-badge': {
     title: 'GBCA badge',
+    noun: 'GBCA badge',
     empty: 'No badge uploaded. Upload this year’s, then switch it on below.',
+    emptyNew: 'Optional. Only if this brand is a GBCA member.',
     removeTitle: 'Remove the GBCA badge?',
     removeBody:
       'The badge will be switched off and no longer printed. Documents already sent keep it.',
@@ -712,33 +819,163 @@ const IMAGE_COPY: Record<
   },
 };
 
+/** A picked image, held in the browser until the brand exists to upload it to. */
+interface PendingImage {
+  file: File;
+  /** A data URL: nothing to revoke, and the file is at most 2 MB. */
+  previewUrl: string;
+}
+
+type PendingImages = Record<BrandImageSlot, PendingImage | null>;
+
+const NO_PENDING: PendingImages = { logo: null, 'gbca-badge': null };
+
 /**
- * One image slot — upload, replace, remove.
+ * Why a file cannot go on a document, or null.
+ *
+ * Checked here as well as on the server, so the message comes at the button.
+ * PNG or JPEG only, because the PDF renderer embeds those two and nothing else.
+ */
+function imageProblem(file: File): { title: string; detail: string } | null {
+  if (!['image/png', 'image/jpeg', 'image/jpg'].includes(file.type)) {
+    return { title: 'That file type cannot be printed', detail: 'Use a PNG or a JPEG.' };
+  }
+  if (file.size > 2 * 1024 * 1024) {
+    return {
+      title: 'That image is too large',
+      detail: 'Keep it under 2 MB — it goes on every document.',
+    };
+  }
+  return null;
+}
+
+function readAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('The image could not be read'));
+    };
+    reader.onerror = () => {
+      reject(reader.error ?? new Error('The image could not be read'));
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+interface ImageSlotBoxProps {
+  title: string;
+  alt: string;
+  /** What shows in the box — null for the empty icon. */
+  url: string | null;
+  empty: string;
+  /** When the image takes effect — "Saves at once." or "Uploads when you add the brand." */
+  note: string;
+  disabled?: boolean;
+  uploading?: boolean;
+  removing?: boolean;
+  onChoose: (file: File) => void;
+  onRemove: () => void;
+  /** Drawn inside the box — the remove confirmation, so it never takes a grid cell. */
+  children?: ReactNode;
+}
+
+/** One image slot as drawn — the same box whether the brand is new or saved. */
+function ImageSlotBox({
+  title,
+  alt,
+  url,
+  empty,
+  note,
+  disabled = false,
+  uploading = false,
+  removing = false,
+  onChoose,
+  onRemove,
+  children,
+}: ImageSlotBoxProps) {
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  return (
+    <div className="flex items-center gap-3 rounded-lg border border-border p-3">
+      <span className="flex size-20 shrink-0 items-center justify-center rounded-md border border-border bg-muted/30 p-1.5">
+        {url === null ? (
+          <ImageIcon className="size-7 text-muted-foreground/50" aria-hidden />
+        ) : (
+          <img src={url} alt={alt} className="max-h-full max-w-full object-contain" />
+        )}
+      </span>
+
+      <span className="flex min-w-0 flex-col gap-1.5">
+        <span className="text-sm font-medium">{title}</span>
+        {url === null && <span className="text-xs text-muted-foreground">{empty}</span>}
+        <span className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={disabled || uploading}
+            onClick={() => {
+              inputRef.current?.click();
+            }}
+          >
+            {uploading ? <Spinner className="text-current" /> : <UploadIcon aria-hidden />}
+            {url === null ? 'Upload' : 'Replace'}
+          </Button>
+          {url !== null && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={disabled || removing}
+              onClick={onRemove}
+            >
+              <Trash2Icon aria-hidden />
+              Remove
+            </Button>
+          )}
+        </span>
+        <span className="text-xs text-muted-foreground">PNG or JPEG, up to 2 MB. {note}</span>
+      </span>
+
+      <input
+        ref={inputRef}
+        type="file"
+        accept="image/png,image/jpeg"
+        className="sr-only"
+        aria-label={`Choose the ${title.toLowerCase()} file`}
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          // Cleared so picking the SAME file again still fires a change.
+          event.target.value = '';
+          if (file) onChoose(file);
+        }}
+      />
+
+      {children}
+    </div>
+  );
+}
+
+/**
+ * A SAVED brand's image slot — upload, replace, remove.
  *
  * ⚠️ Does NOT save with the form: the bytes go straight to storage and the
  * brand changes the moment they land, so a Cancel on the form cannot undo it —
- * and the copy says so rather than implying otherwise. PNG or JPEG only,
- * because the PDF renderer embeds those two and nothing else.
+ * and the copy says so rather than implying otherwise.
  */
 function BrandImageField({ brand, slot }: { brand: Brand; slot: BrandImageSlot }) {
   const toast = useToast();
   const upload = useUploadBrandImage();
   const remove = useRemoveBrandImage();
-  const inputRef = useRef<HTMLInputElement>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const copy = IMAGE_COPY[slot];
   const url = slot === 'logo' ? brand.logoUrl : brand.gbcaBadgeUrl;
 
-  const choose = async (file: File | undefined) => {
-    if (!file) return;
-
-    // Checked here as well as on the server, so the message comes at the button.
-    if (!['image/png', 'image/jpeg', 'image/jpg'].includes(file.type)) {
-      toast.error('That file type cannot be printed', 'Use a PNG or a JPEG.');
-      return;
-    }
-    if (file.size > 2 * 1024 * 1024) {
-      toast.error('That image is too large', 'Keep it under 2 MB — it goes on every document.');
+  const choose = async (file: File) => {
+    const problem = imageProblem(file);
+    if (problem) {
+      toast.error(problem.title, problem.detail);
       return;
     }
 
@@ -763,69 +1000,19 @@ function BrandImageField({ brand, slot }: { brand: Brand; slot: BrandImageSlot }
   };
 
   return (
-    <div className="flex items-center gap-3 rounded-lg border border-border p-3">
-      <span className="flex size-20 shrink-0 items-center justify-center rounded-md border border-border bg-muted/30 p-1.5">
-        {url === null ? (
-          <ImageIcon className="size-7 text-muted-foreground/50" aria-hidden />
-        ) : (
-          <img
-            src={url}
-            alt={`${brand.name} ${copy.title.toLowerCase()} as it prints`}
-            className="max-h-full max-w-full object-contain"
-          />
-        )}
-      </span>
-
-      <span className="flex min-w-0 flex-col gap-1.5">
-        <span className="text-sm font-medium">{copy.title}</span>
-        {url === null && <span className="text-xs text-muted-foreground">{copy.empty}</span>}
-        <span className="flex flex-wrap gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={upload.isPending}
-            onClick={() => {
-              inputRef.current?.click();
-            }}
-          >
-            {upload.isPending ? <Spinner className="text-current" /> : <UploadIcon aria-hidden />}
-            {url === null ? 'Upload' : 'Replace'}
-          </Button>
-          {url !== null && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={remove.isPending}
-              onClick={() => {
-                setConfirmRemove(true);
-              }}
-            >
-              <Trash2Icon aria-hidden />
-              Remove
-            </Button>
-          )}
-        </span>
-        <span className="text-xs text-muted-foreground">
-          PNG or JPEG, up to 2 MB. Saves at once.
-        </span>
-      </span>
-
-      <input
-        ref={inputRef}
-        type="file"
-        accept="image/png,image/jpeg"
-        className="sr-only"
-        aria-label={`Choose the ${copy.title.toLowerCase()} file`}
-        onChange={(event) => {
-          const file = event.target.files?.[0];
-          // Cleared so picking the SAME file again still fires a change.
-          event.target.value = '';
-          void choose(file);
-        }}
-      />
-
+    <ImageSlotBox
+      title={copy.title}
+      alt={`${brand.name} ${copy.noun} as it prints`}
+      url={url}
+      empty={copy.empty}
+      note="Saves at once."
+      uploading={upload.isPending}
+      removing={remove.isPending}
+      onChoose={(file) => void choose(file)}
+      onRemove={() => {
+        setConfirmRemove(true);
+      }}
+    >
       <ConfirmDialog
         open={confirmRemove}
         onCancel={() => {
@@ -834,10 +1021,10 @@ function BrandImageField({ brand, slot }: { brand: Brand; slot: BrandImageSlot }
         onConfirm={() => void submitRemove()}
         title={copy.removeTitle}
         description={copy.removeBody}
-        confirmLabel={`Remove ${copy.title.toLowerCase()}`}
+        confirmLabel={`Remove ${copy.noun}`}
         tone="destructive"
         pending={remove.isPending}
       />
-    </div>
+    </ImageSlotBox>
   );
 }

@@ -336,8 +336,8 @@ export function createFakeDriverRepository(driverId: string) {
     },
 
     repository: {
-      findAssignedVehicle(driverName: string) {
-        if (driverName.trim().length === 0 || !assignedVehicle) return Promise.resolve(null);
+      findAssignedVehicle(driverId: string) {
+        if (driverId.trim().length === 0 || !assignedVehicle) return Promise.resolve(null);
         return Promise.resolve({
           id: assignedVehicle.id ?? objectId(assignedVehicle.rego).toHexString(),
           rego: assignedVehicle.rego,

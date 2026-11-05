@@ -38,7 +38,7 @@ const BRANDING: Letterhead = {
 
 function template(overrides: Partial<InvoiceTemplate> = {}): InvoiceTemplate {
   return {
-    id: 'pg-m2',
+    id: '6b00000000000000000000a1',
     name: 'PlastaGo Recycling Invoice (m²)',
     brandId: BRAND.plastago,
     showsWeight: false,

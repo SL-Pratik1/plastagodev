@@ -140,16 +140,18 @@ export const SettingsModel = model('Settings', settingsSchema);
  */
 const rateCardSchema = new Schema(
   {
-    /**
-     * The slug the contract uses — `clarendon-domaine`, `tier-1`.
-     *
-     * ⚠️ No `enum`. Rate cards are business data an administrator adds; a
-     * compile-time list here is what previously made "add a card for a new
-     * builder" impossible even once the UI offered it. `RateCardIdSchema`
-     * validates the shape on the way in.
+    /*
+     * An ordinary Mongo `_id` since 5 Nov. It was a typed slug (`tier-1`) that
+     * accounts, zone rates and jobs linked to as text — `migrateRateCardIds`
+     * converted them all.
      */
-    _id: { type: String },
     label: { type: String, required: true, trim: true },
+    /**
+     * The card every other card falls back to when it has no rate for a zone,
+     * and the one that can never be deleted. Was "the card whose id is
+     * `default`"; one card at most carries it (partial unique index below).
+     */
+    isDefault: { type: Boolean, required: true, default: false },
 
     /**
      * When the card itself came into use, and when the relationship ended.
@@ -162,7 +164,13 @@ const rateCardSchema = new Schema(
     effectiveFrom: { type: Date, required: true },
     effectiveTo: { type: Date, default: null },
   },
-  { collection: RATE_CARDS_COLLECTION, timestamps: true, versionKey: false, _id: false },
+  { collection: RATE_CARDS_COLLECTION, timestamps: true, versionKey: false },
+);
+
+/** At most one fallback card. */
+rateCardSchema.index(
+  { isDefault: 1 },
+  { unique: true, partialFilterExpression: { isDefault: true }, name: 'one_default_card' },
 );
 
 export const RateCardModel = model('RateCard', rateCardSchema);
@@ -261,7 +269,8 @@ export const ZoneModel = model('Zone', zoneSchema);
 const zoneRateSchema = new Schema(
   {
     /** REFERENCE → `ratecards._id`. */
-    rateCardId: { type: String, required: true, ref: 'RateCard' },
+    /** REFERENCE → `ratecards._id` (an ObjectId since 5 Nov; it was the card's slug). */
+    rateCardId: { type: Schema.Types.ObjectId, required: true, ref: 'RateCard' },
     /**
      * REFERENCE → `zones._id`.
      *
@@ -382,7 +391,12 @@ export const FreightItemPriceModel = model('FreightItemPrice', freightItemPriceS
  */
 const additionalServiceSchema = new Schema(
   {
-    _id: { type: String },
+    /**
+     * The charge's business code — `futile-pickup`, `contamination` — which job
+     * charges and the driver app name. It WAS the `_id`; since 5 Nov the record
+     * has an ordinary Mongo id and the code is a unique field of its own.
+     */
+    code: { type: String, required: true, trim: true },
     label: { type: String, required: true, trim: true },
     kind: { type: String, required: true, enum: ['fixed', 'percentage'] },
     /**
@@ -399,9 +413,10 @@ const additionalServiceSchema = new Schema(
     collection: ADDITIONAL_SERVICES_COLLECTION,
     timestamps: true,
     versionKey: false,
-    _id: false,
   },
 );
+
+additionalServiceSchema.index({ code: 1 }, { unique: true, name: 'service_code_unique' });
 
 export const AdditionalServiceModel = model('AdditionalService', additionalServiceSchema);
 
@@ -436,7 +451,7 @@ export const AdditionalServiceModel = model('AdditionalService', additionalServi
  */
 const invoiceTemplateSchema = new Schema(
   {
-    _id: { type: String },
+    /* An ordinary Mongo `_id` since 5 Nov — it was a slug made from the name. */
     name: { type: String, required: true, trim: true },
     /** REFERENCE → `brands._id`. Whose letterhead the template prints. */
     brandId: { type: Schema.Types.ObjectId, required: true, ref: 'Brand' },
@@ -451,7 +466,6 @@ const invoiceTemplateSchema = new Schema(
     collection: INVOICE_TEMPLATES_COLLECTION,
     timestamps: true,
     versionKey: false,
-    _id: false,
   },
 );
 

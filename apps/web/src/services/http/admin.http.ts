@@ -654,8 +654,8 @@ export function createHttpVehicleService(api: ApiClient): VehicleService {
 
     setActive: (id: string, active: boolean) => mutate(`${base}/${id}/active`, { active }),
 
-    assignDriver: (id: string, driverName: string | null) =>
-      mutate(`${base}/${id}/driver`, { driverName }),
+    assignDriver: (id: string, driverId: string | null) =>
+      mutate(`${base}/${id}/driver`, { driverId }),
 
     addExpense: (id: string, draft: VehicleExpenseDraft) => mutate(`${base}/${id}/expenses`, draft),
 

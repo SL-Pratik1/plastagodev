@@ -1,4 +1,4 @@
-import { DEFAULT_RATE_CARD_ID, PROTECTED_SERVICE_CODES } from '@plastago/shared';
+import { PROTECTED_SERVICE_CODES } from '@plastago/shared';
 import type {
   AdditionalServiceCreate,
   AdditionalServiceSetting,
@@ -188,15 +188,13 @@ export const settingsService = {
   ): Promise<InvoiceTemplate> {
     assertWriter(caller);
 
-    const id = slugify(input.name);
-    if (id === '') {
-      throw AppError.validation('That name cannot be turned into an id', [
-        { path: 'name', message: 'Use at least one letter or digit' },
-      ]);
-    }
-
-    if (await settingsRepository.findInvoiceTemplate(id)) {
-      throw AppError.conflict(`A template with the id "${id}" already exists`);
+    /*
+     * The name is no longer the id (5 Nov — Mongo gives the template one), but
+     * two templates with one name would still be impossible to tell apart on
+     * the customer screen, so the name stays unique.
+     */
+    if (await settingsRepository.findInvoiceTemplateByName(input.name)) {
+      throw AppError.conflict(`A template called "${input.name}" already exists`);
     }
 
     // A new template only on a brand still trading — the same rule as a new customer.
@@ -207,7 +205,7 @@ export const settingsService = {
       ]);
     }
 
-    await settingsRepository.createInvoiceTemplate(id, input);
+    const id = await settingsRepository.createInvoiceTemplate(input);
     log.info({ templateId: id, layout: input.layout }, 'invoice template created');
 
     return findTemplateOrThrow(id);
@@ -578,29 +576,23 @@ export const settingsService = {
   /**
    * A new rate card, with its opening schedule.
    *
-   * The id is derived from the label when the caller does not supply one, which
-   * is what the form does — an administrator naming "Metricon Homes" should not
-   * also have to invent `metricon-homes`.
+   * Mongo gives it its id (5 Nov) — nothing is derived from the label any
+   * more, and nothing links to a card by its name.
    */
   async createRateCard(input: RateCardCreate, caller: Caller): Promise<RateCardSummary> {
     assertWriter(caller);
     await assertPricesEveryZone(input.zones);
 
-    const id = input.id ?? slugify(input.label);
-    if (id === '') {
-      throw AppError.validation('That name cannot be turned into an id', [
-        { path: 'label', message: 'Use at least one letter or digit' },
-      ]);
+    /*
+     * Two cards with one name could not be told apart on a customer — the
+     * pickers list cards by name — so the name stays unique, as it was while
+     * it was also the id. 409: well-formed, but it clashes with what exists.
+     */
+    if (await settingsRepository.findRateCardByLabel(input.label)) {
+      throw AppError.conflict(`A rate card called "${input.label}" already exists`);
     }
 
-    if (await settingsRepository.findRateCard(id)) {
-      // 409 rather than 422: the request is well-formed, it just lost a race
-      // with a card that already exists.
-      throw AppError.conflict(`A rate card with the id "${id}" already exists`);
-    }
-
-    await settingsRepository.createRateCard({
-      id,
+    const id = await settingsRepository.createRateCard({
       label: input.label,
       effectiveFrom: input.effectiveFrom,
       zones: input.zones,
@@ -694,9 +686,9 @@ export const settingsService = {
    */
   async deleteRateCard(id: string, caller: Caller): Promise<void> {
     assertWriter(caller);
-    await assertCardExists(id);
+    const card = await assertCardExists(id);
 
-    if (id === DEFAULT_RATE_CARD_ID) {
+    if (card.isDefault) {
       throw AppError.conflict(
         'The default card cannot be deleted — every other card falls back to it when a zone has no rate',
       );
@@ -1127,10 +1119,12 @@ async function assertPricesEveryZone(rates: readonly ZoneRateInput[]): Promise<v
   }
 }
 
-async function assertCardExists(id: string): Promise<void> {
-  if (!(await settingsRepository.findRateCard(id))) {
-    throw AppError.notFound(`No rate card is configured for "${id}"`);
-  }
+async function assertCardExists(
+  id: string,
+): Promise<NonNullable<Awaited<ReturnType<typeof settingsRepository.findRateCard>>>> {
+  const card = await settingsRepository.findRateCard(id);
+  if (!card) throw AppError.notFound('That rate card does not exist — it may have been deleted');
+  return card;
 }
 
 /**

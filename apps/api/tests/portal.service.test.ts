@@ -63,7 +63,7 @@ const ACCOUNT = {
   id: 'acc0000000000000000000a1',
   name: 'Clarendon Homes',
   code: 'CLA001',
-  rateCardId: 'clarendon-domaine',
+  rateCardId: '6a000000000000000000c1d0',
   // The fake PlastaGo brand (2 Nov) — its prefix is what the scope carries.
   brandId: '0000000000000000000000b1',
   accountType: 'builder' as const,
@@ -650,7 +650,7 @@ describe('changing a booking (M5.4)', () => {
     );
 
     expect(edits[0]).toMatchObject({ expectedAreaM2: 972.62 });
-    expect(repriced).toEqual([{ jobId: 'job1', rateCardId: 'clarendon-domaine' }]);
+    expect(repriced).toEqual([{ jobId: 'job1', rateCardId: '6a000000000000000000c1d0' }]);
   });
 
   it('leaves the price alone when nothing that prices the job changed', async () => {

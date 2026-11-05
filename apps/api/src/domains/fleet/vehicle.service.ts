@@ -125,7 +125,7 @@ export const vehicleService = {
      * with a vehicle that cannot be used would show them as crewed on the
      * dispatch board while the truck sits in a workshop.
      */
-    if (!active && existing.assignedDriverName) {
+    if (!active && existing.assignedDriverId) {
       await vehicleRepository.assignDriver(id, null);
     }
 
@@ -136,13 +136,20 @@ export const vehicleService = {
   },
 
   /** Pairs a driver with a truck. One-to-one — see the repository. */
-  async assignDriver(id: string, driverName: string | null, caller: Caller): Promise<Vehicle> {
+  async assignDriver(id: string, driverId: string | null, caller: Caller): Promise<Vehicle> {
     assertFleet(caller);
 
     const existing = await vehicleRepository.findById(id);
     if (!existing) throw AppError.notFound('No such vehicle');
 
-    if (driverName && !existing.active) {
+    // By id since 5 Nov — and only to somebody who actually drives.
+    if (driverId && !(await vehicleRepository.isActiveDriver(driverId))) {
+      throw AppError.validation('Choose an active driver', [
+        { path: 'driverId', message: 'That user is not an active driver' },
+      ]);
+    }
+
+    if (driverId && !existing.active) {
       // Crewing a truck that is off the road puts a driver on the board for a
       // vehicle sitting in a workshop.
       throw AppError.conflict(
@@ -150,9 +157,9 @@ export const vehicleService = {
       );
     }
 
-    await vehicleRepository.assignDriver(id, driverName?.trim() || null);
+    await vehicleRepository.assignDriver(id, driverId);
 
-    log.info({ vehicleId: id, driverName, by: caller.name }, 'vehicle driver assignment changed');
+    log.info({ vehicleId: id, driverId, by: caller.name }, 'vehicle driver assignment changed');
     return this.get(id, caller);
   },
 

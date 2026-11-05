@@ -339,7 +339,17 @@ const jobSchema = new Schema(
     appliedRate: {
       type: new Schema(
         {
-          rateCardId: { type: String, required: true },
+          /**
+           * REFERENCE → `ratecards._id` — the card that priced it (an ObjectId
+           * since 5 Nov). Every price written sets it; it is absent only on old
+           * history whose card had already been deleted — see the next field.
+           */
+          rateCardId: { type: Schema.Types.ObjectId, default: undefined, ref: 'RateCard' },
+          /**
+           * The old slug of a card that no longer existed when ids became
+           * ObjectIds (`migrateSettingsIds`, 5 Nov). History only — nothing links by it.
+           */
+          formerRateCardSlug: { type: String, default: undefined },
           /** The card's name as it read then, so a reprint is not a slug. */
           rateCardLabel: { type: String, required: true },
           zoneId: { type: Schema.Types.ObjectId, required: true, ref: 'Zone' },

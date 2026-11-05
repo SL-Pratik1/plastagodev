@@ -1,4 +1,9 @@
-import { type CredentialType, type ExceptionReason, type RateCardId } from '@plastago/shared';
+import {
+  SEEDED_RATE_CARD_LABELS,
+  type CredentialType,
+  type ExceptionReason,
+  type SeededRateCardKey,
+} from '@plastago/shared';
 import mongoose from 'mongoose';
 import { connectMongo, disconnectMongo, isMongoConnected } from '../db/mongo.js';
 import { AccountModel, ContactModel } from '../domains/accounts/account.model.js';
@@ -10,7 +15,11 @@ import {
 } from '../domains/freight-items/freight-item.migration.js';
 import { RunModel, RunTipOffModel } from '../domains/dispatch/run.model.js';
 import { VehicleDefectModel } from '../domains/driver/defect.model.js';
-import { VehicleExpenseModel, VehicleModel } from '../domains/fleet/vehicle.model.js';
+import {
+  VehicleChoiceModel,
+  VehicleExpenseModel,
+  VehicleModel,
+} from '../domains/fleet/vehicle.model.js';
 import { InvoiceLineModel, InvoiceModel } from '../domains/invoices/invoice.model.js';
 import {
   JobChargeModel,
@@ -39,6 +48,7 @@ import {
   DriverTrainingModel,
 } from '../domains/roster/roster.model.js';
 import {
+  RateCardModel,
   SETTINGS_SINGLETON_ID,
   SettingsModel,
   ZoneModel,
@@ -225,7 +235,8 @@ interface AccountSeed {
   accountType: 'builder' | 'contractor';
   /** A seed key, resolved to the brand's id at write time — see `brandOf`. */
   brandId: SeedBrandKey;
-  rateCardId: RateCardId;
+  /** A seed key (`tier-1`), resolved to the card's Mongo id at write time — see `cardOf`. */
+  rateCardId: SeededRateCardKey;
   poPolicy: 'not-required' | 'required-before-invoice';
   captureMode: 'area-only' | 'area-and-weight';
   status: 'active' | 'inactive';
@@ -733,7 +744,7 @@ async function seedAccounts(): Promise<SeededAccount[]> {
       tradingName: seed.tradingName,
       accountType: seed.accountType,
       brandId: brandOf(seed.brandId),
-      rateCardId: seed.rateCardId,
+      rateCardId: cardOf(seed.rateCardId),
       poPolicy: seed.poPolicy,
       captureMode: seed.captureMode,
       status: seed.status,
@@ -1310,7 +1321,10 @@ async function seedFleet(people: People): Promise<Map<string, AssignedTruck>> {
       year: seed.year,
       odometerKm: seed.odometerKm,
       active: seed.active,
-      assignedDriverName: seed.driverName,
+      // By user id since 5 Nov — the seed knows its drivers by name.
+      assignedDriverId: seed.driverName
+        ? (people.drivers.find((driver) => driver.name === seed.driverName)?.id ?? null)
+        : null,
       registrationExpiresOn: day(seed.regoExpiresInDays),
       registrationPeriodMonths: 12,
       nextServiceDueOn: seed.serviceDueInDays === null ? null : day(seed.serviceDueInDays),
@@ -1650,7 +1664,6 @@ interface RunDraft {
   date: string;
   status: string;
   driver: SeededDriver | null;
-  vehicleLabel: string | null;
   sequenceForDay: number | null;
   stops: JobDraft[];
 }
@@ -1725,7 +1738,6 @@ function buildSchedule(
   factory: JobFactory,
   accounts: readonly SeededAccount[],
   people: People,
-  truckByDriver: Map<string, AssignedTruck>,
 ): RunDraft[] {
   const runs: RunDraft[] = [];
   let runNumber = 1;
@@ -1785,7 +1797,6 @@ function buildSchedule(
       date,
       status,
       driver,
-      vehicleLabel: driver ? (truckByDriver.get(driver.name)?.label ?? null) : null,
       sequenceForDay,
       stops: [],
     };
@@ -2038,7 +2049,6 @@ async function persistRuns(
     status: run.status === 'closed' && run.date === lastClosedDate ? 'tipped-off' : run.status,
     driverId: run.driver?.id ?? null,
     driverName: run.driver?.name ?? null,
-    vehicleLabel: run.vehicleLabel,
     sequenceForDay: run.sequenceForDay,
     // I11 — a null here means the sequence is the allocator's own work, so only
     // some runs carry the timestamp. Re-optimising is only destructive if
@@ -2078,7 +2088,29 @@ async function persistRuns(
     .filter((docket) => docket.netKg > 0);
   await RunModel.insertMany(runDocs);
   await RunTipOffModel.insertMany(tipOffDocs);
-  log.info({ runs: runDocs.length, dockets: tipOffDocs.length }, 'runs seeded');
+
+  /*
+   * Each driver's truck for each day they have a run — the morning choice the
+   * driver app records (5 Nov: a run's truck is read from it, by id, rather
+   * than stored on the run). One per driver per day, as the app allows.
+   */
+  const choiceDocs = new Map<string, Record<string, unknown>>();
+  for (const run of runs) {
+    const truck = run.driver ? truckByDriver.get(run.driver.name) : undefined;
+    if (!run.driver || !truck) continue;
+    choiceDocs.set(`${run.driver.id.toHexString()}|${run.date}`, {
+      date: run.date,
+      vehicleId: truck.id,
+      driverId: run.driver.id,
+      driverName: run.driver.name,
+    });
+  }
+  await VehicleChoiceModel.insertMany([...choiceDocs.values()]);
+
+  log.info(
+    { runs: runDocs.length, dockets: tipOffDocs.length, vehicleChoices: choiceDocs.size },
+    'runs seeded',
+  );
 }
 
 /** When the job was raised — a few days before it was ever going to happen. */
@@ -3981,10 +4013,37 @@ async function seedNotifications(
  * first sign of it would be a client asking why the invoice does not match the
  * rate card on the settings screen.
  */
+/**
+ * The seeded cards' Mongo ids, by seed key (5 Nov: a card's id is no longer
+ * its slug). Found by the label `seed-settings` gave each card.
+ */
+const rateCardIdByKey = new Map<string, mongoose.Types.ObjectId>();
+const rateCardKeyById = new Map<string, string>();
+
+async function loadRateCards(): Promise<void> {
+  const cards = await RateCardModel.find({}, { label: 1 }).lean<
+    Array<{ _id: mongoose.Types.ObjectId; label: string }>
+  >();
+  for (const [key, label] of Object.entries(SEEDED_RATE_CARD_LABELS)) {
+    const card = cards.find((row) => row.label === label);
+    if (!card) continue;
+    rateCardIdByKey.set(key, card._id);
+    rateCardKeyById.set(card._id.toHexString(), key);
+  }
+}
+
+/** A seeded card's id, by its seed key. Throws if `seed-settings` has not made it. */
+function cardOf(key: SeededRateCardKey): mongoose.Types.ObjectId {
+  const id = rateCardIdByKey.get(key);
+  if (!id) throw new Error(`no rate card "${key}" — run \`npm run seed:settings\` before this script`);
+  return id;
+}
+
 async function loadRates(): Promise<RateTable> {
+  await loadRateCards();
   const rows = await ZoneRateModel.find({}).lean<
     Array<{
-      rateCardId: string;
+      rateCardId: mongoose.Types.ObjectId;
       zoneId: mongoose.Types.ObjectId;
       serviceCharge: unknown;
       ratePerM2: unknown;
@@ -3996,7 +4055,10 @@ async function loadRates(): Promise<RateTable> {
 
   const table: RateTable = new Map();
   for (const row of rows) {
-    table.set(`${row.rateCardId}:${row.zoneId.toString()}`, {
+    // Keyed by the card's SEED key, which is what the seeded accounts carry.
+    const key = rateCardKeyById.get(row.rateCardId.toHexString());
+    if (!key) continue;
+    table.set(`${key}:${row.zoneId.toString()}`, {
       serviceCharge: moneyToCents(fromDecimal128(row.serviceCharge as never)),
       ratePerM2: moneyToCents(fromDecimal128(row.ratePerM2 as never)),
     });
@@ -4081,7 +4143,7 @@ async function main(): Promise<void> {
   const truckByDriver = await seedFleet(people);
 
   const factory = makeJobFactory(places, rates, settings.nextJobNumber);
-  const runs = buildSchedule(factory, accounts, people, truckByDriver);
+  const runs = buildSchedule(factory, accounts, people);
   const jobs = factory.drafts;
 
   await seedPurchaseOrders(jobs, accounts);

@@ -48,17 +48,20 @@ const vehicleSchema = new Schema(
     active: { type: Boolean, required: true, default: true },
 
     /**
-     * The driver it is paired with, as a NAME.
+     * REFERENCE → `users._id` — the driver it is paired with.
      *
-     * Not a reference: the pairing is an operational convenience shown on two
-     * screens, and it has to survive the driver leaving without orphaning the
-     * truck. One-to-one — assigning a driver here clears them elsewhere.
+     * Was the driver's NAME until 5 Nov, which broke on two drivers with one
+     * name and on a renamed one. `migrateVehicleLinks` moved every pairing it
+     * could match to exactly one driver. The name shown on screens is read
+     * from the user, so it is always the current one.
+     *
+     * One-to-one — assigning a driver here clears them elsewhere.
      *
      * ⚠️ Superseded by the daily choice (`vehiclechoices`) — the console no
      * longer sets it. Still read as a fallback, so a driver app build without
      * the vehicle picker keeps finding its truck.
      */
-    assignedDriverName: { type: String, default: null, trim: true },
+    assignedDriverId: { type: Schema.Types.ObjectId, default: null, ref: 'User' },
 
     /* ── Registration (F43) ──────────────────────────────────────────── */
     registrationExpiresOn: { type: String, required: true },
@@ -117,8 +120,11 @@ vehicleSchema.index({ active: -1, rego: 1 }, { name: 'active_rego' });
 vehicleSchema.index({ registrationExpiresOn: 1 }, { name: 'rego_expiry' });
 vehicleSchema.index({ nextServiceDueOn: 1 }, { name: 'service_due' });
 
-/** Finding the truck a driver-reported defect belongs to. */
-vehicleSchema.index({ assignedDriverName: 1 }, { name: 'assigned_driver' });
+/**
+ * Finding the truck a driver is paired with. A new name: the old
+ * `assigned_driver` index was on the name and is dropped by the migration.
+ */
+vehicleSchema.index({ assignedDriverId: 1 }, { name: 'assigned_driver_id' });
 
 export const VehicleModel = model('Vehicle', vehicleSchema);
 

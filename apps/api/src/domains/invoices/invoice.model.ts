@@ -90,7 +90,8 @@ const invoiceSchema = new Schema(
      */
     templateName: { type: String, required: true, trim: true, default: 'Standard' },
     /** REFERENCE → `invoicetemplates._id`. Null until the PDF is rendered. */
-    templateId: { type: String, default: null, ref: 'InvoiceTemplate' },
+    /** REFERENCE → `invoicetemplates._id` (an ObjectId since 5 Nov). */
+    templateId: { type: Schema.Types.ObjectId, default: null, ref: 'InvoiceTemplate' },
 
     /**
      * Storage key for the rendered PDF (M7.6). Null until one exists.
