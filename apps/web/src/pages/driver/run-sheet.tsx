@@ -23,7 +23,7 @@ import { Link } from 'react-router';
 import { todayInSydney } from '@/lib/geolocation';
 import { useRunSheet } from '@/features/driver/queries';
 import { formatBags, formatBookedArea } from '@/components/driver/area';
-import { TIMEZONE_LABEL } from '@/lib/format';
+import { formatItemCount, TIMEZONE_LABEL } from '@/lib/format';
 
 /**
  * Today's run (M4.1 · W35, W31, W38).
@@ -265,7 +265,10 @@ function StopCard({
         <span className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
           <span>{JOB_STATUS_LABELS[stop.status]}</span>
           <span aria-hidden>·</span>
-          <span>{formatBookedArea(stop.expectedAreaM2)}</span>
+          {/* A hook bin is counted, not measured (6 Nov). */}
+          <span>
+            {stop.setPriceItem ? formatItemCount(stop) : formatBookedArea(stop.expectedAreaM2)}
+          </span>
           <span aria-hidden>·</span>
           {/* Once weighed this is what was collected; before that, what to expect. */}
           <span>

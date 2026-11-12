@@ -52,6 +52,7 @@ beforeEach(async () => {
     ZONE_RATES_COLLECTION,
     'zones',
     'ratecards',
+    'brands',
   ]) {
     await mongoose.connection.db!.collection(name).deleteMany({});
   }
@@ -83,7 +84,8 @@ describe('migrating the five fixed freight items', () => {
     const result = await migrateFreightItems();
 
     // A fresh install: all five made. Two prices: the $0.00 one is carried as typed.
-    expect(result).toEqual({ items: 5, jobs: 3, prices: 2 });
+    // No brand exists in this database, so nothing could be branded yet.
+    expect(result).toEqual({ items: 5, jobs: 3, prices: 2, brands: 0 });
 
     const items = await col(FREIGHT_ITEMS_COLLECTION).find().sort({ displayOrder: 1 }).toArray();
     expect(items.map((item) => [item.name, item.pricing, item.role])).toEqual([
@@ -123,7 +125,7 @@ describe('migrating the five fixed freight items', () => {
     await col(JOBS_COLLECTION).insertOne({ jobNumber: 1, freightItem: 'hook-bin-10' });
 
     await migrateFreightItems();
-    expect(await migrateFreightItems()).toEqual({ items: 0, jobs: 0, prices: 0 });
+    expect(await migrateFreightItems()).toEqual({ items: 0, jobs: 0, prices: 0, brands: 0 });
     expect(await col(FREIGHT_ITEMS_COLLECTION).countDocuments()).toBe(5);
   });
 
@@ -147,7 +149,7 @@ describe('migrating the five fixed freight items', () => {
 
     const result = await migrateFreightItems();
 
-    expect(result).toEqual({ items: 0, jobs: 1, prices: 0 });
+    expect(result).toEqual({ items: 0, jobs: 1, prices: 0, brands: 0 });
     expect(await col(FREIGHT_ITEMS_COLLECTION).countDocuments()).toBe(2);
     const job = await col(JOBS_COLLECTION).findOne({ jobNumber: 7 });
     expect((job?.freightItemId as mongoose.Types.ObjectId).equals(bagged)).toBe(true);
@@ -161,6 +163,33 @@ describe('migrating the five fixed freight items', () => {
     expect(Object.keys(first)).toHaveLength(5);
     expect(second).toEqual(first);
     expect(await col(FREIGHT_ITEMS_COLLECTION).countDocuments()).toBe(5);
+  });
+
+  /* Matt, 6 Nov: the freight item decides the brand. Items start on the business's own. */
+  it('gives every item without a brand the FIRST trading brand, and never undoes a choice', async ({
+    skip,
+  }) => {
+    if (!reachable) skip();
+    const older = new mongoose.Types.ObjectId();
+    const archived = new mongoose.Types.ObjectId();
+    const brickgo = new mongoose.Types.ObjectId();
+    await col('brands').insertMany([
+      { _id: archived, name: 'EasyLift', active: false, createdAt: new Date('2024-01-01') },
+      { _id: older, name: 'PlastaGo', active: true, createdAt: new Date('2025-01-01') },
+      { _id: brickgo, name: 'BrickGo', active: true, createdAt: new Date('2026-11-01') },
+    ]);
+    await migrateFreightItems();
+    const bricks = await col(FREIGHT_ITEMS_COLLECTION).insertOne({ name: 'Bricks', brandId: brickgo });
+
+    const second = await migrateFreightItems();
+
+    const rows = await col(FREIGHT_ITEMS_COLLECTION).find({}).toArray();
+    // The five made above went to PlastaGo — the oldest TRADING brand, not the archived one.
+    expect(rows.filter((row) => String(row.brandId) === String(older))).toHaveLength(5);
+    expect(String((await col(FREIGHT_ITEMS_COLLECTION).findOne({ _id: bricks.insertedId }))?.brandId)).toBe(
+      String(brickgo),
+    );
+    expect(second.brands).toBe(0);
   });
 });
 

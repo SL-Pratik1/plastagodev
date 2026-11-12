@@ -113,8 +113,10 @@ export function AdminCustomerDetailPage() {
   const { data: account, error, isPending, refetch } = useCustomer(customerId);
   const settings = useSettings().data;
   const brands = useBrandLookup();
-  // One customer is on one brand, so every invoice on this page prints that brand's prefix.
-  const invoicePrefix = brands.prefixOf(account?.brandId);
+  /*
+   * Each invoice prints its OWN brand's prefix (6 Nov): the freight item now
+   * decides the brand, so one customer can hold PlastaGo and BrickGo invoices.
+   */
   /* M6.1 — a card's name is on the record, not derivable from its id any more. */
   const rateCardLabels = new Map(
     (useRateCardOptions().data ?? []).map((card) => [card.value, card.label]),
@@ -212,7 +214,7 @@ export function AdminCustomerDetailPage() {
       <PageHeader
         title={account.name}
         breadcrumbs={breadcrumbs}
-        description={`${account.code} · ${brands.nameOf(account.brandId)}`}
+        description={account.code}
         badge={
           <Badge variant={account.status === 'active' ? 'success' : 'outline'}>
             {account.status === 'active' ? 'Active' : 'Inactive'}
@@ -348,7 +350,7 @@ export function AdminCustomerDetailPage() {
                         <span className="flex flex-wrap items-center gap-2">
                           {templateName ?? (
                             <span className="text-muted-foreground">
-                              Follows the {brands.nameOf(account.brandId)} default
+                              Follows each brand’s default
                             </span>
                           )}
                           {/*
@@ -558,7 +560,7 @@ export function AdminCustomerDetailPage() {
             />
             <DataTable
               caption={`Invoices for ${account.name}`}
-              columns={invoiceColumns(invoicePrefix)}
+              columns={invoiceColumns(brands.prefixOf)}
               rows={invoices.data?.data ?? []}
               getRowId={(row) => row.id}
               isPending={invoices.isPending}
@@ -894,7 +896,9 @@ const ACCOUNT_JOB_COLUMNS: readonly DataTableColumn<JobListItem>[] = [
   },
 ];
 
-function invoiceColumns(prefix: string): readonly DataTableColumn<InvoiceListItem>[] {
+function invoiceColumns(
+  prefixOf: (brandId: string) => string,
+): readonly DataTableColumn<InvoiceListItem>[] {
   return [
     {
       id: 'invoiceNumber',
@@ -904,7 +908,7 @@ function invoiceColumns(prefix: string): readonly DataTableColumn<InvoiceListIte
       cell: (row) => (
         <span className="block">
           <span className="font-mono font-medium">
-            {formatInvoiceNumber(row.invoiceNumber, prefix)}
+            {formatInvoiceNumber(row.invoiceNumber, prefixOf(row.brandId))}
           </span>
           <span className="block text-xs text-muted-foreground">
             {row.kind === 'base' ? 'Base invoice' : 'Additional charges'}
@@ -988,7 +992,7 @@ function InvoiceTemplateDialog({
 }) {
   const toast = useToast();
   const assign = useSetInvoiceTemplate(account.id);
-  const brandName = useBrandLookup().nameOf(account.brandId);
+  const brands = useBrandLookup();
 
   /* `''` is the sentinel for "follow the brand" — a select cannot hold null. */
   const [choice, setChoice] = useState(account.invoiceTemplateId ?? '');
@@ -1012,7 +1016,7 @@ function InvoiceTemplateDialog({
       open={open}
       onClose={onClose}
       title="Invoice template"
-      description="What this customer's invoices look like. Invoices already sent keep the template they were drawn with."
+      description="What this customer's invoices look like. A template is used on their invoices of its own brand; invoices under any other brand follow that brand's default. Invoices already sent keep the template they were drawn with."
       footer={
         <>
           <Button variant="outline" onClick={onClose} disabled={assign.isPending}>
@@ -1035,20 +1039,19 @@ function InvoiceTemplateDialog({
                 setChoice(event.target.value);
               }}
             >
-              <option value="">Follow the {brandName} default</option>
+              <option value="">Follow each brand’s default</option>
               {/*
-                Only this account's own brand. A PlastaGo customer invoiced on
-                an EasyLift template would receive the wrong company's
-                letterhead, which is not a preference anybody should be able to
-                express by accident.
+                Every brand's templates, named with their brand (6 Nov): the
+                freight item decides an invoice's brand, so one customer can
+                have both. A chosen template is used ONLY on invoices of its
+                own brand — the server holds that rule — and the others follow
+                their brand's default. Never another company's letterhead.
               */}
-              {templates
-                .filter((template) => template.brandId === account.brandId)
-                .map((template) => (
-                  <option key={template.id} value={template.id}>
-                    {template.name}
-                  </option>
-                ))}
+              {templates.map((template) => (
+                <option key={template.id} value={template.id}>
+                  {template.name} — {brands.nameOf(template.brandId)}
+                </option>
+              ))}
             </Select>
           )}
         </Field>

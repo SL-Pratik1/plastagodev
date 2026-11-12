@@ -228,6 +228,7 @@ async function migrateJobs(
           targetDate,
           serviceLevel: 'standard',
           freightItemId: freightItemIds[freightItem],
+          itemQuantity: 1,
           expectedAreaM2: null,
           bagCount: 0,
           notes: statusResolution.confident ? '' : `[TV-MIGRATION] raw status: ${rawStatus} — unmapped, verify.`,

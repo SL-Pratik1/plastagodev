@@ -17,12 +17,7 @@ import { DataTableToolbar } from '@/components/data-table/data-table-toolbar';
 import type { DataTableColumn, FilterDefinition } from '@/components/data-table/types';
 import { useListQuery } from '@/components/data-table/use-list-query';
 import { StatCard } from '@/components/stat-card';
-import {
-  usePortalAccount,
-  usePortalInvoicePdf,
-  usePortalInvoices,
-  usePortalScope,
-} from '@/features/portal/queries';
+import { usePortalAccount, usePortalInvoicePdf, usePortalInvoices } from '@/features/portal/queries';
 import { useInvoiceDownloads } from '@/features/invoices/use-invoice-downloads';
 import { describeError } from '@/lib/error-message';
 import { formatDate, formatInvoiceNumber, formatMoney } from '@/lib/format';
@@ -81,7 +76,7 @@ const STATIC_FILTERS: readonly FilterDefinition[] = [
   },
 ];
 
-function columns(prefix: string): readonly DataTableColumn<PortalInvoice>[] {
+function columns(): readonly DataTableColumn<PortalInvoice>[] {
   return [
     {
       id: 'invoiceNumber',
@@ -91,7 +86,8 @@ function columns(prefix: string): readonly DataTableColumn<PortalInvoice>[] {
       cell: (row) => (
         <span className="block">
           <span className="font-mono font-medium">
-            {formatInvoiceNumber(row.invoiceNumber, prefix)}
+            {/* Its own brand's prefix (6 Nov) — one customer can hold both brands. */}
+            {formatInvoiceNumber(row.invoiceNumber, row.invoiceNumberPrefix)}
           </span>
           <span className="block text-xs text-muted-foreground">
             {row.kind === 'base' ? 'Pickup' : 'Additional charges'}
@@ -176,9 +172,6 @@ export function PortalInvoicesPage() {
   const requestPdf = usePortalInvoicePdf();
   const account = usePortalAccount();
   const downloads = useInvoiceDownloads();
-  // Carried on the scope: the portal cannot read office settings, but the
-  // customer has to quote the same number back when they pay.
-  const prefix = usePortalScope().data?.invoiceNumberPrefix ?? '';
 
   const [selected, setSelected] = useState<string[]>([]);
 
@@ -271,7 +264,7 @@ export function PortalInvoicesPage() {
 
         <DataTable
           caption="Your invoices"
-          columns={columns(prefix)}
+          columns={columns()}
           rows={rows}
           getRowId={(row) => row.id}
           isPending={isPending}

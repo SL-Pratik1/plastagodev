@@ -1,6 +1,7 @@
 import type { FreightItemPricing, FreightItemRole } from '@plastago/shared';
 import mongoose, { type Types } from 'mongoose';
 import { logger } from '../../lib/logger.js';
+import { BRANDS_COLLECTION } from '../brands/brand.model.js';
 import { JOBS_COLLECTION } from '../jobs/job.model.js';
 import {
   FREIGHT_ITEM_PRICES_COLLECTION,
@@ -95,6 +96,8 @@ export interface FreightItemMigrationResult {
   items: number;
   jobs: number;
   prices: number;
+  /** Items given the business's own brand because they had none (6 Nov). */
+  brands: number;
 }
 
 export async function migrateFreightItems(): Promise<FreightItemMigrationResult> {
@@ -107,7 +110,7 @@ export async function migrateFreightItems(): Promise<FreightItemMigrationResult>
   const prices = db.collection(FREIGHT_ITEM_PRICES_COLLECTION);
 
   const freshInstall = (await items.countDocuments({}, { limit: 1 })) === 0;
-  const result: FreightItemMigrationResult = { items: 0, jobs: 0, prices: 0 };
+  const result: FreightItemMigrationResult = { items: 0, jobs: 0, prices: 0, brands: 0 };
 
   /* 1. The five items, made or found. */
   const idByKey = new Map<string, Types.ObjectId>();
@@ -187,10 +190,41 @@ export async function migrateFreightItems(): Promise<FreightItemMigrationResult>
     );
   }
 
-  if (result.items + result.jobs + result.prices > 0) {
+  /* 4. Every item has a brand — the business's own, until the office says otherwise (6 Nov). */
+  result.brands = await assignItemBrands();
+
+  if (result.items + result.jobs + result.prices + result.brands > 0) {
     log.info(result, 'freight items migrated');
   }
   return result;
+}
+
+/**
+ * Gives every freight item without a brand the business's OWN brand (6 Nov) —
+ * the first active one, in the order brands were added, which is PlastaGo on
+ * every database (see `brandRepository.list`). Each boot, idempotent: only an
+ * item with no brand is touched, so a brand the office picked is never undone.
+ *
+ * Zero when there is no brand yet (a fresh database before its first boot step
+ * made one) — the next boot fills it.
+ */
+export async function assignItemBrands(): Promise<number> {
+  const db = mongoose.connection.db;
+  if (!db) throw new Error('assignItemBrands needs a connected database');
+
+  const own = await db
+    .collection(BRANDS_COLLECTION)
+    .find({ active: true }, { projection: { _id: 1 } })
+    .sort({ createdAt: 1, _id: 1 })
+    .limit(1)
+    .next();
+  if (!own) return 0;
+
+  const filled = await db
+    .collection(FREIGHT_ITEMS_COLLECTION)
+    // `null` matches a missing field too.
+    .updateMany({ brandId: null }, { $set: { brandId: own._id } });
+  return filled.modifiedCount;
 }
 
 /**
@@ -228,5 +262,7 @@ export async function seedFreightItemIds(): Promise<Record<LegacyFreightItemKey,
     if (!found) throw new Error(`could not make the ${legacy.name} freight item`);
     ids[legacy.key] = found._id.toHexString();
   }
+  // A seeded item is invoiced under the business's own brand, like any other.
+  await assignItemBrands();
   return ids as Record<LegacyFreightItemKey, string>;
 }

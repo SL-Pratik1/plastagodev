@@ -17,7 +17,7 @@ import {
 } from '@/features/lookups/queries';
 import { useJobList } from '@/features/jobs/queries';
 import { useAuth } from '@/features/auth/auth-context';
-import { formatDate, formatMoney } from '@/lib/format';
+import { formatDate, formatLoad, formatMoney } from '@/lib/format';
 
 /**
  * Job list (M2.2 · F6) — their #2 daily screen.
@@ -214,12 +214,13 @@ const COLUMNS: readonly DataTableColumn<JobListItem>[] = [
   },
   {
     id: 'expectedAreaM2',
-    header: 'm²',
+    // m² for plasterboard; "2 × Hook bin" for a set-price item (6 Nov).
+    header: 'Size',
     sortKey: 'expectedAreaM2',
     numeric: true,
     priority: 'detail',
-    className: 'w-20',
-    cell: (row) => row.expectedAreaM2?.toLocaleString('en-AU') ?? '—',
+    className: 'w-28',
+    cell: (row) => formatLoad(row),
   },
   {
     id: 'totalExGst',
@@ -274,7 +275,6 @@ export function AdminJobsPage() {
    * first-paint concern on one screen, not a recurring one.
    */
   const zones = useZoneOptions().data ?? [];
-
 
   const filters: readonly FilterDefinition[] = [
     ...filtersWithZones(zones),

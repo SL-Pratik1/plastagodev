@@ -203,6 +203,39 @@ describe('resolving which template an invoice prints on', () => {
     expect(resolved?.brandId).toBe(BRAND.easylift);
   });
 
+  /*
+   * Matt, 6 Nov: the freight item decides the brand, so one customer can have
+   * PlastaGo AND BrickGo invoices. Their chosen PlastaGo template must never
+   * put PlastaGo letterhead on the BrickGo one.
+   */
+  it('ignores the customer’s chosen template on an invoice of another brand', async () => {
+    const plastagoOwn = await settingsService.createInvoiceTemplate(
+      {
+        name: 'PlastaGo — weights shown',
+        brandId: BRAND.plastago,
+        showsWeight: true,
+        layout: 'standard',
+        accentColour: '#1a4d3a',
+      },
+      ADMIN,
+    );
+    await settingsService.createInvoiceTemplate(
+      {
+        name: 'EasyLift Invoice',
+        brandId: BRAND.easylift,
+        showsWeight: false,
+        layout: 'standard',
+        accentColour: '#0f5c7a',
+      },
+      ADMIN,
+    );
+
+    const easylift = await repo.repository.resolveTemplateFor(plastagoOwn.id, BRAND.easylift);
+    expect(easylift?.brandId).toBe(BRAND.easylift);
+    const plastago = await repo.repository.resolveTemplateFor(plastagoOwn.id, BRAND.plastago);
+    expect(plastago?.id).toBe(plastagoOwn.id);
+  });
+
   it('falls back by brand when the named template has since been deleted', async () => {
     // The account still points at a dead id. It must render, on its own brand.
     const resolved = await repo.repository.resolveTemplateFor('deleted-template', BRAND.plastago);

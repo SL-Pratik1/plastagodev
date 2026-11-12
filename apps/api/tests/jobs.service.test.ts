@@ -6,7 +6,13 @@ import {
   sentMessages,
   staffContacts,
 } from './helpers/fake-outbound.js';
-import { JobAreaUpdateSchema, type JobDraft, type Role } from '@plastago/shared';
+import {
+  JobAreaUpdateSchema,
+  JobDraftSchema,
+  JobQuantityUpdateSchema,
+  type JobDraft,
+  type Role,
+} from '@plastago/shared';
 import { createFakeJobRepository } from './helpers/fake-jobs.js';
 import { ZONE, createFakeSettingsRepository } from './helpers/fake-settings.js';
 import { FREIGHT } from './helpers/fake-freight-items.js';
@@ -42,13 +48,35 @@ let areaState = {
   status: 'booked' as string,
   invoiceStatus: 'not-invoiced' as string,
   expectedAreaM2: null as number | null,
+  freightItemId: FREIGHT.bagged as string,
+  itemQuantity: 1,
   rateCardId: '6a000000000000000000c1d0' as string | null,
 };
 const areaWrites: Array<{ jobId: string; expectedAreaM2: number }> = [];
+/** "Change quantity" (6 Nov) — the quantities written. */
+const quantityWrites: Array<{ jobId: string; itemQuantity: number }> = [];
+/** What `pricingInputsFor` reads back — null skips the price check before a quantity change. */
+let pricingInputs: null | {
+  id: string;
+  jobNumber: number;
+  zoneId: string;
+  expectedAreaM2: number | null;
+  bagCount: number;
+  freightItemId: string;
+  itemQuantity: number;
+  readyDate: string;
+  totalExGst: string;
+} = null;
 
+/** The fake freight items, reachable so a test can move one to another brand (6 Nov). */
+const freightStore = vi.hoisted(() => ({
+  items: null as null | Map<string, Record<string, unknown>>,
+}));
 vi.mock('../src/domains/freight-items/freight-item.repository.js', async () => {
   const { createFakeFreightItemRepository } = await import('./helpers/fake-freight-items.js');
-  return { freightItemRepository: createFakeFreightItemRepository().repository };
+  const fake = createFakeFreightItemRepository();
+  freightStore.items = fake.items as unknown as Map<string, Record<string, unknown>>;
+  return { freightItemRepository: fake.repository };
 });
 vi.mock('../src/domains/jobs/job.repository.js', () => ({
   get jobRepository() {
@@ -59,10 +87,12 @@ vi.mock('../src/domains/jobs/job.repository.js', () => ({
     areaWrites.push({ jobId, expectedAreaM2 });
     return Promise.resolve(areaState.invoiceStatus === 'not-invoiced');
   },
-  writeQuotedCharges: (
-    jobId: string,
-    lines: ReadonlyArray<{ code: string; amount: string }>,
-  ) => {
+  pricingInputsFor: () => Promise.resolve(pricingInputs),
+  setItemQuantity: (jobId: string, itemQuantity: number) => {
+    quantityWrites.push({ jobId, itemQuantity });
+    return Promise.resolve(areaState.invoiceStatus === 'not-invoiced');
+  },
+  writeQuotedCharges: (jobId: string, lines: ReadonlyArray<{ code: string; amount: string }>) => {
     quotedCharges.push({ jobId, lines });
     return Promise.resolve();
   },
@@ -213,6 +243,7 @@ function draft(overrides: Partial<JobDraft> = {}): JobDraft {
     readyDate: '2026-03-02',
     serviceLevel: 'standard',
     freightItemId: FREIGHT.handLoad,
+    itemQuantity: 1,
     expectedAreaM2: 823.41,
     bagCount: 0,
     notes: '',
@@ -1329,6 +1360,8 @@ describe('setting the m² a purchase order left out (23 Oct)', () => {
       status: 'booked',
       invoiceStatus: 'not-invoiced',
       expectedAreaM2: null,
+      freightItemId: FREIGHT.bagged,
+      itemQuantity: 1,
       rateCardId: '6a000000000000000000c1d0',
     };
     areaWrites.length = 0;
@@ -1393,5 +1426,179 @@ describe('setting the m² a purchase order left out (23 Oct)', () => {
     expect(JobAreaUpdateSchema.safeParse({ expectedAreaM2: 972.62 }).success).toBe(true);
     expect(JobAreaUpdateSchema.safeParse({ expectedAreaM2: 972.625 }).success).toBe(false);
     expect(JobAreaUpdateSchema.safeParse({ expectedAreaM2: 0 }).success).toBe(false);
+  });
+});
+
+/**
+ * Quantity (Matt, 6 Nov: *"two hook bins on site, they'd get charged for
+ * two"*). Only a set-price item is counted; a plasterboard job stays at 1.
+ */
+describe('how many of a freight item (6 Nov)', () => {
+  const ALLOCATOR = { ...OFFICE, roles: ['allocator'] as Role[] };
+
+  beforeEach(() => {
+    areaState = {
+      status: 'booked',
+      invoiceStatus: 'not-invoiced',
+      expectedAreaM2: null,
+      freightItemId: FREIGHT.hookBin5,
+      itemQuantity: 1,
+      rateCardId: '6a000000000000000000c1d0',
+    };
+    quantityWrites.length = 0;
+    vi.spyOn(jobService, 'reprice').mockResolvedValue({
+      jobNumber: 61_300,
+      previous: '350.00',
+      next: '700.00',
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('defaults to 1 and takes only a whole number from 1 to 50', () => {
+    // A draft that does not say — every older caller — is one of the item.
+    expect(JobDraftSchema.shape.itemQuantity.parse(undefined)).toBe(1);
+    expect(JobQuantityUpdateSchema.safeParse({ itemQuantity: 2 }).success).toBe(true);
+    expect(JobQuantityUpdateSchema.safeParse({ itemQuantity: 50 }).success).toBe(true);
+    expect(JobQuantityUpdateSchema.safeParse({ itemQuantity: 0 }).success).toBe(false);
+    expect(JobQuantityUpdateSchema.safeParse({ itemQuantity: 51 }).success).toBe(false);
+    expect(JobQuantityUpdateSchema.safeParse({ itemQuantity: 1.5 }).success).toBe(false);
+    expect(JobQuantityUpdateSchema.safeParse({ itemQuantity: '2' }).success).toBe(false);
+  });
+
+  it('refuses a count above 1 on a plasterboard item, naming the field, before anything is written', async () => {
+    await expect(
+      jobService.create(draft({ freightItemId: FREIGHT.handLoad, itemQuantity: 3 }), OFFICE),
+    ).rejects.toMatchObject({ status: 422, issues: [{ path: 'itemQuantity' }] });
+    await expect(
+      jobService.preview(draft({ freightItemId: FREIGHT.handLoad, itemQuantity: 3 }), OFFICE),
+    ).rejects.toMatchObject({ status: 422, issues: [{ path: 'itemQuantity' }] });
+
+    expect(quotedCharges).toHaveLength(0);
+  });
+
+  it('changes it, re-prices the job on its own card, and says so on the timeline', async () => {
+    const id = repo.seed();
+
+    const result = await jobService.setQuantity(id, 2, OFFICE);
+
+    expect(quantityWrites).toEqual([{ jobId: id, itemQuantity: 2 }]);
+    expect(jobService.reprice).toHaveBeenCalledWith(
+      id,
+      '6a000000000000000000c1d0',
+      expect.anything(),
+    );
+    expect(repo.calls.events.at(-1)).toMatchObject({
+      label: 'Quantity changed',
+      detail: 'Hook bin 5 m³: 1 → 2',
+    });
+    expect(result).toEqual({ totalExGst: '700.00', invoiced: [], held: [] });
+  });
+
+  it('saving the same number again writes nothing and says nothing', async () => {
+    const id = repo.seed();
+    const events = repo.calls.events.length;
+
+    await jobService.setQuantity(id, 1, OFFICE);
+
+    expect(quantityWrites).toEqual([]);
+    expect(jobService.reprice).not.toHaveBeenCalled();
+    expect(repo.calls.events).toHaveLength(events);
+  });
+
+  it('refuses a plasterboard job, which is not priced by quantity', async () => {
+    const id = repo.seed();
+    areaState.freightItemId = FREIGHT.bagged;
+
+    await expect(jobService.setQuantity(id, 2, OFFICE)).rejects.toMatchObject({
+      status: 422,
+      issues: [{ path: 'itemQuantity' }],
+    });
+    expect(quantityWrites).toEqual([]);
+  });
+
+  it('refuses once the job is on an invoice — a figure the customer was sent never moves', async () => {
+    const id = repo.seed({ status: 'completed' });
+    areaState.invoiceStatus = 'invoiced';
+
+    await expect(jobService.setQuantity(id, 2, OFFICE)).rejects.toMatchObject({ status: 409 });
+    expect(quantityWrites).toEqual([]);
+  });
+
+  it('refuses a cancelled job', async () => {
+    const id = repo.seed({ status: 'cancelled' });
+    areaState.status = 'cancelled';
+
+    await expect(jobService.setQuantity(id, 2, OFFICE)).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('refuses the allocator, who does not see prices', async () => {
+    const id = repo.seed();
+
+    await expect(jobService.setQuantity(id, 2, ALLOCATOR)).rejects.toMatchObject({ status: 403 });
+    expect(quantityWrites).toEqual([]);
+  });
+
+  it('refuses — and writes nothing — when the card no longer prices the bin', async () => {
+    const id = repo.seed();
+    // The fake card offers no hook bins in Sydney, so pricing 2 of them is refused.
+    pricingInputs = {
+      id,
+      jobNumber: 61_300,
+      zoneId: ZONE.sydney,
+      expectedAreaM2: null,
+      bagCount: 0,
+      freightItemId: FREIGHT.hookBin5,
+      itemQuantity: 1,
+      readyDate: '2026-06-15',
+      totalExGst: '350.00',
+    };
+    const events = repo.calls.events.length;
+
+    try {
+      await expect(jobService.setQuantity(id, 2, OFFICE)).rejects.toMatchObject({
+        status: 422,
+        issues: [{ path: 'freightItemId' }],
+      });
+      expect(quantityWrites).toEqual([]);
+      expect(jobService.reprice).not.toHaveBeenCalled();
+      expect(repo.calls.events).toHaveLength(events);
+    } finally {
+      pricingInputs = null;
+    }
+  });
+
+  it('is not invoiced from here, even on a completed job', async () => {
+    const id = repo.seed({ status: 'completed' });
+    areaState.status = 'completed';
+    autoInvoiced.length = 0;
+
+    await jobService.setQuantity(id, 3, OFFICE);
+
+    expect(autoInvoiced).toEqual([]);
+  });
+});
+
+/**
+ * Matt, 6 Nov: *"it's the product that's getting sold — it is defining what the
+ * brand is, not the customer."* The job freezes its FREIGHT ITEM's brand, which
+ * is what its invoice and certificate are issued under.
+ */
+describe('the brand a job is booked under (6 Nov)', () => {
+  const BRICKGO = '0000000000000000000000b3';
+
+  it('is the freight item’s brand, not the customer’s', async () => {
+    const original = freightStore.items?.get(FREIGHT.handLoad);
+    freightStore.items?.set(FREIGHT.handLoad, { ...original, brandId: BRICKGO });
+    try {
+      await jobService.create(draft({ freightItemId: FREIGHT.handLoad }), OFFICE);
+      expect(repo.calls.lastCreate?.brandId).toBe(BRICKGO);
+      // The customer's own brand was something else entirely.
+      expect(account.brandId).not.toBe(BRICKGO);
+    } finally {
+      if (original) freightStore.items?.set(FREIGHT.handLoad, original);
+    }
   });
 });

@@ -287,6 +287,17 @@ describe('archiving a brand', () => {
     expect(brands.rows.get(BRAND.easylift)?.active).toBe(true);
   });
 
+  it('refuses while a switched-on freight item is invoiced under it (6 Nov)', async () => {
+    brands.activeItems.set(BRAND.easylift, 3);
+
+    await expect(brandService.archive(BRAND.easylift, SUPER)).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining('3 freight items'),
+    });
+    expect(brands.rows.get(BRAND.easylift)?.active).toBe(true);
+    brands.activeItems.delete(BRAND.easylift);
+  });
+
   it('refuses the last trading brand — nothing could be booked without one', async () => {
     await brandService.archive(BRAND.easylift, SUPER);
 

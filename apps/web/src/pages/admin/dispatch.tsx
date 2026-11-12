@@ -74,7 +74,14 @@ import {
 import { todayInSydney } from '@/lib/business-day';
 import { GOOGLE_MAPS_ENABLED } from '@/lib/google-maps';
 import { describeError } from '@/lib/error-message';
-import { formatArea, formatDate, formatDateTime, formatMobile } from '@/lib/format';
+import {
+  formatArea,
+  formatDate,
+  formatDateTime,
+  formatItemCount,
+  formatLoad,
+  formatMobile,
+} from '@/lib/format';
 
 const TABS = ['board', 'run-sheet', 'map'] as const;
 type TabKey = (typeof TABS)[number];
@@ -543,7 +550,7 @@ function UnallocatedColumn({
                   {job.serviceLevel === 'urgent' && <UrgentBadge />}
                   {job.atRisk && <AtRiskBadge label={`Target ${formatDate(job.targetDate)}`} />}
                   <Badge variant="outline">Ready {formatDate(job.readyDate)}</Badge>
-                  <Badge variant="outline">{formatArea(job.expectedAreaM2)}</Badge>
+                  <Badge variant="outline">{formatLoad(job)}</Badge>
                 </div>
               </li>
             ))}
@@ -1017,7 +1024,7 @@ function RunCard({
                           <JobStatusBadge status={stop.status} />
                           {stop.serviceLevel === 'urgent' && <UrgentBadge />}
                           <Badge variant="outline">Ready {formatDate(stop.readyDate)}</Badge>
-                          <Badge variant="outline">{formatArea(stop.expectedAreaM2)}</Badge>
+                          <Badge variant="outline">{formatLoad(stop)}</Badge>
                           {/*
                       ⚠️ Why a stop says so on the card, not just in a toast.
 
@@ -1516,7 +1523,11 @@ function RunSheetCard({ runSheet }: { runSheet: RunSheet }) {
                   </p>
 
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                    <span>{formatArea(stop.expectedAreaM2, 'Area not on the PO')} expected</span>
+                    <span>
+                      {stop.setPriceItem
+                        ? formatItemCount(stop)
+                        : `${formatArea(stop.expectedAreaM2, 'Area not on the PO')} expected`}
+                    </span>
                     {stop.bagCount > 0 && <span>{stop.bagCount} bags</span>}
                     {stop.poNumber && <span>Ref {stop.poNumber}</span>}
                     {stop.craneAvailable && <Badge variant="secondary">Crane</Badge>}

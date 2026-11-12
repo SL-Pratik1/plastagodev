@@ -23,7 +23,7 @@ import type {
 } from '@plastago/shared';
 import mongoose from 'mongoose';
 import { UNKNOWN_ZONE_LABEL, toObjectId, zoneLabels } from '../settings/zone-lookup.js';
-import { fromDecimal128, toDecimal128 } from '../../lib/money.js';
+import { centsToMoney, fromDecimal128, moneyToCents, toDecimal128 } from '../../lib/money.js';
 import { toJobPhotoViews } from './job-photo.view.js';
 import { InvoiceLineModel } from '../invoices/invoice.model.js';
 // Read for the run's DATE — the day a truck is booked — and nothing else.
@@ -133,6 +133,8 @@ export interface CreateJobInput {
   serviceLevel: ServiceLevel;
   /** A reference into the freight items (Matt, 2 Nov). */
   freightItemId: string;
+  /** How many of it — see `itemQuantity` on the model (6 Nov). */
+  itemQuantity: number;
   expectedAreaM2: number | null;
   bagCount: number;
   notes: string;
@@ -215,6 +217,8 @@ interface RawJob {
   bagCount: number;
   collectedBagCount: number | null;
   freightItemId: mongoose.Types.ObjectId;
+  /** Absent only on a job written before 6 Nov that boot has not reached yet — read as 1. */
+  itemQuantity?: number;
   totalExGst: mongoose.Types.Decimal128;
   gst: mongoose.Types.Decimal128;
   totalIncGst: mongoose.Types.Decimal128;
@@ -335,13 +339,15 @@ export const jobRepository = {
      * every row of this grid and no figure on any invoice — which is exactly
      * the split between this join and `appliedRate.zoneLabel`.
      */
-    const [pending, zones] = await Promise.all([
+    const [pending, zones, items] = await Promise.all([
       jobIdsWithPendingCharges(rows.map((row) => row._id)),
       zoneLabels(),
+      // The freight item names for the page, in one read (6 Nov).
+      freightItemRepository.labelsByIds(rows.map((row) => String(row.freightItemId))),
     ]);
 
     return {
-      data: rows.map((row) => toListItem(row, pending.has(row._id.toHexString()), zones)),
+      data: rows.map((row) => toListItem(row, pending.has(row._id.toHexString()), zones, items)),
       meta: {
         page: query.page,
         pageSize: query.pageSize,
@@ -397,10 +403,19 @@ export const jobRepository = {
         row,
         charges.some((charge) => charge.approvalState === 'pending'),
         await zoneLabels(),
+        // Today's name. What the invoice printed is frozen on its charge lines.
+        new Map(
+          freightItem
+            ? [
+                [
+                  freightItem.id,
+                  { name: freightItem.name, setPrice: freightItem.pricing === 'set-price' },
+                ],
+              ]
+            : [],
+        ),
       ),
       freightItemId: row.freightItemId.toHexString(),
-      // Today's name. What the invoice printed is frozen on its charge lines.
-      freightItemName: freightItem?.name ?? 'Unknown freight item',
       // A job priced before rate snapshots existed was priced per m².
       areaPriced: (row.appliedRate?.weightChargeKind ?? 'per-m2') === 'per-m2',
       notes: row.notes,
@@ -778,6 +793,7 @@ export const jobRepository = {
       recoveredWeightBasis: null,
       bagCount: input.bagCount,
       freightItemId: new mongoose.Types.ObjectId(input.freightItemId),
+      itemQuantity: input.itemQuantity,
       totalExGst: toDecimal128(input.totalExGst),
       gst: toDecimal128(input.gst),
       totalIncGst: toDecimal128(input.totalIncGst),
@@ -794,7 +810,12 @@ export const jobRepository = {
     });
 
     const row = created.toObject() as unknown as RawJob;
-    return toListItem(row, false, await zoneLabels());
+    return toListItem(
+      row,
+      false,
+      await zoneLabels(),
+      await freightItemRepository.labelsByIds([input.freightItemId]),
+    );
   },
 
   /** Removes a job and everything keyed to it. Compensation for a failed create. */
@@ -1063,6 +1084,10 @@ export const jobRepository = {
         .lean<Array<RawJob & { runSequence: number | null }>>(),
       zoneLabels(),
     ]);
+    // What each stop collects — "2 × Hook bin" on the printed sheet (6 Nov).
+    const items = await freightItemRepository.labelsByIds(
+      rows.map((row) => String(row.freightItemId)),
+    );
 
     return rows.map((row, index) => ({
       id: row._id.toHexString(),
@@ -1083,6 +1108,9 @@ export const jobRepository = {
       contactName: row.siteContactName ?? null,
       contactMobile: row.siteContactMobile ?? null,
       expectedAreaM2: row.expectedAreaM2,
+      freightItemName: items.get(String(row.freightItemId))?.name ?? 'Unknown freight item',
+      itemQuantity: row.itemQuantity ?? 1,
+      setPriceItem: items.get(String(row.freightItemId))?.setPrice ?? false,
       bagCount: row.bagCount,
       accessNotes: row.accessNotes,
       craneAvailable: row.craneAvailable,
@@ -1279,7 +1307,10 @@ function toListItem(
   row: RawJob,
   hasPendingCharges: boolean,
   zones: ReadonlyMap<string, string>,
+  /** Freight items by id — today's names, like the zones above, and whether counted. */
+  items: ReadonlyMap<string, { name: string; setPrice: boolean }>,
 ): JobListItem {
+  const item = items.get(String(row.freightItemId));
   return {
     id: row._id.toHexString(),
     jobNumber: row.jobNumber,
@@ -1321,6 +1352,9 @@ function toListItem(
     // between them is what gets charged separately (Matt, 08:28).
     bagCount: row.bagCount,
     collectedBagCount: row.collectedBagCount ?? null,
+    freightItemName: item?.name ?? 'Unknown freight item',
+    itemQuantity: row.itemQuantity ?? 1,
+    setPriceItem: item?.setPrice ?? false,
     totalExGst: fromDecimal128(row.totalExGst),
     invoiceStatus: row.invoiceStatus,
     hasPendingCharges,
@@ -1562,6 +1596,7 @@ export interface JobPricingInputs {
   expectedAreaM2: number | null;
   bagCount: number;
   freightItemId: string;
+  itemQuantity: number;
   readyDate: string;
   totalExGst: string;
 }
@@ -1572,6 +1607,7 @@ const PRICING_PROJECTION = {
   expectedAreaM2: 1,
   bagCount: 1,
   freightItemId: 1,
+  itemQuantity: 1,
   readyDate: 1,
   totalExGst: 1,
 } as const;
@@ -1583,6 +1619,7 @@ function toPricingInputs(row: {
   expectedAreaM2: number | null;
   bagCount: number;
   freightItemId: mongoose.Types.ObjectId;
+  itemQuantity?: number;
   readyDate: string;
   totalExGst: mongoose.Types.Decimal128;
 }): JobPricingInputs {
@@ -1593,6 +1630,8 @@ function toPricingInputs(row: {
     expectedAreaM2: row.expectedAreaM2,
     bagCount: row.bagCount,
     freightItemId: row.freightItemId.toHexString(),
+    // A job from before 6 Nov that boot has not reached yet held one of it.
+    itemQuantity: row.itemQuantity ?? 1,
     readyDate: row.readyDate,
     totalExGst: fromDecimal128(row.totalExGst),
   };
@@ -1713,11 +1752,89 @@ export async function replaceQuote(
   return true;
 }
 
-/** What setting a job's m² needs to know first. Null for no such job. */
+/**
+ * Take the quoted SERVICE FEE off a job that has not been invoiced (6 Nov) —
+ * the one-off fix for set-price jobs booked while a hook bin still carried it.
+ *
+ * Deliberately NOT a re-price. It keeps every other quoted line exactly as
+ * booked, so it cannot move a bin's price, and it needs no rate card — a job
+ * whose card has since stopped offering the bin still loses the fee. The new
+ * GST is worked out once on the new subtotal, the same way a quote does.
+ *
+ * Null when there is nothing to do: no such job, no fee line, no line for the
+ * item itself, or the job reached an invoice (checked in the same write — a
+ * sent figure never moves).
+ */
+export async function dropQuotedServiceFee(
+  jobId: string,
+): Promise<{ jobNumber: number; previous: string; next: string } | null> {
+  if (!mongoose.isValidObjectId(jobId)) return null;
+  const _id = new mongoose.Types.ObjectId(jobId);
+
+  /*
+   * ⚠️ Only where the item's OWN line is there. A job whose quote somehow
+   * holds the fee and nothing else would be left at $0.00 — collected and
+   * never billed (found in QA on seeded data). Left for the office instead.
+   */
+  const itemLines = await JobChargeModel.countDocuments({
+    jobId: _id,
+    source: 'system',
+    code: { $in: ['freight-item', 'hook-bin'] },
+  });
+  if (itemLines === 0) return null;
+
+  const [job, fees] = await Promise.all([
+    JobModel.findOne(
+      { _id, invoiceStatus: 'not-invoiced' },
+      { jobNumber: 1, totalExGst: 1, appliedRate: 1 },
+    ).lean<{
+      jobNumber: number;
+      totalExGst: mongoose.Types.Decimal128;
+      appliedRate?: unknown;
+    }>(),
+    JobChargeModel.find({ jobId: _id, source: 'system', code: 'service-fee' }, { amount: 1 }).lean<
+      Array<{ _id: mongoose.Types.ObjectId; amount: mongoose.Types.Decimal128 }>
+    >(),
+  ]);
+  if (!job || fees.length === 0) return null;
+
+  const previousCents = moneyToCents(fromDecimal128(job.totalExGst));
+  const feeCents = fees.reduce((sum, fee) => sum + moneyToCents(fromDecimal128(fee.amount)), 0);
+  const nextCents = Math.max(0, previousCents - feeCents);
+  const gstCents = Math.round(nextCents / 10);
+
+  const updated = await JobModel.updateOne(
+    { _id, invoiceStatus: 'not-invoiced' },
+    {
+      $set: {
+        totalExGst: toDecimal128(centsToMoney(nextCents)),
+        gst: toDecimal128(centsToMoney(gstCents)),
+        totalIncGst: toDecimal128(centsToMoney(nextCents + gstCents)),
+        // The snapshot says what was APPLIED — no service fee any more.
+        ...(job.appliedRate ? { 'appliedRate.serviceCharge': toDecimal128('0.00') } : {}),
+      },
+    },
+  );
+  if (updated.matchedCount === 0) return null;
+
+  await JobChargeModel.deleteMany({ _id: { $in: fees.map((fee) => fee._id) } });
+  return {
+    jobNumber: job.jobNumber,
+    previous: centsToMoney(previousCents),
+    next: centsToMoney(nextCents),
+  };
+}
+
+/**
+ * What setting a job's m² or its quantity needs to know first. Null for no
+ * such job.
+ */
 export async function areaStateOf(jobId: string): Promise<{
   status: JobStatus;
   invoiceStatus: Job['invoiceStatus'];
   expectedAreaM2: number | null;
+  freightItemId: string;
+  itemQuantity: number;
   rateCardId: string | null;
 } | null> {
   if (!mongoose.isValidObjectId(jobId)) return null;
@@ -1725,11 +1842,15 @@ export async function areaStateOf(jobId: string): Promise<{
     status: 1,
     invoiceStatus: 1,
     expectedAreaM2: 1,
+    freightItemId: 1,
+    itemQuantity: 1,
     'appliedRate.rateCardId': 1,
   }).lean<{
     status: JobStatus;
     invoiceStatus: Job['invoiceStatus'];
     expectedAreaM2: number | null;
+    freightItemId: mongoose.Types.ObjectId;
+    itemQuantity?: number;
     appliedRate?: { rateCardId?: mongoose.Types.ObjectId | string } | null;
   }>();
   if (!row) return null;
@@ -1737,8 +1858,29 @@ export async function areaStateOf(jobId: string): Promise<{
     status: row.status,
     invoiceStatus: row.invoiceStatus,
     expectedAreaM2: row.expectedAreaM2,
+    freightItemId: row.freightItemId.toHexString(),
+    itemQuantity: row.itemQuantity ?? 1,
     rateCardId: row.appliedRate?.rateCardId ? String(row.appliedRate.rateCardId) : null,
   };
+}
+
+/**
+ * Set how many of the freight item a job carries (6 Nov) — "Change quantity".
+ *
+ * The same guard as `setExpectedArea` below: never once the job is on an
+ * invoice, never on a cancelled job. False when that lost a race.
+ */
+export async function setItemQuantity(jobId: string, itemQuantity: number): Promise<boolean> {
+  if (!mongoose.isValidObjectId(jobId)) return false;
+  const updated = await JobModel.updateOne(
+    {
+      _id: new mongoose.Types.ObjectId(jobId),
+      invoiceStatus: 'not-invoiced',
+      status: { $ne: 'cancelled' },
+    },
+    { $set: { itemQuantity } },
+  );
+  return updated.matchedCount === 1;
 }
 
 /**

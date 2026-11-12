@@ -3,6 +3,7 @@ import type {
   JobChargeDraftSchema,
   JobCommentDraftSchema,
   JobDraftSchema,
+  JobQuantityUpdateSchema,
 } from '@plastago/shared';
 import type { Request, Response } from 'express';
 import { AppError } from '../../lib/app-error.js';
@@ -108,6 +109,22 @@ export const jobController = {
       await jobService.setArea(
         req.validated.params.id,
         req.validated.body.expectedAreaM2,
+        callerOf(req),
+      ),
+    );
+  },
+
+  setQuantity: async (
+    req: ValidatedRequest<{
+      params: typeof JobIdParamsSchema;
+      body: typeof JobQuantityUpdateSchema;
+    }>,
+    res: Response,
+  ): Promise<void> => {
+    res.json(
+      await jobService.setQuantity(
+        req.validated.params.id,
+        req.validated.body.itemQuantity,
         callerOf(req),
       ),
     );

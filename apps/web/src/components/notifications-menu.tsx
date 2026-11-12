@@ -64,11 +64,21 @@ export function NotificationsMenu({
   // `unreadOnly`, the name the API reads. This used to send `read: 'unread'`,
   // which the API dropped as unknown — so the bell listed the newest six, read
   // or not, under a badge that counted only the unread.
-  const { data } = useNotificationList({
-    page: 1,
-    pageSize: 6,
-    filters: { unreadOnly: 'true' },
-  });
+  /*
+   * ⚠️ Live, not loaded once (Wendyll, 6 Nov). The list was fetched when the
+   * page opened and never again, so a driver's message reached the pop-up and
+   * the red count but never this list — and closing the pop-up left nowhere to
+   * find it. Every 20 seconds, the pop-up's own pace, and again whenever the
+   * bell is opened.
+   */
+  const { data, refetch } = useNotificationList(
+    {
+      page: 1,
+      pageSize: 6,
+      filters: { unreadOnly: 'true' },
+    },
+    20_000,
+  );
 
   const items = data?.data ?? [];
   const unread = summary.data?.unread ?? 0;
@@ -82,6 +92,10 @@ export function NotificationsMenu({
   return (
     <Menu
       align="end"
+      onOpen={() => {
+        void refetch();
+        void summary.refetch();
+      }}
       triggerLabel={unread > 0 ? `Notifications — ${String(unread)} unread` : 'Notifications'}
       triggerClassName={cn(
         'relative grid size-9 place-items-center rounded-md transition-colors',

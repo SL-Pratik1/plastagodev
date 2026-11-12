@@ -1,5 +1,9 @@
 import type { Request, Response } from 'express';
-import type { PlaceWriteSchema } from '@plastago/shared';
+import type {
+  PlaceWriteSchema,
+  ZonePinApplySchema,
+  ZonePinPreviewRequestSchema,
+} from '@plastago/shared';
 import type { ValidatedRequest } from '../../middleware/validate.js';
 import { AppError } from '../../lib/app-error.js';
 import type { Caller } from './place.service.js';
@@ -99,6 +103,29 @@ export const placeController = {
     res: Response,
   ): Promise<void> => {
     res.json(await placeService.restore(req.validated.params.id, callerOf(req)));
+  },
+
+  /* ── A zone from a pin and a radius (6 Nov) ─────────────────────────────── */
+
+  localities: async (
+    req: ValidatedRequest<{ query: typeof SearchPlacesQuerySchema }>,
+    res: Response,
+  ): Promise<void> => {
+    res.json(await placeService.searchLocalities(req.validated.query.q, callerOf(req)));
+  },
+
+  previewFromPin: async (
+    req: ValidatedRequest<{ body: typeof ZonePinPreviewRequestSchema }>,
+    res: Response,
+  ): Promise<void> => {
+    res.json(await placeService.previewFromPin(req.validated.body, callerOf(req)));
+  },
+
+  applyFromPin: async (
+    req: ValidatedRequest<{ body: typeof ZonePinApplySchema }>,
+    res: Response,
+  ): Promise<void> => {
+    res.json(await placeService.applyFromPin(req.validated.body, callerOf(req)));
   },
 };
 

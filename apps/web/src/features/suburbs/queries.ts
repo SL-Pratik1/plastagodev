@@ -1,4 +1,4 @@
-import type { Place, PlaceWrite } from '@plastago/shared';
+import type { Place, PlaceWrite, ZonePinApply, ZonePinPreviewRequest } from '@plastago/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { queryKeys } from '@/lib/query-keys';
 import { useServices } from '@/services/services-context';
@@ -76,4 +76,33 @@ export function useRemoveSuburb() {
 export function useRestoreSuburb() {
   const { suburbs } = useServices();
   return useSuburbMutation((id: string) => suburbs.restore(id));
+}
+
+/* ── A zone from a pin and a radius (Matt, 6 Nov) ────────────────────────── */
+
+/** NSW suburbs for the centre picker — from two characters typed. */
+export function useLocalitySearch(query: string) {
+  const { suburbs } = useServices();
+  const term = query.trim();
+  return useQuery({
+    queryKey: [...queryKeys.suburbs.all, 'localities', term],
+    queryFn: () => suburbs.localities(term),
+    enabled: term.length >= 2,
+    placeholderData: (previous) => previous,
+    staleTime: 5 * 60_000,
+  });
+}
+
+/** "Find suburbs" — what the circle holds. Writes nothing, so it invalidates nothing. */
+export function useZonePinPreview() {
+  const { suburbs } = useServices();
+  return useMutation({
+    mutationFn: (request: ZonePinPreviewRequest) => suburbs.previewFromPin(request),
+  });
+}
+
+/** Adds and moves the ticked suburbs — the register, the pickers and the zone counts change. */
+export function useApplyZonePin() {
+  const { suburbs } = useServices();
+  return useSuburbMutation((request: ZonePinApply) => suburbs.applyFromPin(request));
 }

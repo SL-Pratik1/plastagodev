@@ -303,6 +303,7 @@ async function pickPlace() {
           expectedAreaM2: 120,
           bagCount: 10,
           freightItemId: (await seedFreightItemIds())['plasterboard-bagged'],
+          itemQuantity: 1,
           onDate,
         });
       }
@@ -425,6 +426,7 @@ function draftBase(readyDate: string, placeId: string, items: Record<LegacyFreig
     readyDate,
     serviceLevel: 'standard' as const,
     freightItemId: items['plasterboard-bagged'],
+    itemQuantity: 1,
     expectedAreaM2: 0,
     bagCount: 0,
     notes: NOTE,

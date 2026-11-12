@@ -417,13 +417,14 @@ export function AdminCustomerCreatePage() {
             </Field>
 
             {/*
-              One trading brand is not a choice, so the form submits it — the
-              same rule the conversion dialog follows. Only TRADING brands are
-              offered: an archived one stays on its old records but takes no new
-              customers. Shown regardless when something is wrong with it, so an
-              error never sits on a hidden field.
+              Matt, 6 Nov: the FREIGHT ITEM decides the brand on an invoice and
+              certificate, not the customer — one customer can have both. So
+              the customer is no longer asked: every new one is saved on the
+              business's own brand (the first trading one, set above), which
+              only supplies their starting payment terms. Shown only if that
+              ever fails, so an error never sits on a hidden field.
             */}
-            {(activeBrands.length > 1 || errors.brandId) && (
+            {errors.brandId && (
               <Field id="cc-brand" label="Brand" required error={errors.brandId?.message}>
                 {(aria) => (
                   <Select

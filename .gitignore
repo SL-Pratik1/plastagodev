@@ -74,3 +74,9 @@ scripts/e2e.mjs
 
 # The PDemo demo helper. Its own header says TEMPORARY, delete after the demo.
 pw.mjs
+
+# Client-change screenshots. The walkthrough docs beside them are text and stay
+# tracked; the PNGs are a few megabytes per release, they ship to all three
+# surface repos, and nothing builds from them — they exist to be pasted into an
+# email to the client. Keep them on the laptop beside the doc they illustrate.
+docs/client-changes-*/screenshots/

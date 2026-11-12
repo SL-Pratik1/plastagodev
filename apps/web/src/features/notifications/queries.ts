@@ -3,12 +3,17 @@ import { queryKeys } from '@/lib/query-keys';
 import { useServices } from '@/services/services-context';
 import type { ListQuery } from '@/services/types';
 
-export function useNotificationList(query: ListQuery) {
+export function useNotificationList(
+  query: ListQuery,
+  /** How often to look again, in ms — the bell's list is live (6 Nov). Off by default. */
+  refetchInterval?: number,
+) {
   const { notifications } = useServices();
   return useQuery({
     queryKey: queryKeys.notifications.list(query),
     queryFn: () => notifications.list(query),
     placeholderData: (previous) => previous,
+    ...(refetchInterval === undefined ? {} : { refetchInterval }),
   });
 }
 

@@ -618,6 +618,9 @@ function toDriverDay(driver: Driver, date: string, runs: Run[]): DriverDay {
       zoneLabel: stop.zoneLabel,
       serviceLevel: stop.serviceLevel,
       expectedAreaM2: stop.expectedAreaM2,
+      freightItemName: stop.freightItemName,
+      itemQuantity: stop.itemQuantity,
+      setPriceItem: stop.setPriceItem,
       atRisk: stop.atRisk,
     })),
   );

@@ -6,10 +6,14 @@ import { authRepository } from '../domains/auth/auth.repository.js';
 import { migrateBrands, migrateBrandTermsWording } from '../domains/brands/brand.migration.js';
 import { BrandModel } from '../domains/brands/brand.model.js';
 import { migrateCertificates } from '../domains/reports/certificate.migration.js';
-import { migrateCertificateDelivery } from '../domains/accounts/account.migration.js';
+import {
+  migrateAccountsToOwnBrand,
+  migrateCertificateDelivery,
+} from '../domains/accounts/account.migration.js';
 import { migrateFreightItems } from '../domains/freight-items/freight-item.migration.js';
 import { migrateVehicleLinks } from '../domains/fleet/vehicle.migration.js';
 import { migrateSettingsIds } from '../domains/settings/settings.migration.js';
+import { migrateItemQuantities } from '../domains/jobs/job.migration.js';
 
 const log = logger.child({ script: 'migrate-brands' });
 
@@ -48,10 +52,24 @@ async function main(): Promise<void> {
   const vehicleLinks = await migrateVehicleLinks();
   // And rate cards, invoice templates and extra services: Mongo ids (5 Nov).
   const settingsIds = await migrateSettingsIds();
+  // And jobs: a quantity each, and open hook-bin jobs without the service fee (6 Nov).
+  const itemQuantities = await migrateItemQuantities();
+  // And every customer onto the business's own brand, once (6 Nov).
+  const accountsOnOwnBrand = await migrateAccountsToOwnBrand();
   await BrandModel.syncIndexes();
 
   log.info(
-    { ...result, termsWording, certificates, delivery, freightItems, vehicleLinks, settingsIds },
+    {
+      ...result,
+      termsWording,
+      certificates,
+      delivery,
+      freightItems,
+      vehicleLinks,
+      settingsIds,
+      itemQuantities,
+      accountsOnOwnBrand,
+    },
     'migration complete',
   );
   await mongoose.disconnect();

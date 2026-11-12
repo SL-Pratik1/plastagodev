@@ -63,6 +63,7 @@ function quote(overrides: Partial<Parameters<typeof pricingService.quote>[0]> = 
     expectedAreaM2: 823.41,
     bagCount: 0,
     freightItemId: FREIGHT.bagged,
+    itemQuantity: 1,
     onDate: '2026-10-22',
     ...overrides,
   });
@@ -155,25 +156,64 @@ describe('a fixed zone line', () => {
   });
 });
 
-describe('a set-price item — a hook bin', () => {
-  it('charges the service fee plus the item’s set price for the zone, named on the line', async () => {
+describe('a set-price item — a hook bin (Matt, 6 Nov: one flat price)', () => {
+  it('charges only the item’s set price for the zone — no service fee on top', async () => {
     const { preview, appliedRate } = await quote({ freightItemId: FREIGHT.hookBin5 });
 
     expect(preview.lines.map((line) => [line.code, line.description, line.amount])).toEqual([
-      ['service-fee', 'Service fee — Sydney', '190.00'],
       ['freight-item', 'Hook bin 5 m³', '350.00'],
     ]);
+    expect(preview.subtotalExGst).toBe('350.00');
+    expect(preview.gst).toBe('35.00');
+    expect(preview.totalIncGst).toBe('385.00');
     expect(preview.areaPriced).toBe(false);
-    expect(appliedRate).toMatchObject({ weightChargeKind: 'set-price', weightCharge: '350.00' });
+    // The snapshot records what was APPLIED — no service fee.
+    expect(appliedRate).toMatchObject({
+      weightChargeKind: 'set-price',
+      weightCharge: '350.00',
+      serviceCharge: '0.00',
+    });
   });
 
-  it('ignores the card’s fixed weight charge — the item is the second charge', async () => {
+  it('charges the price × the quantity — two hook bins cost two', async () => {
+    const { preview } = await quote({ freightItemId: FREIGHT.hookBin5, itemQuantity: 2 });
+
+    expect(preview.lines).toEqual([
+      {
+        code: 'freight-item',
+        description: 'Hook bin 5 m³',
+        quantity: 2,
+        unitRate: '350.00',
+        amount: '700.00',
+      },
+    ]);
+    expect(preview.subtotalExGst).toBe('700.00');
+    expect(preview.totalIncGst).toBe('770.00');
+  });
+
+  it('keeps the exact cents at any quantity', async () => {
+    itemPrices.set(FREIGHT.hookBin5, '333.33');
+
+    const { preview } = await quote({ freightItemId: FREIGHT.hookBin5, itemQuantity: 3 });
+
+    expect(preview.subtotalExGst).toBe('999.99');
+    expect(preview.gst).toBe('100.00');
+  });
+
+  it('ignores the m², the card’s fixed weight charge and its service fee', async () => {
     rate.weightChargeKind = 'fixed';
     rate.fixedWeightCharge = '112.00';
 
-    const { preview } = await quote({ freightItemId: FREIGHT.hookBin5 });
+    const { preview } = await quote({ freightItemId: FREIGHT.hookBin5, expectedAreaM2: 900 });
 
-    expect(preview.subtotalExGst).toBe('540.00');
+    expect(preview.subtotalExGst).toBe('350.00');
+  });
+
+  it('still adds recycling bags asked for on top', async () => {
+    const { preview } = await quote({ freightItemId: FREIGHT.hookBin5, bagCount: 2 });
+
+    expect(preview.lines.map((line) => line.code)).toEqual(['freight-item', 'recycling-bags']);
+    expect(preview.subtotalExGst).toBe('410.00');
   });
 
   it('refuses an item the card does not offer, naming the field', async () => {
@@ -185,7 +225,30 @@ describe('a set-price item — a hook bin', () => {
 
   /* Matt: *"if they're on the rate card as $0.00, then that's not an option."* */
   it('treats a $0.00 item as not offered', async () => {
-    await expect(quote({ freightItemId: FREIGHT.hookBin15 })).rejects.toMatchObject({ status: 422 });
+    await expect(quote({ freightItemId: FREIGHT.hookBin15 })).rejects.toMatchObject({
+      status: 422,
+    });
+  });
+});
+
+describe('plasterboard keeps its two-part charge (Matt, 6 Nov)', () => {
+  it('per m²: service fee + m² × rate', async () => {
+    const { preview, appliedRate } = await quote({});
+
+    expect(preview.lines.map((line) => line.code)).toEqual(['service-fee', 'area-charge']);
+    expect(appliedRate.serviceCharge).toBe('190.00');
+  });
+
+  it('fixed weight charge: service fee + the weight charge', async () => {
+    rate.weightChargeKind = 'fixed';
+    rate.fixedWeightCharge = '112.00';
+
+    const { preview } = await quote({});
+
+    expect(preview.lines.map((line) => [line.code, line.amount])).toEqual([
+      ['service-fee', '190.00'],
+      ['weight-charge', '112.00'],
+    ]);
   });
 });
 
@@ -201,15 +264,16 @@ describe('a freight item the office added (Matt, 2 Nov)', () => {
     itemPrices.set(SKIP_BIN, '275.00');
   });
 
-  it('is priced at its own set price, under its own name', async () => {
+  it('is priced at its own set price, under its own name, with no service fee', async () => {
     const { preview } = await quote({ freightItemId: SKIP_BIN });
 
+    expect(preview.lines).toHaveLength(1);
     expect(preview.lines.at(-1)).toMatchObject({
       code: 'freight-item',
       description: 'Skip bin 6 m³',
       amount: '275.00',
     });
-    expect(preview.subtotalExGst).toBe('465.00');
+    expect(preview.subtotalExGst).toBe('275.00');
   });
 
   it('still prices once switched off — a job that has it can be re-priced', async () => {
@@ -223,7 +287,7 @@ describe('a freight item the office added (Matt, 2 Nov)', () => {
 
     const { preview } = await quote({ freightItemId: SKIP_BIN });
 
-    expect(preview.subtotalExGst).toBe('465.00');
+    expect(preview.subtotalExGst).toBe('275.00');
   });
 
   it('refuses an item that does not exist, naming the field', async () => {

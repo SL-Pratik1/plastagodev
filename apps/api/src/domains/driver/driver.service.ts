@@ -1634,6 +1634,9 @@ function toRunStop(row: DriverStopRow): RunStop {
      * than reading as "the driver has not counted yet".
      */
     collectedBagCount: row.collectedBagCount ?? null,
+    freightItemName: row.freightItemName,
+    itemQuantity: row.itemQuantity,
+    setPriceItem: row.setPriceItem,
     loadType: row.loadType,
     capturesWeight: row.capturesWeight,
     poNumber: row.poNumber,

@@ -6,6 +6,11 @@ import {
   BrandSchema,
   FreightItemSchema,
   type FreightItemWrite,
+  LocalitySchema,
+  ZonePinPreviewSchema,
+  ZonePinResultSchema,
+  type ZonePinApply,
+  type ZonePinPreviewRequest,
   EmailPreviewSchema,
   EmailTemplateSchema,
   EmailTestResultSchema,
@@ -180,6 +185,31 @@ export function createHttpSuburbService(api: ApiClient): SuburbService {
         api.request(`${base}/${encodeURIComponent(id)}/restore`, {
           method: 'POST',
           schema: PlaceSchema,
+        }),
+      ),
+
+    localities: (query: string) =>
+      viaService(() =>
+        api.request(`${base}/localities?q=${encodeURIComponent(query)}`, {
+          schema: z.array(LocalitySchema),
+        }),
+      ),
+
+    previewFromPin: (request: ZonePinPreviewRequest) =>
+      viaService(() =>
+        api.request(`${base}/from-pin/preview`, {
+          method: 'POST',
+          body: request,
+          schema: ZonePinPreviewSchema,
+        }),
+      ),
+
+    applyFromPin: (request: ZonePinApply) =>
+      viaService(() =>
+        api.request(`${base}/from-pin`, {
+          method: 'POST',
+          body: request,
+          schema: ZonePinResultSchema,
         }),
       ),
   };

@@ -310,6 +310,13 @@ const jobSchema = new Schema(
      * Was a fixed text value; `freight-item.migration.ts` converted every job.
      */
     freightItemId: { type: Schema.Types.ObjectId, required: true, ref: 'FreightItem' },
+    /**
+     * How many of that item — two hook bins on one site (Matt, 6 Nov). A
+     * set-price item is priced at its price × this; a plasterboard item keeps 1,
+     * because its price is the m² or the weight charge. Jobs from before this
+     * existed are given 1 at boot (`migrateItemQuantities`).
+     */
+    itemQuantity: { type: Number, required: true, min: 1, default: 1 },
 
     /* ── Money. `Decimal128`, never a float (§6A.10 #1). ─────────────── */
     totalExGst: { type: Schema.Types.Decimal128, required: true },

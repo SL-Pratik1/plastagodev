@@ -201,6 +201,11 @@ export const BrandSchema = BrandFieldsSchema.extend({
   gbcaBadgeUrl: z.string().nullable(),
   /** Customers on this brand. Archiving is refused while any of them is still active. */
   accountCount: z.number().int().nonnegative(),
+  /**
+   * Switched-on freight items invoiced under this brand (6 Nov) — archiving is
+   * refused while any remain, or new jobs for them would print a retired brand.
+   */
+  freightItemCount: z.number().int().nonnegative(),
 }).meta({ id: 'Brand' });
 
 export type BrandWrite = z.infer<typeof BrandWriteSchema>;

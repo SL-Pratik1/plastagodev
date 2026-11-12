@@ -1,5 +1,6 @@
 import type { Role } from '@plastago/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { BRAND } from './helpers/fake-brands.js';
 import { FREIGHT } from './helpers/fake-freight-items.js';
 
 /**
@@ -21,6 +22,12 @@ vi.mock('../src/domains/freight-items/freight-item.repository.js', async () => {
     },
     createFakeFreightItemRepository,
   };
+});
+
+/* Brands: PlastaGo and EasyLift trade, BrickGo is archived (see fake-brands). */
+vi.mock('../src/domains/brands/brand.repository.js', async () => {
+  const { createFakeBrandRepository: make } = await import('./helpers/fake-brands.js');
+  return { brandRepository: make().repository };
 });
 
 const { createFakeFreightItemRepository } = await import('./helpers/fake-freight-items.js');
@@ -50,13 +57,13 @@ describe('who may do what', () => {
     ['a Super Admin', SUPER_ADMIN],
     ['Operations', OPERATIONS],
   ])('lets %s add an item', async (_who, caller) => {
-    const item = await freightItemService.create({ name: 'Skip bin 6 m³', pricing: 'set-price' }, caller);
+    const item = await freightItemService.create({ name: 'Skip bin 6 m³', pricing: 'set-price', brandId: BRAND.plastago }, caller);
     expect(item).toMatchObject({ name: 'Skip bin 6 m³', pricing: 'set-price', role: null, archived: false });
   });
 
   it('refuses office staff a write', async () => {
     await expect(
-      freightItemService.create({ name: 'Skip bin 6 m³', pricing: 'set-price' }, OFFICE),
+      freightItemService.create({ name: 'Skip bin 6 m³', pricing: 'set-price', brandId: BRAND.plastago }, OFFICE),
     ).rejects.toMatchObject({ status: 403 });
   });
 });
@@ -64,14 +71,14 @@ describe('who may do what', () => {
 describe('names', () => {
   it('refuses a second item with the same name, whatever its capitals', async () => {
     await expect(
-      freightItemService.create({ name: 'HOOK BIN 5 M³', pricing: 'set-price' }, SUPER_ADMIN),
+      freightItemService.create({ name: 'HOOK BIN 5 M³', pricing: 'set-price', brandId: BRAND.plastago }, SUPER_ADMIN),
     ).rejects.toMatchObject({ status: 422, issues: [{ path: 'name' }] });
   });
 
   it('lets an item keep its own name when only its pricing changes', async () => {
     const item = await freightItemService.update(
       FREIGHT.hookBin5,
-      { name: 'Hook bin 5 m³', pricing: 'plasterboard-rate' },
+      { name: 'Hook bin 5 m³', pricing: 'plasterboard-rate', brandId: BRAND.plastago },
       SUPER_ADMIN,
     );
     expect(item.pricing).toBe('plasterboard-rate');
@@ -82,7 +89,7 @@ describe('the two system items', () => {
   it('can be renamed', async () => {
     const item = await freightItemService.update(
       FREIGHT.bagged,
-      { name: 'Bagged plasterboard', pricing: 'plasterboard-rate' },
+      { name: 'Bagged plasterboard', pricing: 'plasterboard-rate', brandId: BRAND.plastago },
       SUPER_ADMIN,
     );
     expect(item).toMatchObject({ name: 'Bagged plasterboard', role: 'bagged' });
@@ -92,7 +99,7 @@ describe('the two system items', () => {
     await expect(
       freightItemService.update(
         FREIGHT.handLoad,
-        { name: 'Plasterboard — hand load', pricing: 'set-price' },
+        { name: 'Plasterboard — hand load', pricing: 'set-price', brandId: BRAND.plastago },
         SUPER_ADMIN,
       ),
     ).rejects.toMatchObject({ status: 422, issues: [{ path: 'pricing' }] });
@@ -135,9 +142,56 @@ describe('switching an item off', () => {
     await expect(
       freightItemService.update(
         '0000000000000000000000dd',
-        { name: 'Ghost', pricing: 'set-price' },
+        { name: 'Ghost', pricing: 'set-price', brandId: BRAND.plastago },
         SUPER_ADMIN,
       ),
     ).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+/** Matt, 6 Nov: the freight item decides the brand on the invoice and certificate. */
+describe('the brand an item invoices under', () => {
+  it('is saved with the item', async () => {
+    const item = await freightItemService.create(
+      { name: 'Bricks — per pallet', pricing: 'set-price', brandId: BRAND.easylift },
+      SUPER_ADMIN,
+    );
+    expect(item.brandId).toBe(BRAND.easylift);
+
+    const moved = await freightItemService.update(
+      item.id,
+      { name: 'Bricks — per pallet', pricing: 'set-price', brandId: BRAND.plastago },
+      OPERATIONS,
+    );
+    expect(moved.brandId).toBe(BRAND.plastago);
+  });
+
+  it.each([
+    ['an archived brand', BRAND.brickgo],
+    ['a brand that does not exist', '0000000000000000000000ee'],
+  ])('refuses %s, naming the field', async (_what, brandId) => {
+    await expect(
+      freightItemService.create({ name: 'Bricks — per bag', pricing: 'set-price', brandId }, SUPER_ADMIN),
+    ).rejects.toMatchObject({ status: 422, issues: [{ path: 'brandId' }] });
+    await expect(
+      freightItemService.update(
+        FREIGHT.hookBin5,
+        { name: 'Hook bin 5 m³', pricing: 'set-price', brandId },
+        SUPER_ADMIN,
+      ),
+    ).rejects.toMatchObject({ status: 422, issues: [{ path: 'brandId' }] });
+  });
+
+  it('will not switch an item back on under a brand archived while it was off', async () => {
+    const item = await freightItemService.create(
+      { name: 'Bricks — loose', pricing: 'set-price', brandId: BRAND.easylift },
+      SUPER_ADMIN,
+    );
+    await freightItemService.archive(item.id, SUPER_ADMIN);
+    store.fake?.items.set(item.id, { ...item, archived: true, brandId: BRAND.brickgo });
+
+    await expect(freightItemService.restore(item.id, SUPER_ADMIN)).rejects.toMatchObject({
+      status: 409,
+    });
   });
 });

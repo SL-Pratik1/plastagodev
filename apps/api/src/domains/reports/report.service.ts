@@ -303,6 +303,19 @@ export const reportService = {
       );
     }
 
+    /*
+     * The brand it is issued under: the JOBS' brand — their freight items'
+     * (Matt, 6 Nov) — not the customer's. A brick pickup is certified as
+     * BrickGo. A certificate spanning pickups under two brands cannot be one
+     * brand's document, so it is refused before a reference is taken.
+     */
+    if (figures.brandIds.length > 1) {
+      throw AppError.conflict(
+        'Those pickups were collected under more than one brand. Prepare a certificate for each pickup instead.',
+      );
+    }
+    const brandId = figures.brandIds[0] ?? account.brandId;
+
     const reference = await nextReference();
 
     /*
@@ -322,8 +335,8 @@ export const reportService = {
       accountId: account.id,
       accountName: account.name,
       accountAddress: addressOf(account),
-      // The customer's brand TODAY, frozen — see `brandId` on the model.
-      brandId: account.brandId,
+      // The jobs' brand, frozen — see `brandId` on the model and above.
+      brandId,
       siteName: input.siteName ?? (input.scope === 'job' ? figures.siteName : null),
       siteAddress: jobContext?.siteAddress ?? null,
       jobId: input.jobId ?? null,

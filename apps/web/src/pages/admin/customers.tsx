@@ -16,7 +16,6 @@ import { DataTableToolbar } from '@/components/data-table/data-table-toolbar';
 import type { DataTableColumn, FilterDefinition } from '@/components/data-table/types';
 import { useListQuery } from '@/components/data-table/use-list-query';
 import { PageHeader } from '@/components/page-header';
-import { useBrandLookup } from '@/features/brands/queries';
 import { useCustomerList } from '@/features/customers/queries';
 import { useRateCardOptions } from '@/features/lookups/queries';
 import { formatRelative } from '@/lib/format';
@@ -113,7 +112,6 @@ function filtersWith(rateCards: readonly { value: string; label: string }[]): Fi
  */
 function columnsWith(
   rateCardLabels: ReadonlyMap<string, string>,
-  brandName: (id: string) => string,
 ): readonly DataTableColumn<AccountListItem>[] {
   return [
     {
@@ -128,12 +126,7 @@ function columnsWith(
         </span>
       ),
     },
-    {
-      id: 'brand',
-      header: 'Brand',
-      priority: 'secondary',
-      cell: (row) => <Badge variant="secondary">{brandName(row.brandId)}</Badge>,
-    },
+    // No Brand column (6 Nov): the freight item decides the brand, not the customer.
     {
       id: 'status',
       header: 'Status',
@@ -224,7 +217,6 @@ export function AdminCustomersPage() {
    */
   const rateCards = useRateCardOptions().data ?? [];
   const rateCardLabels = new Map(rateCards.map((card) => [card.value, card.label]));
-  const brands = useBrandLookup();
 
   return (
     <div className="space-y-6">
@@ -249,7 +241,7 @@ export function AdminCustomersPage() {
 
         <DataTable
           caption="Customer accounts"
-          columns={columnsWith(rateCardLabels, brands.nameOf)}
+          columns={columnsWith(rateCardLabels)}
           rows={data?.data ?? []}
           getRowId={(row) => row.id}
           isPending={isPending}

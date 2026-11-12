@@ -7,6 +7,7 @@ import {
 } from '@plastago/shared';
 import { AppError } from '../../lib/app-error.js';
 import { logger } from '../../lib/logger.js';
+import { brandRepository } from '../brands/brand.repository.js';
 import { freightItemRepository } from './freight-item.repository.js';
 
 const log = logger.child({ module: 'freight-items' });
@@ -45,9 +46,10 @@ export const freightItemService = {
   async create(input: FreightItemWrite, caller: Caller): Promise<FreightItem> {
     assertWriter(caller);
     await assertUniqueName(input.name, null);
+    await assertTradingBrand(input.brandId);
     const item = await freightItemRepository.create(input);
     log.info(
-      { freightItemId: item.id, name: item.name, pricing: item.pricing },
+      { freightItemId: item.id, name: item.name, pricing: item.pricing, brandId: item.brandId },
       'freight item added',
     );
     return item;
@@ -57,6 +59,7 @@ export const freightItemService = {
     assertWriter(caller);
     const item = await getOrThrow(id);
     await assertUniqueName(input.name, id);
+    await assertTradingBrand(input.brandId);
 
     if (item.role !== null && input.pricing !== 'plasterboard-rate') {
       throw AppError.validation(`${item.name} is always priced at the plasterboard rate`, [
@@ -70,7 +73,7 @@ export const freightItemService = {
 
     await freightItemRepository.update(id, input);
     log.info(
-      { freightItemId: id, name: input.name, pricing: input.pricing },
+      { freightItemId: id, name: input.name, pricing: input.pricing, brandId: input.brandId },
       'freight item changed',
     );
     return getOrThrow(id);
@@ -92,7 +95,14 @@ export const freightItemService = {
 
   async restore(id: string, caller: Caller): Promise<FreightItem> {
     assertWriter(caller);
-    await getOrThrow(id);
+    const item = await getOrThrow(id);
+    // Its brand may have been archived while it was off (6 Nov) — never offer it under that.
+    const brand = await brandRepository.findLetterhead(item.brandId);
+    if (!brand?.active) {
+      throw AppError.conflict(
+        `${item.name} is on ${brand?.name ?? 'a brand'} that has been archived — edit it and choose a trading brand first`,
+      );
+    }
     await freightItemRepository.setArchived(id, false);
     log.info({ freightItemId: id }, 'freight item switched back on');
     return getOrThrow(id);
@@ -149,6 +159,19 @@ async function assertUniqueName(name: string, selfId: string | null): Promise<vo
   if (owner !== null && owner !== selfId) {
     throw AppError.validation('There is already a freight item with that name', [
       { path: 'name', message: 'Choose a different name' },
+    ]);
+  }
+}
+
+/**
+ * The brand an item invoices under must exist and still trade (6 Nov). An
+ * archived brand is never offered: a new job would print a retired letterhead.
+ */
+async function assertTradingBrand(brandId: string): Promise<void> {
+  const brand = await brandRepository.findLetterhead(brandId);
+  if (!brand?.active) {
+    throw AppError.validation('Choose a brand that is still trading', [
+      { path: 'brandId', message: 'Choose one of the brands under Settings → Brands' },
     ]);
   }
 }

@@ -46,7 +46,14 @@ import {
 } from '@/features/portal/queries';
 import { todayInSydney } from '@/lib/business-day';
 import { describeError } from '@/lib/error-message';
-import { formatArea, formatDate, formatDateTime, formatMoney, formatWeight } from '@/lib/format';
+import {
+  formatArea,
+  formatDate,
+  formatDateTime,
+  formatItemCount,
+  formatMoney,
+  formatWeight,
+} from '@/lib/format';
 import { useNow } from '@/lib/use-now';
 
 /**
@@ -376,7 +383,10 @@ function PickupDetail({
                       </span>
                     ),
                   },
-                  { label: 'Expected plasterboard', value: formatArea(job.expectedAreaM2) },
+                  // A hook bin is counted, not measured (6 Nov).
+                  job.setPriceItem
+                    ? { label: 'What we collect', value: formatItemCount(job) }
+                    : { label: 'Expected plasterboard', value: formatArea(job.expectedAreaM2) },
                   ...(capturesWeight
                     ? [
                         {

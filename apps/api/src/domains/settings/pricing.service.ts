@@ -45,6 +45,12 @@ export interface QuoteInput {
    */
   freightItemId: string;
   /**
+   * How many of the item (Matt, 6 Nov). A set-price item is priced at its
+   * price × this; a plasterboard item's price is the m² or weight charge, and
+   * the job service holds it to 1.
+   */
+  itemQuantity: number;
+  /**
    * ⚠️ The date this job is priced AS AT — `YYYY-MM-DD`, M6.2.
    *
    * The job's ready date, not today. A pickup booked in September for an
@@ -155,40 +161,6 @@ export const pricingService = {
 
     const lines: PricePreviewLine[] = [];
 
-    /* ── The call-out fee, charged once regardless of size ─────────────── */
-    const serviceCents = moneyToCents(rate.serviceCharge);
-    lines.push({
-      code: 'service-fee',
-      /*
-       * ⚠️ The zone's name is FROZEN into this string here, at quote time, and
-       * this string is persisted onto the charge line and printed on the
-       * invoice. Renaming a zone therefore never rewrites a line on an invoice
-       * already raised — a reprint of a paid invoice stays byte-identical to
-       * the document in the builder's AP system. That is the same freeze
-       * `rateCardLabel` gets two fields below, and it is intended: nothing
-       * backfills these, and no endpoint offers to.
-       */
-      description: `Service fee — ${rate.zoneLabel}`,
-      quantity: 1,
-      unitRate: rate.serviceCharge,
-      amount: centsToMoney(serviceCents),
-    });
-
-    /*
-     * ── The second charge ─────────────────────────────────────────────────
-     * Matt, 21 Oct: *"it's still a two-part charge"*. Which second charge
-     * depends on what is collected and on the zone line:
-     *
-     *  • a set-price item (a hook bin, say) → its price for the zone,
-     *    whatever the area;
-     *  • a fixed line → the flat "Weight charge" (Wisdom's $112), whatever
-     *    the area;
-     *  • otherwise → m² × rate, where there is an area.
-     */
-    let weightCents = 0;
-    let weightChargeKind: AppliedRate['weightChargeKind'] = 'per-m2';
-    let weightCharge: Money | null = null;
-
     /*
      * Read whether or not it is switched off: re-pricing a job that already
      * has an item must keep working after the office stops offering it. A
@@ -200,8 +172,53 @@ export const pricingService = {
         { path: 'freightItemId', message: 'Choose a freight item from the list' },
       ]);
     }
+    const setPrice = item.pricing === 'set-price';
 
-    if (item.pricing === 'set-price') {
+    /*
+     * ── The call-out fee, charged once regardless of size ─────────────────
+     *
+     * ⚠️ Plasterboard only (Matt, 6 Nov). A set-price item — a hook bin, a
+     * skip bin, a pallet of bricks — is ONE price with the service built in:
+     * *"a 10 cubic metre hook bin here in Sydney is $1,500 flat rate… we don't
+     * charge the 190 plus the 1500."* Only the jobs priced on m² or on a fixed
+     * weight charge carry the service fee as well.
+     */
+    const serviceCents = setPrice ? 0 : moneyToCents(rate.serviceCharge);
+    if (!setPrice) {
+      lines.push({
+        code: 'service-fee',
+        /*
+         * ⚠️ The zone's name is FROZEN into this string here, at quote time, and
+         * this string is persisted onto the charge line and printed on the
+         * invoice. Renaming a zone therefore never rewrites a line on an invoice
+         * already raised — a reprint of a paid invoice stays byte-identical to
+         * the document in the builder's AP system. That is the same freeze
+         * `rateCardLabel` gets two fields below, and it is intended: nothing
+         * backfills these, and no endpoint offers to.
+         */
+        description: `Service fee — ${rate.zoneLabel}`,
+        quantity: 1,
+        unitRate: rate.serviceCharge,
+        amount: centsToMoney(serviceCents),
+      });
+    }
+
+    /*
+     * ── The second charge ─────────────────────────────────────────────────
+     * Matt, 21 Oct: *"it's still a two-part charge"*. Which second charge
+     * depends on what is collected and on the zone line:
+     *
+     *  • a set-price item (a hook bin, say) → its price for the zone ×
+     *    how many, whatever the area — and the ONLY charge (see above);
+     *  • a fixed line → the flat "Weight charge" (Wisdom's $112), whatever
+     *    the area;
+     *  • otherwise → m² × rate, where there is an area.
+     */
+    let weightCents = 0;
+    let weightChargeKind: AppliedRate['weightChargeKind'] = 'per-m2';
+    let weightCharge: Money | null = null;
+
+    if (setPrice) {
       const price = await settingsRepository.itemPrice(rate.zoneRateId, item.id);
       /*
        * Empty or $0.00 means the card does not offer this item here — Matt:
@@ -221,14 +238,16 @@ export const pricingService = {
         );
       }
 
-      weightCents = moneyToCents(price);
+      // Whole cents × a whole count — exact, no rounding anywhere.
+      weightCents = moneyToCents(price) * input.itemQuantity;
       weightChargeKind = 'set-price';
+      // The unit price, as the rate card states it — the quantity is on the line.
       weightCharge = price;
       lines.push({
         code: 'freight-item',
         // Frozen onto the charge line and the invoice, like the zone's name.
         description: item.name,
-        quantity: 1,
+        quantity: input.itemQuantity,
         unitRate: price,
         amount: centsToMoney(weightCents),
       });
@@ -311,7 +330,8 @@ export const pricingService = {
         /** Frozen, like `rateCardLabel` — see the note on the service-fee line. */
         zoneLabel: rate.zoneLabel,
         scheduleFrom: rate.scheduleFrom,
-        serviceCharge: rate.serviceCharge,
+        // As APPLIED: a set-price item carried no service fee, so the snapshot says $0.
+        serviceCharge: setPrice ? centsToMoney(0) : rate.serviceCharge,
         ratePerM2: rate.ratePerM2,
         weightChargeKind,
         weightCharge,

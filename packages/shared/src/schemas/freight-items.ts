@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { BrandIdSchema } from './party.js';
 import { ObjectIdSchema } from './primitives.js';
 
 /**
@@ -46,6 +47,13 @@ export const FreightItemSchema = z
     pricing: FreightItemPricingSchema,
     /** Set on the two items the system books itself; null on every other. */
     role: FreightItemRoleSchema.nullable(),
+    /**
+     * The brand a job for this item is invoiced and certified under (Matt,
+     * 6 Nov: *"it's the product that's getting sold — it is defining what the
+     * brand is, not the customer"*). A pallet of bricks → BrickGo; plasterboard
+     * → PlastaGo, whoever the customer is. REFERENCE → `brands._id`.
+     */
+    brandId: BrandIdSchema,
     /** Switched off: no longer offered for new jobs. Jobs that have it keep it. */
     archived: z.boolean(),
   })
@@ -62,6 +70,8 @@ export const FreightItemWriteSchema = z
       .min(1, 'Name the freight item')
       .max(60, 'Keep the name under 60 characters'),
     pricing: FreightItemPricingSchema,
+    /** Which brand invoices and certifies this item (6 Nov). Must be an active brand. */
+    brandId: BrandIdSchema,
   })
   .meta({ id: 'FreightItemWrite' });
 

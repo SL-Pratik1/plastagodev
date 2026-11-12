@@ -14,6 +14,8 @@ import { toJobPhotoViews } from '../jobs/job-photo.view.js';
 import { InvoiceModel } from '../invoices/invoice.model.js';
 import { RunModel } from '../dispatch/run.model.js';
 import { CertificateModel } from '../reports/certificate.model.js';
+import { freightItemRepository } from '../freight-items/freight-item.repository.js';
+import { brandRepository } from '../brands/brand.repository.js';
 import { ChangeRequestModel, ReadinessCertificationModel } from './portal.model.js';
 
 /**
@@ -78,6 +80,7 @@ const VISIBLE_INVOICE_STATUSES: PortalInvoice['status'][] = [
 interface RawPortalInvoice {
   _id: mongoose.Types.ObjectId;
   invoiceNumber: number;
+  brandId: mongoose.Types.ObjectId;
   kind: 'base' | 'additional-charges';
   status: string;
   jobId: mongoose.Types.ObjectId | null;
@@ -112,6 +115,8 @@ interface RawJob {
   expectedAreaM2: number | null;
   recoveredWeightKg: number | null;
   bagCount: number;
+  freightItemId: mongoose.Types.ObjectId;
+  itemQuantity?: number;
   totalIncGst: mongoose.Types.Decimal128;
   completedAt: Date | null;
   arrivedAt: Date | null;
@@ -205,15 +210,16 @@ export const portalRepository = {
     ]);
 
     const jobIds = rows.map((row) => row._id);
-    const [photoCounts, certifications, plannedDates] = await Promise.all([
+    const [photoCounts, certifications, plannedDates, items] = await Promise.all([
       countPhotos(jobIds),
       latestCertifications(jobIds),
       runDates(rows),
+      freightItemRepository.labelsByIds(rows.map((row) => String(row.freightItemId))),
     ]);
 
     return {
       data: rows.map((row) =>
-        toListItem(row, canSeePricing, photoCounts, certifications, plannedDates),
+        toListItem(row, canSeePricing, photoCounts, certifications, plannedDates, items),
       ),
       meta: {
         page: query.page,
@@ -267,9 +273,10 @@ export const portalRepository = {
 
     const photoCounts = new Map([[row._id.toHexString(), photos.length]]);
     const plannedDates = await runDates([row]);
+    const items = await freightItemRepository.labelsByIds([String(row.freightItemId)]);
 
     return {
-      ...toListItem(row, canSeePricing, photoCounts, certifications, plannedDates),
+      ...toListItem(row, canSeePricing, photoCounts, certifications, plannedDates, items),
       builderName: row.builderName,
       zoneId: row.zoneId.toString(),
       /*
@@ -463,6 +470,11 @@ export const portalRepository = {
       bagCount: number;
       /** Cast to the ObjectId reference by the schema on the way in. */
       freightItemId: string;
+      /**
+       * Set only when the item changed — the job follows its NEW item's brand
+       * (6 Nov). Cast to the ObjectId reference by the schema, like the item.
+       */
+      brandId?: string;
       serviceLevel: 'standard' | 'urgent';
       poNumber: string | null;
       notes: string;
@@ -579,8 +591,11 @@ function toListItem(
   photoCounts: Map<string, number>,
   certifications: Map<string, Certification>,
   plannedDates: Map<string, string>,
+  /** Freight items by id: today's name, and whether counted (6 Nov). */
+  items: ReadonlyMap<string, { name: string; setPrice: boolean }>,
 ): PortalJobListItem {
   const certification = certifications.get(row._id.toHexString());
+  const item = items.get(String(row.freightItemId));
 
   return {
     id: row._id.toHexString(),
@@ -601,6 +616,10 @@ function toListItem(
     expectedAreaM2: row.expectedAreaM2,
     recoveredWeightKg: row.recoveredWeightKg,
     bagCount: row.bagCount,
+    freightItemName: item?.name ?? 'Unknown freight item',
+    // A job boot has not reached yet held one of it.
+    itemQuantity: row.itemQuantity ?? 1,
+    setPriceItem: item?.setPrice ?? false,
     /*
      * ⚠️ Nulled by the SERVER for a site supervisor (M1.5).
      *
@@ -777,11 +796,14 @@ export async function listInvoices(
     Array<{ _id: mongoose.Types.ObjectId; siteName: string }>
   >();
   const siteByJob = new Map(jobs.map((job) => [job._id.toHexString(), job.siteName]));
+  // Each invoice's own brand prefix (6 Nov) — one read for the page.
+  const letterheads = await brandRepository.findLetterheads(rows.map((row) => String(row.brandId)));
 
   return {
     data: rows.map((row): PortalInvoice => ({
       id: row._id.toHexString(),
       invoiceNumber: row.invoiceNumber,
+      invoiceNumberPrefix: letterheads.get(String(row.brandId))?.invoicePrefix.trim() ?? '',
       kind: row.kind,
       status: row.status as PortalInvoice['status'],
       jobId: row.jobId ? row.jobId.toHexString() : null,

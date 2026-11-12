@@ -228,6 +228,67 @@ export const placeRepository = {
     );
   },
 
+  /**
+   * The register rows for a set of suburb + postcode pairs (6 Nov — "suburbs
+   * from a pin"), keyed `suburb-lowercase|postcode`. Matched without case:
+   * "ORAN PARK" from the bundled list and "Oran Park" typed by hand are one
+   * suburb. One read for the whole circle.
+   */
+  async findByKeys(
+    keys: ReadonlyArray<{ suburb: string; postcode: string }>,
+  ): Promise<Map<string, Place>> {
+    const postcodes = [...new Set(keys.map((key) => key.postcode))];
+    if (postcodes.length === 0) return new Map();
+    const rows = await PlaceModel.aggregate<RawPlace>([
+      { $match: { postcode: { $in: postcodes } } },
+      ...WITH_ZONE,
+    ]);
+    return new Map(
+      rows.map((row) => [`${row.suburb.toLowerCase()}|${row.postcode}`, toPlace(row)]),
+    );
+  },
+
+  /**
+   * Many suburbs into the register at once (6 Nov). Unordered, so one that
+   * somebody added meanwhile (the unique suburb + postcode index) is skipped
+   * rather than failing the rest. Returns how many went in.
+   */
+  async insertMany(drafts: readonly LocatedPlaceWrite[]): Promise<number> {
+    if (drafts.length === 0) return 0;
+    try {
+      const created = await PlaceModel.insertMany(
+        drafts.map((draft) => ({
+          ...draft,
+          label: labelFor(draft),
+          zoneId: new Types.ObjectId(draft.zoneId),
+          archived: false,
+        })),
+        { ordered: false },
+      );
+      return created.length;
+    } catch (error) {
+      // A duplicate among many: the rest are in. Report how many.
+      const inserted = (error as { insertedDocs?: unknown[] }).insertedDocs;
+      if (Array.isArray(inserted)) return inserted.length;
+      throw error;
+    }
+  },
+
+  /**
+   * Put register rows into a zone — moved from another one, or brought back
+   * from retired (6 Nov). Re-zoning prices the NEXT booking only; jobs froze
+   * their own zone. Returns how many changed.
+   */
+  async moveToZone(ids: readonly string[], zoneId: string): Promise<number> {
+    const valid = ids.filter((id) => Types.ObjectId.isValid(id));
+    if (valid.length === 0) return 0;
+    const result = await PlaceModel.updateMany(
+      { _id: { $in: valid.map((id) => new Types.ObjectId(id)) } },
+      { $set: { zoneId: new Types.ObjectId(zoneId), archived: false } },
+    );
+    return result.modifiedCount;
+  },
+
   async remove(id: string): Promise<void> {
     await PlaceModel.deleteOne({ _id: new Types.ObjectId(id) });
   },

@@ -2,7 +2,12 @@ import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { asyncHandler } from '../../lib/async-handler.js';
 import { AppError } from '../../lib/app-error.js';
-import { PlaceWriteSchema, ROLES } from '@plastago/shared';
+import {
+  PlaceWriteSchema,
+  ROLES,
+  ZonePinApplySchema,
+  ZonePinPreviewRequestSchema,
+} from '@plastago/shared';
 import { requireAuth, requireRole } from '../../middleware/require-auth.js';
 import { validate } from '../../middleware/validate.js';
 import { placeController } from './place.controller.js';
@@ -88,6 +93,30 @@ const PLACE_ADMIN = requireRole('super-admin', 'operations');
 
 /** The whole table, archived rows included. `GET /places` above is the picker. */
 placeRouter.get('/places/all', PLACE_ADMIN, asyncHandler(placeController.list));
+
+/*
+ * A zone from a pin and a radius (Matt, 6 Nov). Registered BEFORE
+ * `/places/:id` so "from-pin" is never read as an id. Same roles as adding
+ * one suburb: it is the same statement — "we collect from here" — many times.
+ */
+placeRouter.get(
+  '/places/localities',
+  PLACE_ADMIN,
+  validate({ query: SearchPlacesQuerySchema }),
+  asyncHandler(placeController.localities),
+);
+placeRouter.post(
+  '/places/from-pin/preview',
+  PLACE_ADMIN,
+  validate({ body: ZonePinPreviewRequestSchema }),
+  asyncHandler(placeController.previewFromPin),
+);
+placeRouter.post(
+  '/places/from-pin',
+  PLACE_ADMIN,
+  validate({ body: ZonePinApplySchema }),
+  asyncHandler(placeController.applyFromPin),
+);
 
 placeRouter.post(
   '/places',

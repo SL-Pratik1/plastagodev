@@ -95,6 +95,7 @@ import { SmsTemplatesSection } from '@/features/sms-templates/components/sms-tem
 import { FreightItemsSection } from '@/features/freight-items/components/freight-items-section';
 import { useFreightItems } from '@/features/freight-items/queries';
 import { SuburbsSection } from '@/features/suburbs/components/suburbs-section';
+import { ZonePinDialog } from '@/features/suburbs/components/zone-pin-dialog';
 import { TermsLibraryCard } from '@/features/terms/components/terms-library-card';
 import { DriverListsCard } from '@/features/settings/components/driver-lists-card';
 import { todayInSydney } from '@/lib/business-day';
@@ -741,6 +742,8 @@ function ZonesCard({
   rateCards: readonly RateCardSummary[];
 }) {
   const [adding, setAdding] = useState(false);
+  /** The zone whose suburbs are being drawn from a pin (6 Nov), or null. */
+  const [pinZone, setPinZone] = useState<ZoneSummary | null>(null);
   const order = zones.filter((zone) => !zone.archived).map((zone) => zone.id);
 
   return (
@@ -783,6 +786,9 @@ function ZonesCard({
               order={order}
               isFirst={index === 0}
               isLast={index === zones.length - 1}
+              onAddFromPin={() => {
+                setPinZone(zone);
+              }}
             />
           ))}
 
@@ -801,7 +807,20 @@ function ZonesCard({
         onClose={() => {
           setAdding(false);
         }}
+        // Matt, 6 Nov: a new zone's next step is its suburbs — straight on to the pin.
+        onCreated={(zone) => {
+          setPinZone(zone);
+        }}
       />
+
+      {pinZone && (
+        <ZonePinDialog
+          zone={pinZone}
+          onClose={() => {
+            setPinZone(null);
+          }}
+        />
+      )}
     </>
   );
 }
@@ -811,11 +830,14 @@ function ZoneRow({
   order,
   isFirst,
   isLast,
+  onAddFromPin,
 }: {
   zone: ZoneSummary;
   order: readonly string[];
   isFirst: boolean;
   isLast: boolean;
+  /** Opens "Add suburbs from a pin" for this zone (6 Nov). */
+  onAddFromPin: () => void;
 }) {
   const toast = useToast();
   const rename = useRenameZone();
@@ -1003,6 +1025,18 @@ function ZoneRow({
         >
           Manage suburbs
         </Link>
+        {!zone.archived && (
+          <>
+            {' · '}
+            <button
+              type="button"
+              className="focus-ring rounded text-primary underline underline-offset-2"
+              onClick={onAddFromPin}
+            >
+              Add suburbs from a pin
+            </button>
+          </>
+        )}
       </p>
 
       <ConfirmDialog
@@ -1035,12 +1069,15 @@ function AddZoneDialog({
   rateCards,
   open,
   onClose,
+  onCreated,
 }: {
   zones: readonly ZoneSummary[];
   /** Only for the preview — the copy itself happens server-side, per card. */
   rateCards: readonly RateCardSummary[];
   open: boolean;
   onClose: () => void;
+  /** Called with the new zone, so its suburbs can be drawn from a pin next (6 Nov). */
+  onCreated: (zone: ZoneSummary) => void;
 }) {
   const toast = useToast();
   const create = useCreateZone();
@@ -1119,8 +1156,9 @@ function AddZoneDialog({
       onClose();
       toast.success(
         `${zone.label} added`,
-        'Every rate card now prices it. Point a suburb at it before booking.',
+        'Every rate card now prices it. Now choose its suburbs — a pin and a distance.',
       );
+      onCreated(zone);
     } catch (caught) {
       const described = describeError(caught);
       toast.error(described.title, described.detail);
@@ -1949,7 +1987,9 @@ function ZoneRateFields({
       */}
       <p className="text-xs text-muted-foreground">
         Rates take four decimal places — 0.1625 is kept as 0.1625, not rounded to cents. A fixed
-        weight charge ignores the m². Leave a freight item blank if this card does not offer it.
+        weight charge ignores the m². Leave a freight item blank if this card does not offer it. A
+        freight item’s set price is the whole charge, per item: the service charge applies to
+        plasterboard only.
       </p>
     </div>
   );

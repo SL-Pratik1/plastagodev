@@ -1,4 +1,5 @@
 import type { FreightItem, FreightItemRole, FreightItemWrite } from '@plastago/shared';
+import { BRAND } from './fake-brands.js';
 
 /**
  * Freight items for the tests (Matt, 2 Nov) — the five the boot migration
@@ -13,11 +14,11 @@ export const FREIGHT = {
 } as const;
 
 export const SEED_FREIGHT_ITEMS: readonly FreightItem[] = [
-  { id: FREIGHT.bagged, name: 'Plasterboard — bagged', pricing: 'plasterboard-rate', role: 'bagged', archived: false },
-  { id: FREIGHT.handLoad, name: 'Plasterboard — hand load', pricing: 'plasterboard-rate', role: 'hand-load', archived: false },
-  { id: FREIGHT.hookBin5, name: 'Hook bin 5 m³', pricing: 'set-price', role: null, archived: false },
-  { id: FREIGHT.hookBin10, name: 'Hook bin 10 m³', pricing: 'set-price', role: null, archived: false },
-  { id: FREIGHT.hookBin15, name: 'Hook bin 15 m³', pricing: 'set-price', role: null, archived: false },
+  { id: FREIGHT.bagged, name: 'Plasterboard — bagged', pricing: 'plasterboard-rate', role: 'bagged', brandId: BRAND.plastago, archived: false },
+  { id: FREIGHT.handLoad, name: 'Plasterboard — hand load', pricing: 'plasterboard-rate', role: 'hand-load', brandId: BRAND.plastago, archived: false },
+  { id: FREIGHT.hookBin5, name: 'Hook bin 5 m³', pricing: 'set-price', role: null, brandId: BRAND.plastago, archived: false },
+  { id: FREIGHT.hookBin10, name: 'Hook bin 10 m³', pricing: 'set-price', role: null, brandId: BRAND.plastago, archived: false },
+  { id: FREIGHT.hookBin15, name: 'Hook bin 15 m³', pricing: 'set-price', role: null, brandId: BRAND.plastago, archived: false },
 ];
 
 let counter = 0;
@@ -55,6 +56,7 @@ export function createFakeFreightItemRepository() {
         name: input.name,
         pricing: input.pricing,
         role: null,
+        brandId: input.brandId,
         archived: false,
       };
       items.set(item.id, item);
@@ -62,7 +64,9 @@ export function createFakeFreightItemRepository() {
     },
     async update(id: string, input: FreightItemWrite): Promise<void> {
       const item = items.get(id);
-      if (item) items.set(id, { ...item, name: input.name, pricing: input.pricing });
+      if (item) {
+        items.set(id, { ...item, name: input.name, pricing: input.pricing, brandId: input.brandId });
+      }
       return Promise.resolve();
     },
     async setArchived(id: string, archived: boolean): Promise<void> {

@@ -665,10 +665,12 @@ export function ConvertLeadDialog({
           </Field>
 
           {/*
-            One trading brand is not a choice, so the form submits it. Shown
-            regardless when the server refused it, so the error is never hidden.
+            Matt, 6 Nov: the freight item decides the brand on an invoice, not
+            the customer, so the customer is no longer asked — they are saved on
+            the business's own brand (the first trading one, set above). Shown
+            only when the server refused it, so the error is never hidden.
           */}
-          {(activeBrands.length > 1 || errors.brandId) && (
+          {errors.brandId && (
             <Field
               id="convert-brand"
               label="Brand"

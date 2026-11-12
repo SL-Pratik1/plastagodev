@@ -15,6 +15,7 @@ interface RawFreightItem {
   name: string;
   pricing: FreightItemPricing;
   role?: FreightItemRole | null;
+  brandId: Types.ObjectId;
   archived: boolean;
 }
 
@@ -24,6 +25,7 @@ function toFreightItem(row: RawFreightItem): FreightItem {
     name: row.name,
     pricing: row.pricing,
     role: row.role ?? null,
+    brandId: String(row.brandId),
     archived: row.archived,
   };
 }
@@ -59,14 +61,30 @@ export const freightItemRepository = {
 
   /** Names for a set of ids, for showing jobs. One read however many jobs. */
   async namesByIds(ids: readonly string[]): Promise<Map<string, string>> {
+    const labels = await this.labelsByIds(ids);
+    return new Map([...labels].map(([id, label]) => [id, label.name]));
+  },
+
+  /**
+   * Name and whether it is counted (a set-price item) for a set of ids — what a
+   * list of jobs shows: "2 × Hook bin 10 m³" or the m² (6 Nov). One read.
+   */
+  async labelsByIds(
+    ids: readonly string[],
+  ): Promise<Map<string, { name: string; setPrice: boolean }>> {
     const valid = [...new Set(ids)].filter((id) => Types.ObjectId.isValid(id));
     if (valid.length === 0) return new Map();
     const rows = await FreightItemModel.find({
       _id: { $in: valid.map((id) => new Types.ObjectId(id)) },
     })
-      .select({ name: 1 })
-      .lean<Array<{ _id: Types.ObjectId; name: string }>>();
-    return new Map(rows.map((row) => [row._id.toHexString(), row.name]));
+      .select({ name: 1, pricing: 1 })
+      .lean<Array<{ _id: Types.ObjectId; name: string; pricing: string }>>();
+    return new Map(
+      rows.map((row) => [
+        row._id.toHexString(),
+        { name: row.name, setPrice: row.pricing === 'set-price' },
+      ]),
+    );
   },
 
   async create(input: FreightItemWrite): Promise<FreightItem> {
@@ -78,6 +96,7 @@ export const freightItemRepository = {
       name: input.name,
       pricing: input.pricing,
       role: null,
+      brandId: new Types.ObjectId(input.brandId),
       archived: false,
       displayOrder: (last?.displayOrder ?? -1) + 1,
     });
@@ -87,7 +106,13 @@ export const freightItemRepository = {
   async update(id: string, input: FreightItemWrite): Promise<void> {
     await FreightItemModel.updateOne(
       { _id: new Types.ObjectId(id) },
-      { $set: { name: input.name, pricing: input.pricing } },
+      {
+        $set: {
+          name: input.name,
+          pricing: input.pricing,
+          brandId: new Types.ObjectId(input.brandId),
+        },
+      },
     );
   },
 

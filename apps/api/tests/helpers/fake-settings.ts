@@ -254,6 +254,7 @@ export function createFakeSettingsRepository() {
     accountCount: 0,
     jobCount: 0,
     archivable: true,
+    pin: null,
   }));
 
   /** Rate rows per zone, so a copy can be asserted rather than assumed. */
@@ -481,6 +482,7 @@ export function createFakeSettingsRepository() {
           accountCount: 0,
           jobCount: 0,
           archivable: true,
+          pin: null,
         },
       ];
 
@@ -667,10 +669,13 @@ export function createFakeSettingsRepository() {
     async resolveTemplateFor(accountTemplateId: string | null, brandId: BrandId) {
       const templates = settings.invoicing.templates;
 
+      // Only where it is this invoice's brand (6 Nov) — as the real repository.
       const named =
         accountTemplateId === null
           ? undefined
-          : templates.find((template) => template.id === accountTemplateId);
+          : templates.find(
+              (template) => template.id === accountTemplateId && template.brandId === brandId,
+            );
 
       return Promise.resolve(
         named ?? templates.find((template) => template.brandId === brandId) ?? null,
@@ -1070,6 +1075,7 @@ function baseSettings(): Settings {
         accountCount: 0,
         jobCount: 0,
         archivable: true,
+        pin: null,
       })),
       /*
        * The seeded cards, each with one open schedule from `2026-04-01`.

@@ -125,6 +125,11 @@ import type {
   AddressDetails,
   AddressSuggestions,
   PlaceWrite,
+  Locality,
+  ZonePinApply,
+  ZonePinPreview,
+  ZonePinPreviewRequest,
+  ZonePinResult,
   PricePreview,
   RateCardCreate,
   RateCardSummary,
@@ -442,6 +447,11 @@ export interface JobService {
    * completed job held for it is invoiced there and then.
    */
   setArea: (id: string, expectedAreaM2: number) => Promise<JobAreaResult>;
+  /**
+   * How many of a set-price item (6 Nov) — two hook bins where one was booked.
+   * Re-prices the job; refused once it is on an invoice.
+   */
+  setQuantity: (id: string, itemQuantity: number) => Promise<JobAreaResult>;
   /**
    * M2.11 / M8.6 · W50, W102 — post to one of the job's three threads.
    *
@@ -1176,6 +1186,12 @@ export interface SuburbService {
    */
   remove: (id: string) => Promise<Place | null>;
   restore: (id: string) => Promise<Place>;
+  /** A zone from a pin and a radius (6 Nov): the NSW suburbs, for choosing the centre. */
+  localities: (query: string) => Promise<Locality[]>;
+  /** Every NSW suburb inside the circle, and what adding it would do. Writes nothing. */
+  previewFromPin: (request: ZonePinPreviewRequest) => Promise<ZonePinPreview>;
+  /** Adds the ticked suburbs to the zone and moves the ticked ones into it. */
+  applyFromPin: (request: ZonePinApply) => Promise<ZonePinResult>;
 }
 
 /**

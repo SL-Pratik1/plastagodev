@@ -56,6 +56,7 @@ describe('quoting a job', () => {
   it('prices Matt’s Domain job to the cent', async () => {
     const quote = await pricingService.quote({
       freightItemId: FREIGHT.bagged,
+      itemQuantity: 1,
       rateCardId: '6a000000000000000000c1d0',
       zoneId: ZONE.sydney,
       expectedAreaM2: 823.41,
@@ -71,6 +72,7 @@ describe('quoting a job', () => {
   it('returns a breakdown, not just a total', async () => {
     const quote = await pricingService.quote({
       freightItemId: FREIGHT.bagged,
+      itemQuantity: 1,
       rateCardId: '6a0000000000000000000a01',
       zoneId: ZONE.sydney,
       expectedAreaM2: 1000,
@@ -92,6 +94,7 @@ describe('quoting a job', () => {
   it('conforms to the shared contract', async () => {
     const quote = await pricingService.quote({
       freightItemId: FREIGHT.bagged,
+      itemQuantity: 1,
       rateCardId: '6a0000000000000000000def',
       zoneId: ZONE.newcastle,
       expectedAreaM2: 500,
@@ -107,6 +110,7 @@ describe('quoting a job', () => {
   it('charges the zone the job is in, not the one before it', async () => {
     const sydney = await pricingService.quote({
       freightItemId: FREIGHT.bagged,
+      itemQuantity: 1,
       rateCardId: '6a0000000000000000000def',
       zoneId: ZONE.sydney,
       expectedAreaM2: 1000,
@@ -115,6 +119,7 @@ describe('quoting a job', () => {
     });
     const wollongong = await pricingService.quote({
       freightItemId: FREIGHT.bagged,
+      itemQuantity: 1,
       rateCardId: '6a0000000000000000000def',
       zoneId: ZONE.wollongong,
       expectedAreaM2: 1000,
@@ -123,6 +128,7 @@ describe('quoting a job', () => {
     });
     const newcastle = await pricingService.quote({
       freightItemId: FREIGHT.bagged,
+      itemQuantity: 1,
       rateCardId: '6a0000000000000000000def',
       zoneId: ZONE.newcastle,
       expectedAreaM2: 1000,
@@ -143,6 +149,7 @@ describe('quoting a job', () => {
   it('prices a job with no area at the call-out fee, and says so', async () => {
     const quote = await pricingService.quote({
       freightItemId: FREIGHT.bagged,
+      itemQuantity: 1,
       rateCardId: '6a000000000000000000a150',
       zoneId: ZONE.sydney,
       expectedAreaM2: null,
@@ -158,6 +165,7 @@ describe('quoting a job', () => {
   it('omits the area line rather than showing a zero one', async () => {
     const quote = await pricingService.quote({
       freightItemId: FREIGHT.bagged,
+      itemQuantity: 1,
       rateCardId: '6a0000000000000000000def',
       zoneId: ZONE.sydney,
       expectedAreaM2: 0,
@@ -174,6 +182,7 @@ describe('quoting a job', () => {
     // own breakdown.
     const quote = await pricingService.quote({
       freightItemId: FREIGHT.bagged,
+      itemQuantity: 1,
       rateCardId: '6a0000000000000000000def',
       zoneId: ZONE.sydney,
       expectedAreaM2: 823.41,
@@ -190,6 +199,7 @@ describe('quoting a job', () => {
 
     const quote = await pricingService.quote({
       freightItemId: FREIGHT.bagged,
+      itemQuantity: 1,
       rateCardId: '6a0000000000000000000a04',
       zoneId: ZONE.sydney,
       expectedAreaM2: 100,
@@ -213,6 +223,7 @@ describe('quoting a job', () => {
     await expect(
       pricingService.quote({
         freightItemId: FREIGHT.bagged,
+        itemQuantity: 1,
         rateCardId: '6a0000000000000000000def',
         zoneId: ZONE.newcastle,
         expectedAreaM2: 100,
@@ -231,6 +242,7 @@ describe('quoting a job', () => {
     await expect(
       pricingService.quote({
         freightItemId: FREIGHT.bagged,
+        itemQuantity: 1,
         rateCardId: '6a0000000000000000000def',
         zoneId: ZONE.newcastle,
         expectedAreaM2: 100,
@@ -251,6 +263,7 @@ describe('quoting a job', () => {
   it('looks up the card it was asked for', async () => {
     await pricingService.quote({
       freightItemId: FREIGHT.bagged,
+      itemQuantity: 1,
       rateCardId: '6a000000000000000000a150',
       zoneId: ZONE.wollongong,
       expectedAreaM2: 10,
@@ -273,6 +286,7 @@ describe('quoting a job', () => {
   it('does not go looking for bag rates when there are no bags', async () => {
     await pricingService.quote({
       freightItemId: FREIGHT.bagged,
+      itemQuantity: 1,
       rateCardId: '6a0000000000000000000def',
       zoneId: ZONE.sydney,
       expectedAreaM2: 100,

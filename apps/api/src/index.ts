@@ -7,10 +7,15 @@ import { connectMongo, disconnectMongo, isMongoConnected, settleModelInit } from
 import { authRepository } from './domains/auth/auth.repository.js';
 import { migrateBrands, migrateBrandTermsWording } from './domains/brands/brand.migration.js';
 import { migrateCertificates } from './domains/reports/certificate.migration.js';
-import { migrateCertificateDelivery } from './domains/accounts/account.migration.js';
+import {
+  migrateAccountsToOwnBrand,
+  migrateCertificateDelivery,
+} from './domains/accounts/account.migration.js';
 import { migrateFreightItems } from './domains/freight-items/freight-item.migration.js';
 import { migrateVehicleLinks } from './domains/fleet/vehicle.migration.js';
 import { migrateSettingsIds } from './domains/settings/settings.migration.js';
+import { migrateItemQuantities } from './domains/jobs/job.migration.js';
+import { seedLocalities } from './domains/localities/locality.migration.js';
 import { emailTemplateService } from './domains/email-templates/email-template.service.js';
 import { smsTemplateService } from './domains/sms-templates/sms-template.service.js';
 import { wireExtractor } from './domains/extractor/extractor.service.js';
@@ -102,6 +107,12 @@ async function prepareDatabase(): Promise<void> {
     await migrateVehicleLinks();
     // Rate cards, invoice templates and extra services get Mongo ids; every link follows (5 Nov).
     await migrateSettingsIds();
+    // Jobs get a quantity; open hook-bin jobs lose the service fee, once (6 Nov).
+    await migrateItemQuantities();
+    // Once: every customer onto the business's own brand — the item decides now (6 Nov).
+    await migrateAccountsToOwnBrand();
+    // Every NSW suburb, for zones drawn from a pin and a radius (6 Nov). Free once loaded.
+    await seedLocalities();
     await authRepository.createIndexes();
     log.info('validators, brands, certificates and indexes are in place');
     // The edited email wording, into memory where the email builders read it (2 Nov).

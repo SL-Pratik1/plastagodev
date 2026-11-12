@@ -1,6 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
   hasAtMostTwoDecimals,
+  MAX_ITEM_QUANTITY,
   pickupName,
   SiteContactEmailSchema,
   SiteContactMobileSchema,
@@ -105,6 +106,18 @@ const FormSchema = z.object({
   // A reference into the freight items (Matt, 2 Nov) — '' until the list loads.
   freightItemId: z.string().min(1, 'Choose what is being collected'),
   /*
+   * How many of a set-price item — two hook bins (Matt, 6 Nov). Shown in
+   * place of the m² for those items only; always 1 for plasterboard.
+   */
+  itemQuantity: z.coerce
+    .number({ error: 'Enter how many' })
+    .int('Use a whole number, e.g. 2')
+    .min(1, 'At least 1')
+    .max(
+      MAX_ITEM_QUANTITY,
+      `At most ${String(MAX_ITEM_QUANTITY)} on one pickup — check the figure`,
+    ),
+  /*
    * Exact, to the hundredth — Matt, 21 Oct: *"if we expect 972.62"*. Whether
    * it is required depends on the customer's rate card; see `areaRequired`.
    */
@@ -157,6 +170,7 @@ export function AdminJobCreatePage() {
       readyDate: todayInSydney(),
       serviceLevel: 'standard',
       freightItemId: '',
+      itemQuantity: 1,
       expectedAreaM2: 0,
       bagCount: 0,
       notes: '',
@@ -214,6 +228,29 @@ export function AdminJobCreatePage() {
     if (freightItemId === '' && baggedItemId) setValue('freightItemId', baggedItemId);
   }, [freightItemId, baggedItemId, setValue]);
 
+  /*
+   * A set-price item — a hook bin — is counted, not measured (Matt, 6 Nov):
+   * the form asks "how many" in place of the m². Anything else is one, which
+   * is also what the server insists on, so switching away resets the count.
+   */
+  const chosenItem = freightItems.find((item) => item.id === freightItemId) ?? null;
+  const setPriceItem = chosenItem?.pricing === 'set-price';
+  const itemQuantity = useWatch({ control, name: 'itemQuantity' });
+  useEffect(() => {
+    if (!setPriceItem) setValue('itemQuantity', 1, { shouldValidate: true });
+  }, [setPriceItem, setValue]);
+  /*
+   * The count the estimate is priced on. A box mid-edit — "", "0", "51",
+   * "1.5" — is not a count: the estimate waits for a real one rather than
+   * asking the server a question it will refuse, or quietly pricing one bin.
+   */
+  const typedQuantity = Number(itemQuantity);
+  const quantityToSend = !setPriceItem
+    ? 1
+    : Number.isInteger(typedQuantity) && typedQuantity >= 1 && typedQuantity <= MAX_ITEM_QUANTITY
+      ? typedQuantity
+      : null;
+
   /**
    * The draft handed to the pricing service.
    *
@@ -222,7 +259,7 @@ export function AdminJobCreatePage() {
    */
   const priceDraft = useMemo<JobDraft | null>(() => {
     // The suburb carries the zone, and the zone is the price. No suburb, no quote.
-    if (!accountId || !placeId || !freightItemId) return null;
+    if (!accountId || !placeId || !freightItemId || quantityToSend === null) return null;
     return {
       accountId,
       // Only the fields that move the figure are real; the rest are
@@ -247,7 +284,9 @@ export function AdminJobCreatePage() {
       readyDate: readyDate || todayInSydney(),
       serviceLevel,
       freightItemId,
-      expectedAreaM2: Number(expectedAreaM2) || 0,
+      itemQuantity: quantityToSend,
+      // A set-price item is counted, not measured — no m² goes with it.
+      expectedAreaM2: setPriceItem ? 0 : Number(expectedAreaM2) || 0,
       bagCount: Number(bagCount) || 0,
       notes: '',
     };
@@ -257,6 +296,8 @@ export function AdminJobCreatePage() {
     readyDate,
     serviceLevel,
     freightItemId,
+    quantityToSend,
+    setPriceItem,
     expectedAreaM2,
     bagCount,
     purchaseOrderId,
@@ -360,13 +401,17 @@ export function AdminJobCreatePage() {
       craneAvailable: false,
       // '' is what an unselected <select> gives; the contract wants null.
       purchaseOrderId: values.purchaseOrderId || null,
+      // Counted for a set-price item; one of anything else (6 Nov).
+      itemQuantity: setPriceItem ? Number(values.itemQuantity) : 1,
       /*
        * Sent even when an order is chosen, and deliberately ignored by the
        * server in that case. Stripping them here would make the contract
        * conditional on a client decision — the server decides which source
        * wins, and it is the only place that can.
+       *
+       * A set-price item asks no m² at all, so none is sent with it.
        */
-      expectedAreaM2: Number(values.expectedAreaM2),
+      expectedAreaM2: setPriceItem ? 0 : Number(values.expectedAreaM2),
       bagCount: Number(values.bagCount),
     };
 
@@ -687,46 +732,72 @@ export function AdminJobCreatePage() {
                 </Field>
 
                 {/*
+                  A set-price item is COUNTED (Matt, 6 Nov): "how many" takes
+                  the m²'s place — two hook bins are charged twice.
+                */}
+                {setPriceItem ? (
+                  <Field
+                    id="job-quantity"
+                    label="Quantity"
+                    required
+                    error={errors.itemQuantity?.message}
+                    hint={`How many ${chosenItem.name} — each is charged at the set price.`}
+                  >
+                    {(aria) => (
+                      <Input
+                        {...aria}
+                        {...register('itemQuantity')}
+                        type="number"
+                        inputMode="numeric"
+                        min={1}
+                        max={MAX_ITEM_QUANTITY}
+                        step={1}
+                      />
+                    )}
+                  </Field>
+                ) : (
+                  /*
                   Shown for every customer (23 Oct): required when the price
                   is m² × rate, optional on a fixed price, where it is kept
                   for the record and changes nothing.
-                */}
-                <Field
-                  id="job-area"
-                  label="Expected m²"
-                  required={areaRequired}
-                  error={errors.expectedAreaM2?.message}
-                  hint={
-                    lockedToOrder
-                      ? chosenOrder?.expectedAreaM2 === null
-                        ? 'This order has no m² — set it on the job once you know it.'
-                        : 'From the purchase order.'
-                      : fixedPrice
-                        ? 'Optional — a fixed price, so this is kept for the record and not used for the price.'
-                        : 'The exact figure, e.g. 972.62 — it is what gets invoiced.'
-                  }
-                >
-                  {(aria) => (
-                    <Input
-                      {...aria}
-                      {...register('expectedAreaM2')}
-                      type="number"
-                      inputMode="decimal"
-                      min={0}
-                      step={0.01}
-                      /*
+                */
+                  <Field
+                    id="job-area"
+                    label="Expected m²"
+                    required={areaRequired}
+                    error={errors.expectedAreaM2?.message}
+                    hint={
+                      lockedToOrder
+                        ? chosenOrder?.expectedAreaM2 === null
+                          ? 'This order has no m² — set it on the job once you know it.'
+                          : 'From the purchase order.'
+                        : fixedPrice
+                          ? 'Optional — a fixed price, so this is kept for the record and not used for the price.'
+                          : 'The exact figure, e.g. 972.62 — it is what gets invoiced.'
+                    }
+                  >
+                    {(aria) => (
+                      <Input
+                        {...aria}
+                        {...register('expectedAreaM2')}
+                        type="number"
+                        inputMode="decimal"
+                        min={0}
+                        step={0.01}
+                        /*
                         Locked, not hidden. The server takes the area from the
                         order regardless, and an editable box whose value is
                         silently discarded is worse than a disabled one that
                         says why.
                       */
-                      disabled={lockedToOrder}
-                      placeholder={
-                        lockedToOrder ? String(chosenOrder?.expectedAreaM2 ?? '—') : undefined
-                      }
-                    />
-                  )}
-                </Field>
+                        disabled={lockedToOrder}
+                        placeholder={
+                          lockedToOrder ? String(chosenOrder?.expectedAreaM2 ?? '—') : undefined
+                        }
+                      />
+                    )}
+                  </Field>
+                )}
 
                 <Field
                   id="job-bags"
@@ -1061,8 +1132,16 @@ function PricingNote({
     return (
       <Alert variant="info" title="Set price">
         <strong>{bin.description}</strong> has a set price of{' '}
-        <strong>{formatMoney(bin.unitRate)}</strong> in <strong>{zone}</strong> on the{' '}
-        <em>{card}</em> rate card. The m² does not change it.
+        <strong>{formatMoney(bin.unitRate)}</strong> each in <strong>{zone}</strong> on the{' '}
+        <em>{card}</em> rate card
+        {bin.quantity > 1 ? (
+          <>
+            {' '}
+            — <strong>{bin.quantity.toLocaleString('en-AU')}</strong> of them is{' '}
+            <strong>{formatMoney(bin.amount)}</strong>
+          </>
+        ) : null}
+        . That price is the whole charge: there is no service fee on a set-price item.
       </Alert>
     );
   }

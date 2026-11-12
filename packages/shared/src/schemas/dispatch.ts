@@ -112,6 +112,20 @@ export const RunPlannedDateBodySchema = z
 export type RunPlannedDateBody = z.infer<typeof RunPlannedDateBodySchema>;
 
 /**
+ * What a stop is collecting (Matt, 6 Nov) — a hook bin is COUNTED, so the
+ * board and the run sheet say "2 × Hook bin 10 m³" where a plasterboard stop
+ * shows its m². Two bins can be a truck's whole load; the allocator must see it.
+ */
+const JOB_LOAD_FIELDS = {
+  /** The freight item's name as it reads today. */
+  freightItemName: z.string(),
+  /** How many of it. Always 1 on plasterboard. */
+  itemQuantity: z.number().int().positive(),
+  /** True for a set-price item — counted, not measured. */
+  setPriceItem: z.boolean(),
+};
+
+/**
  * A job as it sits on a run — the card the allocator drags.
  *
  * `readyDate` and `targetDate` are both here on Matt's instruction (45:46:
@@ -145,6 +159,7 @@ export const RunStopSummarySchema = z
      * their share to everybody else.
      */
     expectedAreaM2: z.number().nonnegative().nullable(),
+    ...JOB_LOAD_FIELDS,
     /**
      * Whether this stop sits on a real address or on its suburb's centre.
      *
@@ -306,6 +321,7 @@ export const DriverDaySchema = z
         zoneLabel: NonEmptyStringSchema,
         serviceLevel: ServiceLevelSchema,
         expectedAreaM2: z.number().nonnegative().nullable(),
+        ...JOB_LOAD_FIELDS,
         /** M3.5 — past its target date, so it gets highlighted on the board. */
         atRisk: z.boolean(),
       }),
@@ -329,6 +345,7 @@ export const UnallocatedJobSchema = z
     readyDate: IsoDateSchema,
     targetDate: IsoDateSchema,
     expectedAreaM2: z.number().nonnegative().nullable(),
+    ...JOB_LOAD_FIELDS,
     atRisk: z.boolean(),
   })
   .meta({ id: 'UnallocatedJob' });
@@ -401,6 +418,7 @@ export const RunSheetStopSchema = z
     contactName: z.string().nullable(),
     contactMobile: z.string().nullable(),
     expectedAreaM2: z.number().nonnegative().nullable(),
+    ...JOB_LOAD_FIELDS,
     bagCount: z.number().int().nonnegative(),
     accessNotes: z.string(),
     craneAvailable: z.boolean(),

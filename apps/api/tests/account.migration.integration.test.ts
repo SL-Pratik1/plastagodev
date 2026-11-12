@@ -1,6 +1,9 @@
 import mongoose from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { migrateCertificateDelivery } from '../src/domains/accounts/account.migration.js';
+import {
+  migrateAccountsToOwnBrand,
+  migrateCertificateDelivery,
+} from '../src/domains/accounts/account.migration.js';
 import { ACCOUNTS_COLLECTION } from '../src/domains/accounts/account.model.js';
 
 /**
@@ -79,5 +82,51 @@ describe('migrating certificate delivery', () => {
 
     await migrateCertificateDelivery();
     expect(await migrateCertificateDelivery()).toEqual({ emails: 0, delivery: 0 });
+  });
+});
+
+/*
+ * Matt, 6 Nov: the freight item decides the brand, so the customer's brand is
+ * hidden — and every customer is moved, once, onto the business's own brand.
+ */
+describe('moving customers to the business’s own brand (once)', () => {
+  const brands = () => mongoose.connection.db!.collection('brands');
+  const settings = () => mongoose.connection.db!.collection('settings');
+  const jobs = () => mongoose.connection.db!.collection('jobs');
+
+  it('moves every customer to the first trading brand, leaves their jobs alone, and never runs twice', async ({
+    skip,
+  }) => {
+    if (!reachable) skip();
+    await brands().deleteMany({});
+    await settings().deleteMany({});
+    await jobs().deleteMany({});
+    const own = new mongoose.Types.ObjectId();
+    const other = new mongoose.Types.ObjectId();
+    const retired = new mongoose.Types.ObjectId();
+    await brands().insertMany([
+      { _id: retired, name: 'EasyLift', active: false, createdAt: new Date('2024-01-01') },
+      { _id: own, name: 'PlastaGo', active: true, createdAt: new Date('2025-01-01') },
+      { _id: other, name: 'BrickGo', active: true, createdAt: new Date('2026-11-01') },
+    ]);
+    await settings().insertOne({ _id: 'singleton' } as never);
+    const { insertedIds } = await accounts().insertMany([
+      { code: 'PLA001', brandId: own },
+      { code: 'BRI001', brandId: other },
+      { code: 'EAS001', brandId: retired },
+    ]);
+    const { insertedId: jobId } = await jobs().insertOne({ accountId: insertedIds[1], brandId: other });
+
+    expect(await migrateAccountsToOwnBrand()).toBe(2);
+    for (const i of [0, 1, 2]) {
+      expect(String((await accounts().findOne({ _id: insertedIds[i] }))?.brandId)).toBe(String(own));
+    }
+    // The job keeps the brand it was booked under.
+    expect(String((await jobs().findOne({ _id: jobId }))?.brandId)).toBe(String(other));
+
+    // A later customer on another brand is not moved by a later boot.
+    await accounts().insertOne({ code: 'BRI002', brandId: other });
+    expect(await migrateAccountsToOwnBrand()).toBe(0);
+    expect(String((await accounts().findOne({ code: 'BRI002' }))?.brandId)).toBe(String(other));
   });
 });

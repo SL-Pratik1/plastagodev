@@ -607,7 +607,14 @@ export const reportRepository = {
     to: string;
     jobId?: string | null;
     siteName?: string | null;
-  }): Promise<{ jobs: number; areaM2: number | null; weightKg: number; siteName: string | null }> {
+  }): Promise<{
+    jobs: number;
+    areaM2: number | null;
+    weightKg: number;
+    siteName: string | null;
+    /** The brands the covered jobs were collected under — their freight items' (6 Nov). */
+    brandIds: string[];
+  }> {
     /*
      * ⚠️ SYDNEY day boundaries, not UTC ones.
      *
@@ -659,6 +666,7 @@ export const reportRepository = {
       areaJobs: number;
       weightKg: number;
       siteName: string;
+      brandIds: mongoose.Types.ObjectId[];
     }>([
       { $match: match },
       {
@@ -670,12 +678,13 @@ export const reportRepository = {
           areaJobs: { $sum: { $cond: [{ $ne: ['$expectedAreaM2', null] }, 1, 0] } },
           weightKg: { $sum: { $ifNull: ['$recoveredWeightKg', 0] } },
           siteName: { $first: '$siteName' },
+          brandIds: { $addToSet: '$brandId' },
         },
       },
     ]);
 
     const row = rows[0];
-    if (!row) return { jobs: 0, areaM2: null, weightKg: 0, siteName: null };
+    if (!row) return { jobs: 0, areaM2: null, weightKg: 0, siteName: null, brandIds: [] };
 
     return {
       jobs: row.jobs,
@@ -687,6 +696,7 @@ export const reportRepository = {
       areaM2: row.areaJobs > 0 ? row.areaM2 : null,
       weightKg: row.weightKg,
       siteName: row.siteName,
+      brandIds: row.brandIds.map((id) => String(id)),
     };
   },
 

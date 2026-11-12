@@ -1,15 +1,23 @@
-import type {
-  AddressDetails,
-  AddressSuggestions,
-  LocatedPlaceWrite,
-  Place,
-  PlaceWrite,
-  Role,
+import {
+  MAX_PIN_SUBURBS,
+  type AddressDetails,
+  type AddressSuggestions,
+  type Locality,
+  type LocatedPlaceWrite,
+  type PinSuburb,
+  type Place,
+  type PlaceWrite,
+  type Role,
+  type ZonePinApply,
+  type ZonePinPreview,
+  type ZonePinPreviewRequest,
+  type ZonePinResult,
 } from '@plastago/shared';
 import { getMapsProvider } from '../../integrations/maps.js';
 import { AppError } from '../../lib/app-error.js';
 import { logger } from '../../lib/logger.js';
 import { settingsRepository } from '../settings/settings.repository.js';
+import { localityRepository } from '../localities/locality.repository.js';
 import { placeRepository } from './place.repository.js';
 
 const log = logger.child({ module: 'places' });
@@ -208,7 +216,147 @@ export const placeService = {
     log.info({ placeId: id }, 'suburb restored');
     return requirePlace(id);
   },
+
+  /* ── A zone from a pin and a radius (Matt, 6 Nov) ─────────────────────── */
+
+  /** The centre picker: NSW suburbs by name or postcode, from the bundled list. */
+  async searchLocalities(query: string, caller: Caller): Promise<Locality[]> {
+    assertPlaceWriter(caller);
+    return localityRepository.search(query);
+  },
+
+  /**
+   * Every NSW suburb inside the circle, nearest first, and what adding it to
+   * this zone would do. Nothing is written.
+   */
+  async previewFromPin(input: ZonePinPreviewRequest, caller: Caller): Promise<ZonePinPreview> {
+    assertPlaceWriter(caller);
+    await assertZoneExists(input.zoneId);
+    const { rows } = await circleFor(input);
+    return { zoneId: input.zoneId, suburbs: rows };
+  },
+
+  /**
+   * Adds the ticked new suburbs to the zone and moves the ticked existing ones
+   * into it; remembers the pin on the zone.
+   *
+   * ⚠️ The circle is worked out AGAIN here, from the same pin and radius — the
+   * request's ids are only honoured if they are inside it. An id outside it
+   * means the screen is out of date (the pin or radius changed after "Find"),
+   * and acting on it would add a suburb nobody saw in the list.
+   *
+   * ⚠️ Nothing in another zone moves unless it is listed in `move`. Moving
+   * prices the NEXT booking there only — every job froze its own zone.
+   */
+  async applyFromPin(input: ZonePinApply, caller: Caller): Promise<ZonePinResult> {
+    assertPlaceWriter(caller);
+    await assertZoneExists(input.zoneId);
+
+    const { rows, localities } = await circleFor(input);
+    const byLocality = new Map(rows.map((row) => [row.localityId, row]));
+    const byPlace = new Map(
+      rows.flatMap((row) => (row.placeId === null ? [] : [[row.placeId, row] as const])),
+    );
+
+    const outside = [
+      ...input.add.filter((id) => !byLocality.has(id)),
+      ...input.move.filter((id) => !byPlace.has(id)),
+    ];
+    if (outside.length > 0) {
+      throw AppError.validation('Some of those suburbs are not inside this circle', [
+        {
+          path: 'add',
+          message: 'The pin or the distance changed after the list was made — find the suburbs again',
+        },
+      ]);
+    }
+
+    let skipped = 0;
+    const drafts: LocatedPlaceWrite[] = [];
+    for (const id of new Set(input.add)) {
+      const row = byLocality.get(id);
+      const locality = localities.get(id);
+      // Already in the register (any zone) since the list was made: not "new" any more.
+      if (!row || !locality || row.status !== 'new') {
+        skipped += 1;
+        continue;
+      }
+      drafts.push({
+        suburb: locality.suburb,
+        postcode: locality.postcode,
+        state: locality.state,
+        zoneId: input.zoneId,
+        latitude: locality.latitude,
+        longitude: locality.longitude,
+      });
+    }
+
+    const moving: string[] = [];
+    for (const id of new Set(input.move)) {
+      const row = byPlace.get(id);
+      if (!row || (row.status !== 'in-other-zone' && row.status !== 'retired')) {
+        skipped += 1;
+        continue;
+      }
+      moving.push(id);
+    }
+
+    const added = await placeRepository.insertMany(drafts);
+    const moved = await placeRepository.moveToZone(moving, input.zoneId);
+    skipped += drafts.length - added;
+    await settingsRepository.setZonePin(input.zoneId, {
+      latitude: input.latitude,
+      longitude: input.longitude,
+      radiusKm: input.radiusKm,
+    });
+
+    log.info(
+      { zoneId: input.zoneId, radiusKm: input.radiusKm, added, moved, skipped },
+      'suburbs added to a zone from a pin',
+    );
+    return { added, moved, skipped };
+  },
 };
+
+/**
+ * The NSW suburbs inside a circle, each with what it is to this zone today:
+ * not serviced (new), already here, in another zone, or retired.
+ */
+async function circleFor(input: ZonePinPreviewRequest): Promise<{
+  rows: PinSuburb[];
+  localities: Map<string, Locality>;
+}> {
+  const inside = await localityRepository.within(
+    input.latitude,
+    input.longitude,
+    input.radiusKm,
+    MAX_PIN_SUBURBS,
+  );
+  const register = await placeRepository.findByKeys(inside);
+
+  const rows = inside.map((locality): PinSuburb => {
+    const place = register.get(`${locality.suburb.toLowerCase()}|${locality.postcode}`);
+    const status: PinSuburb['status'] = !place
+      ? 'new'
+      : place.archived
+        ? 'retired'
+        : place.zoneId === input.zoneId
+          ? 'in-this-zone'
+          : 'in-other-zone';
+    return {
+      localityId: locality.id,
+      suburb: locality.suburb,
+      postcode: locality.postcode,
+      label: locality.label,
+      distanceKm: locality.distanceKm,
+      status,
+      placeId: place?.id ?? null,
+      zoneLabel: place ? place.zoneLabel : null,
+    };
+  });
+
+  return { rows, localities: new Map(inside.map((locality) => [locality.id, locality])) };
+}
 
 /**
  * Writing this table is a statement about where the business goes.

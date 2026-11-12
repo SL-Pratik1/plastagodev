@@ -146,6 +146,27 @@ export function formatArea(squareMetres: number | null | undefined, fallback = '
   return `${squareMetres.toLocaleString('en-AU')} m²`;
 }
 
+/** "2 × Hook bin 10 m³" — a set-price item is counted (6 Nov). */
+export function formatItemCount(item: { itemQuantity: number; freightItemName: string }): string {
+  return `${item.itemQuantity.toLocaleString('en-AU')} × ${item.freightItemName}`;
+}
+
+/**
+ * How big a job is, in the terms it is priced on (6 Nov): a set-price item —
+ * a hook bin — by how many ("2 × Hook bin 10 m³"); plasterboard by its m².
+ */
+export function formatLoad(
+  job: {
+    setPriceItem: boolean;
+    itemQuantity: number;
+    freightItemName: string;
+    expectedAreaM2: number | null;
+  },
+  fallback = '—',
+): string {
+  return job.setPriceItem ? formatItemCount(job) : formatArea(job.expectedAreaM2, fallback);
+}
+
 /**
  * An invoice number as it is shown and quoted — "PGA-104312".
  *

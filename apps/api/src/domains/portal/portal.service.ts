@@ -271,6 +271,8 @@ export const portalService = {
         readyDate: draft.readyDate,
         serviceLevel: draft.serviceLevel,
         freightItemId: await portalFreightItemId(draft.bagCount),
+        // The portal books plasterboard only, which is never priced per item.
+        itemQuantity: 1,
         /*
          * ⚠️ Null means "the purchase order has it" — the builder's supervisor
          * genuinely does not know (Matt, 29:21). The office booking path takes a
@@ -412,6 +414,8 @@ export const portalService = {
         readyDate: draft.readyDate,
         serviceLevel: draft.serviceLevel,
         freightItemId: await portalFreightItemId(draft.bagCount),
+        // The portal books plasterboard only, which is never priced per item.
+        itemQuantity: 1,
         expectedAreaM2: draft.expectedAreaM2 ?? 0,
         bagCount: draft.bagCount,
         notes: draft.notes,
@@ -467,6 +471,8 @@ export const portalService = {
       expectedAreaM2: input.expectedAreaM2,
       bagCount: input.bagCount,
       freightItemId,
+      // The office's two hook bins stay two; a portal item is always one.
+      itemQuantity: freightItemId === priced.freightItemId ? priced.itemQuantity : 1,
       onDate: input.readyDate,
     });
     if (quote.areaPriced && input.expectedAreaM2 === null) {
@@ -479,6 +485,11 @@ export const portalService = {
     }
 
     const slaBusinessDays = await settingsRepository.slaBusinessDays();
+    // A different item brings its own brand with it (6 Nov) — invoices follow the item.
+    const swapped =
+      freightItemId === priced.freightItemId
+        ? null
+        : await freightItemRepository.findById(freightItemId);
 
     const changed = await portalRepository.editJob(id, scope, {
       readyDate: input.readyDate,
@@ -487,6 +498,7 @@ export const portalService = {
       expectedAreaM2: input.expectedAreaM2,
       bagCount: input.bagCount,
       freightItemId,
+      ...(swapped ? { brandId: swapped.brandId } : {}),
       serviceLevel: input.serviceLevel,
       poNumber: input.poNumber.trim() || null,
       notes: input.notes,

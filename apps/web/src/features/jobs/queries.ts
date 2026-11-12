@@ -129,6 +129,21 @@ export function useSetJobArea() {
   });
 }
 
+/** "Change quantity" (6 Nov) — two hook bins where one was booked; the price moves. */
+export function useSetJobQuantity() {
+  const { jobs } = useServices();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ id, itemQuantity }: { id: string; itemQuantity: number }) =>
+      jobs.setQuantity(id, itemQuantity),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.jobs.all });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.dispatch.all });
+    },
+  });
+}
+
 export function useRescheduleJob() {
   const { jobs } = useServices();
   const queryClient = useQueryClient();

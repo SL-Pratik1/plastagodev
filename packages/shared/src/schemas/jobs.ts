@@ -733,6 +733,21 @@ export const JobListItemSchema = z
      * order (Matt, 08:28) — see the `extra-bags` charge code.
      */
     collectedBagCount: z.number().int().nonnegative().nullable(),
+    /** What is being collected — the freight item's name as it reads today. */
+    freightItemName: z.string(),
+    /**
+     * How many of the freight item (Matt, 6 Nov: *"two hook bins on site, they'd
+     * get charged for two"*). Prices a set-price item — price × quantity — and
+     * is always 1 on a plasterboard item, whose price is the m² or the weight
+     * charge.
+     */
+    itemQuantity: z.number().int().positive(),
+    /**
+     * True when the item is priced at its own set price per zone — a hook bin —
+     * so it is COUNTED, not measured: screens show "2 × Hook bin" where a
+     * plasterboard job shows its m² (6 Nov).
+     */
+    setPriceItem: z.boolean(),
     /**
      * Null for a caller who may not see money — today the allocator (M1.5:
      * "the allocator sees the job, the site, the driver and the dates — never
@@ -750,8 +765,6 @@ export const JobListItemSchema = z
 export const JobSchema = JobListItemSchema.extend({
   /** What is being collected — a reference into the freight items (Matt, 2 Nov). */
   freightItemId: FreightItemIdSchema,
-  /** The item's name as it reads today, for showing. Invoices keep their own frozen wording. */
-  freightItemName: z.string(),
   /**
    * True when the job's price is m² × rate — so it cannot be invoiced without
    * its m² (23 Oct). False on a fixed weight charge or a hook bin, where any
@@ -802,6 +815,26 @@ export const JobAreaResultSchema = z
 
 export type JobAreaUpdate = z.infer<typeof JobAreaUpdateSchema>;
 export type JobAreaResult = z.infer<typeof JobAreaResultSchema>;
+
+/** The most of one freight item a single pickup can carry — a sanity bound, not a rule. */
+export const MAX_ITEM_QUANTITY = 50;
+
+/** How many of a set-price freight item — a whole number from 1 (Matt, 6 Nov). */
+export const ItemQuantitySchema = z
+  .number({ error: 'Enter how many' })
+  .int('Use a whole number, e.g. 2')
+  .min(1, 'At least 1')
+  .max(MAX_ITEM_QUANTITY, `At most ${String(MAX_ITEM_QUANTITY)} on one pickup — check the figure`);
+
+/**
+ * "Change quantity" on the office job page (6 Nov) — two hook bins found where
+ * one was booked. Re-prices the job; refused once it is on an invoice.
+ */
+export const JobQuantityUpdateSchema = z
+  .object({ itemQuantity: ItemQuantitySchema })
+  .meta({ id: 'JobQuantityUpdate' });
+
+export type JobQuantityUpdate = z.infer<typeof JobQuantityUpdateSchema>;
 
 /**
  * A site contact's mobile — optional, but when given, a number the driver can
@@ -893,6 +926,12 @@ export const JobDraftSchema = z
     serviceLevel: ServiceLevelSchema,
     /** A reference into the freight items — the server refuses one that is switched off. */
     freightItemId: FreightItemIdSchema,
+    /**
+     * How many of a SET-PRICE item — two hook bins (Matt, 6 Nov). Must be 1 on a
+     * plasterboard item, which is priced on its m² or weight charge instead;
+     * the server refuses anything else rather than store a count nothing uses.
+     */
+    itemQuantity: ItemQuantitySchema.default(1),
     /**
      * ⚠️ IGNORED when `purchaseOrderId` is set — see that field.
      *

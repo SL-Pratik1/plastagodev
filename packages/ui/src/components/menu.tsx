@@ -21,6 +21,11 @@ export interface MenuProps {
   align?: 'start' | 'end';
   children: ReactNode;
   className?: string;
+  /**
+   * Called each time the menu opens — for a menu whose items are live data
+   * (the notification bell) to fetch them fresh at the moment they are looked at.
+   */
+  onOpen?: () => void;
 }
 
 /**
@@ -47,8 +52,14 @@ export function Menu({
   align = 'start',
   children,
   className,
+  onOpen,
 }: MenuProps) {
   const [open, setOpen] = useState(false);
+  /** Every way the menu opens goes through here, so `onOpen` fires each time. */
+  const openMenu = () => {
+    setOpen(true);
+    onOpen?.();
+  };
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -119,7 +130,7 @@ export function Menu({
   const onTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      setOpen(true);
+      openMenu();
       // Focus after the menu paints.
       requestAnimationFrame(() => {
         focusItem(0);
@@ -170,7 +181,8 @@ export function Menu({
         aria-expanded={open}
         aria-label={triggerLabel}
         onClick={() => {
-          setOpen((value) => !value);
+          if (open) setOpen(false);
+          else openMenu();
         }}
         onKeyDown={onTriggerKeyDown}
         className={cn('focus-ring', triggerClassName)}

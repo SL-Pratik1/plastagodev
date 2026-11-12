@@ -21,6 +21,13 @@ const freightItemSchema = new Schema(
      * load, and what the driver is told to expect. Null on every other item.
      */
     role: { type: String, enum: [...FREIGHT_ITEM_ROLES, null], default: null },
+    /**
+     * REFERENCE → `brands._id` — the brand a job for this item is invoiced and
+     * certified under (Matt, 6 Nov). Copied onto the job at booking, like the
+     * zone, so changing it later never re-brands a job already booked. Items
+     * from before are given the business's own brand at boot (`assignItemBrands`).
+     */
+    brandId: { type: Schema.Types.ObjectId, required: true, ref: 'Brand' },
     /** Switched off: not offered for new jobs. */
     archived: { type: Boolean, required: true, default: false },
     /** The order the office sees them in — the order they were added. */

@@ -93,6 +93,15 @@ export const brandService = {
       );
     }
 
+    // Matt, 6 Nov: the freight item decides the brand. A switched-on item on this
+    // brand would put a retired letterhead on its next invoice.
+    const items = await brandRepository.countActiveFreightItems(id);
+    if (items > 0) {
+      throw AppError.conflict(
+        `${String(items)} freight item${items === 1 ? ' is' : 's are'} still invoiced under ${existing.name}. Move ${items === 1 ? 'it' : 'them'} to another brand under Settings → Pricing → Freight items first.`,
+      );
+    }
+
     if ((await brandRepository.countActive()) <= 1) {
       throw AppError.conflict(
         'This is the only active brand. Add another one before archiving it.',

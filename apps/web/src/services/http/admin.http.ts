@@ -261,6 +261,15 @@ export function createHttpJobService(api: ApiClient): JobService {
       );
     },
 
+    setQuantity: (id: string, itemQuantity: number) =>
+      viaService(() =>
+        api.request(`${base}/${id}/quantity`, {
+          method: 'POST',
+          body: { itemQuantity },
+          schema: JobAreaResultSchema,
+        }),
+      ),
+
     setArea: (id: string, expectedAreaM2: number) =>
       viaService(() =>
         api.request(`${base}/${id}/area`, {

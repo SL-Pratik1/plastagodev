@@ -86,6 +86,8 @@ interface RawJobForDriver {
   craneAvailable: boolean;
   /** What was booked — the driver's load-type default is bagged or hand load from it. */
   freightItemId: mongoose.Types.ObjectId;
+  /** How many of it (6 Nov). Absent on a job boot has not reached yet — read as 1. */
+  itemQuantity?: number;
   siteContactName: string | null;
   siteContactMobile: string | null;
   poNumber: string | null;
@@ -127,9 +129,17 @@ export interface ContaminationReportRow {
   legacy: boolean;
 }
 
-export interface DriverStopRow extends Omit<RawJobForDriver, 'zoneId' | 'loadType'> {
+export interface DriverStopRow extends Omit<
+  RawJobForDriver,
+  'zoneId' | 'loadType' | 'itemQuantity'
+> {
   zoneId: RunStop['zoneId'];
   zoneLabel: RunStop['zoneLabel'];
+  /** What was booked, by today's name (6 Nov). */
+  freightItemName: string;
+  /** Counted, not measured — a hook bin (6 Nov). */
+  setPriceItem: boolean;
+  itemQuantity: number;
   /** From the account — m²-only accounts never prompt for kilograms (M2.3). */
   capturesWeight: boolean;
   loadType: LoadType;
@@ -1278,7 +1288,7 @@ async function decorate(jobs: RawJobForDriver[]): Promise<DriverStopRow[]> {
     (id) => new mongoose.Types.ObjectId(id),
   );
 
-  const [accounts, photoCounts, assessments, zones, bagged] = await Promise.all([
+  const [accounts, photoCounts, assessments, zones, bagged, items] = await Promise.all([
     AccountModel.find({ _id: { $in: accountIds } }, { captureMode: 1 }).lean<
       Array<{ _id: mongoose.Types.ObjectId; captureMode: string }>
     >(),
@@ -1297,6 +1307,8 @@ async function decorate(jobs: RawJobForDriver[]): Promise<DriverStopRow[]> {
     zoneLabels(),
     // The bagged system item — every other item reads as hand load, as before.
     freightItemRepository.findByRole('bagged'),
+    // What was booked, by name — "Hook bin 10 m³" on the stop card (6 Nov).
+    freightItemRepository.labelsByIds(jobs.map((job) => String(job.freightItemId))),
   ]);
 
   const captureByAccount = new Map(
@@ -1309,6 +1321,10 @@ async function decorate(jobs: RawJobForDriver[]): Promise<DriverStopRow[]> {
     ...job,
     zoneId: job.zoneId.toString(),
     zoneLabel: zones.get(job.zoneId.toString()) ?? UNKNOWN_ZONE_LABEL,
+    freightItemName: items.get(String(job.freightItemId))?.name ?? 'Unknown freight item',
+    setPriceItem: items.get(String(job.freightItemId))?.setPrice ?? false,
+    // A job written before 6 Nov that boot has not reached yet held one of it.
+    itemQuantity: job.itemQuantity ?? 1,
     capturesWeight: captureByAccount.get(job.accountId.toHexString()) === 'area-and-weight',
     /*
      * The driver's own answer wins, falling back to the booking's guess only

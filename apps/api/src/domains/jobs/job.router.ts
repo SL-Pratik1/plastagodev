@@ -3,6 +3,7 @@ import {
   JobChargeDraftSchema,
   JobCommentDraftSchema,
   JobDraftSchema,
+  JobQuantityUpdateSchema,
 } from '@plastago/shared';
 import { Router } from 'express';
 import { asyncHandler } from '../../lib/async-handler.js';
@@ -115,6 +116,17 @@ jobRouter.post(
   requireRole('super-admin', 'operations', 'office-staff'),
   validate({ params: JobIdParamsSchema, body: JobAreaUpdateSchema }),
   asyncHandler(jobController.setArea),
+);
+
+/*
+ * "Change quantity" (6 Nov) — two hook bins where one was booked. It changes
+ * the price, so the same roles as "Set m²".
+ */
+jobRouter.post(
+  '/:id/quantity',
+  requireRole('super-admin', 'operations', 'office-staff'),
+  validate({ params: JobIdParamsSchema, body: JobQuantityUpdateSchema }),
+  asyncHandler(jobController.setQuantity),
 );
 
 jobRouter.post(

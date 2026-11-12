@@ -69,7 +69,7 @@ const JOB = {
   jobNumber: 61_314,
   accountId: ACCOUNT.id,
   /** Whose letterhead the completion invoice is checked against (2 Nov). */
-  brandId: ACCOUNT.brandId,
+  brandId: ACCOUNT.brandId as string,
   status: 'completed' as string,
   poNumber: 'PO-88213' as string | null,
   /** What the job's rollup already records — null until it is first invoiced. */
@@ -1044,6 +1044,47 @@ describe('Xero (I1)', () => {
  * Matt, 21 Oct: "the job invoice itself gets sent immediately. And we wait for
  * the POs and approve those once we receive those POs."
  */
+/*
+ * Matt, 6 Nov: the FREIGHT ITEM decides the brand. A PlastaGo customer's brick
+ * pickup — a job frozen on BrickGo's brand — is a BrickGo invoice, with BrickGo's
+ * prefix, letterhead and default terms.
+ */
+describe('the brand an invoice is issued under (6 Nov)', () => {
+  it('is the JOB’s brand, not the customer’s', async () => {
+    const original = JOB.brandId;
+    JOB.brandId = BRAND.easylift;
+    try {
+      await invoiceService.invoiceCompletedJob(JOB.id);
+
+      expect(invoices.all[0]?.brandId).toBe(BRAND.easylift);
+      expect(ACCOUNT.brandId).not.toBe(BRAND.easylift);
+    } finally {
+      JOB.brandId = original;
+    }
+  });
+
+  it('takes its default payment days from the job’s brand when the customer has none', async () => {
+    const original = { brand: JOB.brandId, days: ACCOUNT.paymentTermsDays };
+    JOB.brandId = BRAND.easylift;
+    ACCOUNT.paymentTermsDays = 0;
+    const easylift = brands.rows.get(BRAND.easylift);
+    if (easylift) easylift.paymentTermsDays = 21;
+    try {
+      await invoiceService.invoiceCompletedJob(JOB.id);
+
+      const raised = invoices.all[0];
+      const days =
+        raised?.issuedOn && raised.dueOn
+          ? (Date.parse(raised.dueOn) - Date.parse(raised.issuedOn)) / 86_400_000
+          : null;
+      expect(days).toBe(21);
+    } finally {
+      JOB.brandId = original.brand;
+      ACCOUNT.paymentTermsDays = original.days;
+    }
+  });
+});
+
 describe('invoicing on completion (21 Oct)', () => {
   it('creates and sends the invoice when the driver completes the job', async () => {
     const result = await invoiceService.invoiceCompletedJob(JOB.id);

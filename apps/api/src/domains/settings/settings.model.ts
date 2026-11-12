@@ -234,6 +234,15 @@ const zoneSchema = new Schema(
      * stays readable.
      */
     archived: { type: Boolean, required: true, default: false },
+
+    /**
+     * The pin and radius this zone's suburbs were last drawn from (Matt, 6 Nov)
+     * — kept so the office can run it again. Plain values, not a link: all
+     * three null until the zone is first drawn from a pin.
+     */
+    pinLatitude: { type: Number, default: null },
+    pinLongitude: { type: Number, default: null },
+    pinRadiusKm: { type: Number, default: null, min: 1 },
   },
   { collection: ZONES_COLLECTION, timestamps: true, versionKey: false },
 );

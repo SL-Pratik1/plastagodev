@@ -56,6 +56,7 @@ import { EvidenceGrid } from '@/components/queues/evidence-grid';
 import { useAuth } from '@/features/auth/auth-context';
 import { JobCommentThreads } from '@/features/jobs/components/comment-thread';
 import { SetAreaDialog } from '@/features/jobs/components/set-area-dialog';
+import { SetQuantityDialog } from '@/features/jobs/components/set-quantity-dialog';
 import { useRaiseInvoiceForJob } from '@/features/invoices/queries';
 import {
   useCancelJob,
@@ -156,6 +157,7 @@ export function AdminJobDetailPage() {
   const [rescheduleOpen, setRescheduleOpen] = useState(false);
   const [newReadyDate, setNewReadyDate] = useState('');
   const [areaOpen, setAreaOpen] = useState(false);
+  const [quantityOpen, setQuantityOpen] = useState(false);
 
   const visibleTabs: readonly TabKey[] = seesPricing
     ? TABS
@@ -219,9 +221,18 @@ export function AdminJobDetailPage() {
    * invoiced without it, so the page says so up front.
    */
   const hasArea = job.expectedAreaM2 !== null && job.expectedAreaM2 > 0;
-  const canSetArea =
-    seesPricing && !hasArea && job.invoiceStatus === 'not-invoiced' && job.status !== 'cancelled';
+  const openForPricing = job.invoiceStatus === 'not-invoiced' && job.status !== 'cancelled';
+  // A set-price item is counted, not measured (6 Nov) — it never asks for m².
+  const canSetArea = seesPricing && !hasArea && !job.setPriceItem && openForPricing;
   const waitingForArea = canSetArea && job.areaPriced && job.status !== 'futile';
+  /*
+   * "Change quantity" (6 Nov): two hook bins where one was booked. Until the
+   * job reaches an invoice, like the m² — and only for a set-price item.
+   */
+  const canSetQuantity = seesPricing && job.setPriceItem && openForPricing;
+  const itemLine = job.setPriceItem
+    ? `${job.itemQuantity.toLocaleString('en-AU')} × ${job.freightItemName}`
+    : job.freightItemName;
 
   const isTerminal = (TERMINAL as readonly string[]).includes(job.status);
   // The review wrote its decision on this job's timeline — see the futile alert.
@@ -590,7 +601,7 @@ export function AdminJobDetailPage() {
                         </span>
                       ),
                     },
-                    { label: 'Freight item', value: job.freightItemName },
+                    { label: 'Freight item', value: itemLine },
                     { label: 'Driver', value: job.driverName ?? 'Unallocated' },
                     { label: 'Notes', value: job.notes || '—', wide: true },
                   ]}
@@ -607,25 +618,45 @@ export function AdminJobDetailPage() {
                   <DetailList
                     columns={1}
                     items={[
-                      {
-                        label: 'Expected area',
-                        value: canSetArea ? (
-                          <span className="flex flex-wrap items-center gap-2">
-                            <span className="text-muted-foreground">Not set</span>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => {
-                                setAreaOpen(true);
-                              }}
-                            >
-                              Set m²
-                            </Button>
-                          </span>
-                        ) : (
-                          formatArea(job.expectedAreaM2)
-                        ),
-                      },
+                      job.setPriceItem
+                        ? {
+                            label: 'Quantity',
+                            value: (
+                              <span className="flex flex-wrap items-center gap-2">
+                                <span>{itemLine}</span>
+                                {canSetQuantity && (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => {
+                                      setQuantityOpen(true);
+                                    }}
+                                  >
+                                    Change quantity
+                                  </Button>
+                                )}
+                              </span>
+                            ),
+                          }
+                        : {
+                            label: 'Expected area',
+                            value: canSetArea ? (
+                              <span className="flex flex-wrap items-center gap-2">
+                                <span className="text-muted-foreground">Not set</span>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => {
+                                    setAreaOpen(true);
+                                  }}
+                                >
+                                  Set m²
+                                </Button>
+                              </span>
+                            ) : (
+                              formatArea(job.expectedAreaM2)
+                            ),
+                          },
                       { label: 'Recycling bags', value: job.bagCount },
                       /*
                        * Matt, 07:37 — what came off site against what the order
@@ -1100,6 +1131,18 @@ export function AdminJobDetailPage() {
           setAreaOpen(false);
         }}
       />
+
+      {job.setPriceItem && (
+        <SetQuantityDialog
+          // A fresh dialog each time it opens — it starts on today's count.
+          key={quantityOpen ? 'open' : 'closed'}
+          job={job}
+          open={quantityOpen}
+          onClose={() => {
+            setQuantityOpen(false);
+          }}
+        />
+      )}
 
       <Dialog
         open={cancelOpen}

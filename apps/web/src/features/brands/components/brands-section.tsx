@@ -106,7 +106,7 @@ export function BrandsSection() {
     if (!archiving) return;
     try {
       await archive.mutateAsync(archiving.id);
-      toast.success(`${archiving.name} archived`, 'It is no longer offered on new customers.');
+      toast.success(`${archiving.name} archived`, 'It is no longer offered for freight items.');
       setArchiving(null);
     } catch (caught) {
       const described = describeError(caught);
@@ -202,9 +202,10 @@ export function BrandsSection() {
                       ? 'plain invoice numbers'
                       : `invoices ${brand.invoicePrefix}-…`}
                     {' · '}
-                    {brand.accountCount === 1
-                      ? '1 customer'
-                      : `${String(brand.accountCount)} customers`}
+                    {/* Matt, 6 Nov: the freight item, not the customer, picks the brand. */}
+                    {brand.freightItemCount === 1
+                      ? '1 freight item'
+                      : `${String(brand.freightItemCount)} freight items`}
                   </span>
                 </span>
               </div>
@@ -283,7 +284,7 @@ export function BrandsSection() {
         }}
         onConfirm={() => void submitArchive()}
         title={`Archive ${archiving?.name ?? 'this brand'}?`}
-        description="It will no longer be offered on new customers, staff or templates. Its jobs and invoices keep it, and you can restore it at any time."
+        description="It will no longer be offered for freight items, staff or templates. Its jobs and invoices keep it, and you can restore it at any time."
         confirmLabel="Archive brand"
         pending={archive.isPending}
       />

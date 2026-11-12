@@ -22,11 +22,18 @@ let pickupFiltersSeen: PickupVolumeFilters[] = [];
 let filtersSeen: ReportFilters[] = [];
 
 /** What the repository reports back. Set per test. */
-let figures: { jobs: number; areaM2: number | null; weightKg: number; siteName: string | null } = {
+let figures: {
+  jobs: number;
+  areaM2: number | null;
+  weightKg: number;
+  siteName: string | null;
+  brandIds: string[];
+} = {
   jobs: 3,
   areaM2: 2400,
   weightKg: 4250,
   siteName: 'Lot 214',
+  brandIds: [],
 };
 let certificateExists = false;
 let storedCertificate: Record<string, unknown> | null = null;
@@ -311,7 +318,7 @@ beforeEach(() => {
   scopesSeen = [];
   pickupFiltersSeen = [];
   filtersSeen = [];
-  figures = { jobs: 3, areaM2: 2400, weightKg: 4250, siteName: 'Lot 214' };
+  figures = { jobs: 3, areaM2: 2400, weightKg: 4250, siteName: 'Lot 214', brandIds: [] };
   certificateExists = false;
   storedCertificate = certificate();
   issueMatches = true;
@@ -505,7 +512,7 @@ describe('⚠️ certificates (M9.5 · F52)', () => {
    * weighbridge figure (M4.4), never from the m² used for pricing.
    */
   it('records the recovered weight in whole kilograms, not rounded tonnes (2 Nov)', async () => {
-    figures = { jobs: 3, areaM2: 2400, weightKg: 4250.4, siteName: 'Lot 214' };
+    figures = { jobs: 3, areaM2: 2400, weightKg: 4250.4, siteName: 'Lot 214', brandIds: [] };
 
     await reportService.prepareCertificate(
       { scope: 'account', accountId: 'acc1', from: '2026-09-01', to: '2026-09-30' },
@@ -537,12 +544,36 @@ describe('⚠️ certificates (M9.5 · F52)', () => {
     });
   });
 
+  /* Matt, 6 Nov: the freight item decides the brand — so the JOBS' brand is the certificate's. */
+  it('is issued under the brand its pickups were collected under, not the customer’s (6 Nov)', async () => {
+    figures = { ...figures, brandIds: ['0000000000000000000000b3'] };
+
+    await reportService.prepareCertificate(
+      { scope: 'job', accountId: 'acc1', from: '2026-09-02', to: '2026-09-02', jobId: 'job1' },
+      OFFICE,
+    );
+
+    expect(created[0]?.brandId).toBe('0000000000000000000000b3');
+  });
+
+  it('refuses one certificate over pickups collected under two brands', async () => {
+    figures = { ...figures, brandIds: ['0000000000000000000000b1', '0000000000000000000000b3'] };
+
+    await expect(
+      reportService.prepareCertificate(
+        { scope: 'account', accountId: 'acc1', from: '2026-09-01', to: '2026-09-30' },
+        OFFICE,
+      ),
+    ).rejects.toMatchObject({ status: 409, message: expect.stringContaining('more than one brand') });
+    expect(created).toHaveLength(0);
+  });
+
   /*
    * ⚠️ A certificate claiming nothing was diverted is worse than no
    * certificate — and it almost always means the tip-off is unreconciled.
    */
   it('refuses to certify when no weight has been recorded', async () => {
-    figures = { jobs: 3, areaM2: 2400, weightKg: 0, siteName: 'Lot 214' };
+    figures = { jobs: 3, areaM2: 2400, weightKg: 0, siteName: 'Lot 214', brandIds: [] };
 
     await expect(
       reportService.prepareCertificate(
@@ -555,7 +586,7 @@ describe('⚠️ certificates (M9.5 · F52)', () => {
   });
 
   it('refuses when there are no completed pickups at all', async () => {
-    figures = { jobs: 0, areaM2: null, weightKg: 0, siteName: null };
+    figures = { jobs: 0, areaM2: null, weightKg: 0, siteName: null, brandIds: [] };
 
     await expect(
       reportService.prepareCertificate(
@@ -571,7 +602,7 @@ describe('⚠️ certificates (M9.5 · F52)', () => {
    * would claim they installed no plasterboard.
    */
   it('issues a valid certificate with no area at all', async () => {
-    figures = { jobs: 2, areaM2: null, weightKg: 3100, siteName: null };
+    figures = { jobs: 2, areaM2: null, weightKg: 3100, siteName: null, brandIds: [] };
 
     await reportService.prepareCertificate(
       { scope: 'account', accountId: 'acc1', from: '2026-09-01', to: '2026-09-30' },

@@ -24,7 +24,7 @@ import * as z from 'zod';
 import { usePortalEditJob, usePortalJob, usePortalScope } from '@/features/portal/queries';
 import { todayInSydney } from '@/lib/business-day';
 import { describeError } from '@/lib/error-message';
-import { formatDate } from '@/lib/format';
+import { formatDate, formatItemCount } from '@/lib/format';
 import { isServiceError } from '@/services/service-error';
 import { useNow } from '@/lib/use-now';
 import { useHideSupportBubble } from '@/components/support/use-hide-support-bubble';
@@ -170,8 +170,12 @@ function EditForm({ job }: { job: PortalJob }) {
     );
   }
 
-  // Required unless the price is fixed; asked of everyone either way (23 Oct).
-  const areaRequired = !fixedPrice;
+  /*
+   * Required unless the price is fixed; asked of everyone either way (23 Oct).
+   * ⚠️ Never of a set-price item — a hook bin the office booked is COUNTED,
+   * not measured (6 Nov). Asking its m² stopped the customer saving any edit.
+   */
+  const areaRequired = !fixedPrice && !job.setPriceItem;
 
   const submit = handleSubmit(async (values) => {
     if (poRequired && values.poNumber.trim().length === 0) {
@@ -254,31 +258,42 @@ function EditForm({ job }: { job: PortalJob }) {
                 {(control) => <DatePicker {...control} min={today} {...register('readyDate')} />}
               </Field>
 
-              <Field
-                id="edit-area"
-                label="Plasterboard (m²)"
-                required={areaRequired}
-                error={errors.expectedAreaM2?.message}
-                hint={
-                  areaRequired
-                    ? 'The exact figure, e.g. 972.62 — it is what you are invoiced on.'
-                    : 'Optional — your price here is fixed, so this is for the record only.'
-                }
-              >
-                {(control) => (
-                  <Input
-                    {...control}
-                    type="number"
-                    inputMode="decimal"
-                    min={0.01}
-                    step={0.01}
-                    // A blank box is "not given", not 0 — it is optional on a fixed price.
-                    {...register('expectedAreaM2', {
-                      setValueAs: (value: unknown) => (value === '' ? null : value),
-                    })}
-                  />
-                )}
-              </Field>
+              {job.setPriceItem ? (
+                /* The office's item and count — shown, not editable here (6 Nov). */
+                <div className="text-sm">
+                  <p className="font-medium">What we collect</p>
+                  <p className="mt-1">{formatItemCount(job)}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Set by the office. Call 1300 395 438 to change how many.
+                  </p>
+                </div>
+              ) : (
+                <Field
+                  id="edit-area"
+                  label="Plasterboard (m²)"
+                  required={areaRequired}
+                  error={errors.expectedAreaM2?.message}
+                  hint={
+                    areaRequired
+                      ? 'The exact figure, e.g. 972.62 — it is what you are invoiced on.'
+                      : 'Optional — your price here is fixed, so this is for the record only.'
+                  }
+                >
+                  {(control) => (
+                    <Input
+                      {...control}
+                      type="number"
+                      inputMode="decimal"
+                      min={0.01}
+                      step={0.01}
+                      // A blank box is "not given", not 0 — it is optional on a fixed price.
+                      {...register('expectedAreaM2', {
+                        setValueAs: (value: unknown) => (value === '' ? null : value),
+                      })}
+                    />
+                  )}
+                </Field>
+              )}
 
               <Field id="edit-bags" label="Recycling bags" error={errors.bagCount?.message}>
                 {(control) => (

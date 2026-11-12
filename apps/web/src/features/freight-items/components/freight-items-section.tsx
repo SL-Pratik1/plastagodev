@@ -25,8 +25,9 @@ import {
   useToast,
 } from '@plastago/ui';
 import { ArchiveIcon, PenLineIcon, PlusIcon, RotateCcwIcon } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
+import { useActiveBrands, useBrandLookup, useBrands } from '@/features/brands/queries';
 import { describeError } from '@/lib/error-message';
 import { isServiceError } from '@/services/service-error';
 import {
@@ -50,6 +51,7 @@ export function FreightItemsSection() {
   const setArchived = useSetFreightItemArchived();
   const [editing, setEditing] = useState<FreightItem | 'new' | null>(null);
   const [archiving, setArchiving] = useState<FreightItem | null>(null);
+  const brands = useBrandLookup();
 
   if (isPending) return <Skeleton className="h-48 w-full" />;
   if (isError) {
@@ -81,7 +83,8 @@ export function FreightItemsSection() {
           <CardTitle>Freight items</CardTitle>
           <CardDescription>
             What a pickup can collect. A set-price item is offered to a customer once their rate
-            card has a price for it — add it under Rate cards with a new schedule.
+            card has a price for it — add it under Rate cards with a new schedule. Each item&rsquo;s
+            brand is the one its invoice and recycling certificate are issued under.
           </CardDescription>
         </div>
         <Button
@@ -110,6 +113,10 @@ export function FreightItemsSection() {
                 </span>
                 <span className="block text-sm text-muted-foreground">
                   {FREIGHT_ITEM_PRICING_LABELS[item.pricing]}
+                </span>
+                {/* Matt, 6 Nov: the item decides whose invoice and certificate it is. */}
+                <span className="block text-sm text-muted-foreground">
+                  Invoiced as <span className="font-medium text-foreground">{brands.nameOf(item.brandId)}</span>
                 </span>
               </span>
 
@@ -188,17 +195,40 @@ function FreightItemDialog({ item, onClose }: { item: FreightItem | null; onClos
   const create = useCreateFreightItem();
   const update = useUpdateFreightItem();
   const system = item !== null && item.role !== null;
+  const activeBrands = useActiveBrands();
+  /*
+   * Which brands can be picked: the trading ones — plus the item's own if it
+   * has since been archived, so the form opens on what is true rather than
+   * silently showing another brand. Saving it refuses an archived one.
+   */
+  const { data: allBrands } = useBrands();
+  const ownBrand = item ? (allBrands ?? []).find((brand) => brand.id === item.brandId) : undefined;
+  const brandOptions =
+    ownBrand && !ownBrand.active ? [...activeBrands, ownBrand] : activeBrands;
 
   const {
     register,
     handleSubmit,
     setError,
+    setValue,
+    getValues,
     formState: { errors, isSubmitting },
   } = useForm<FreightItemWrite>({
     resolver: zodResolver(FreightItemWriteSchema),
-    defaultValues: { name: item?.name ?? '', pricing: item?.pricing ?? 'set-price' },
+    defaultValues: {
+      name: item?.name ?? '',
+      pricing: item?.pricing ?? 'set-price',
+      // A new item starts on the business's own brand — the first trading one.
+      brandId: item?.brandId ?? activeBrands[0]?.id ?? '',
+    },
     mode: 'onTouched',
   });
+
+  // Brands still loading when the dialog opened: start on the first trading one once they arrive.
+  const firstBrandId = activeBrands[0]?.id;
+  useEffect(() => {
+    if (firstBrandId && getValues('brandId') === '') setValue('brandId', firstBrandId);
+  }, [firstBrandId, getValues, setValue]);
 
   const submit = handleSubmit(async (values) => {
     try {
@@ -279,6 +309,28 @@ function FreightItemDialog({ item, onClose }: { item: FreightItem | null; onClos
             )}
           </Field>
         )}
+
+        {/*
+          Matt, 6 Nov: *"it's the product that's getting sold — it is defining
+          what the brand is, not the customer."* Bricks → BrickGo, whoever books.
+        */}
+        <Field
+          id="fi-brand"
+          label="Brand"
+          required
+          error={errors.brandId?.message}
+          hint="Its invoice and recycling certificate are issued under this brand — logo, prefix, bank details and wording. Jobs already booked keep the brand they were booked under."
+        >
+          {(aria) => (
+            <Select {...aria} {...register('brandId')}>
+              {brandOptions.map((brand) => (
+                <option key={brand.id} value={brand.id}>
+                  {brand.active ? brand.name : `${brand.name} (archived)`}
+                </option>
+              ))}
+            </Select>
+          )}
+        </Field>
       </div>
     </Dialog>
   );

@@ -170,6 +170,9 @@ async function zoneSummaries(filter: Record<string, unknown> = {}): Promise<Zone
       label: string;
       displayOrder: number;
       archived: boolean;
+      pinLatitude?: number | null;
+      pinLongitude?: number | null;
+      pinRadiusKm?: number | null;
     }>
   >();
 
@@ -225,6 +228,13 @@ async function zoneSummaries(filter: Record<string, unknown> = {}): Promise<Zone
        * sentence that explains itself.
        */
       archivable: !zone.archived && placeCount === 0 && accountCount === 0,
+      // All three or nothing — a half-written pin is not one to offer again.
+      pin:
+        typeof zone.pinLatitude === 'number' &&
+        typeof zone.pinLongitude === 'number' &&
+        typeof zone.pinRadiusKm === 'number'
+          ? { latitude: zone.pinLatitude, longitude: zone.pinLongitude, radiusKm: zone.pinRadiusKm }
+          : null,
     };
   });
 }
@@ -751,6 +761,24 @@ export const settingsRepository = {
    * rows in `zonerates` — reissuing its slug would hand a brand-new zone prices
    * nobody set. Do not "tidy" this into an active-only lookup.
    */
+  /** Remember the pin a zone's suburbs were drawn from (6 Nov). */
+  async setZonePin(
+    id: string,
+    pin: { latitude: number; longitude: number; radiusKm: number },
+  ): Promise<void> {
+    if (!isObjectId(id)) return;
+    await ZoneModel.updateOne(
+      { _id: new Types.ObjectId(id) },
+      {
+        $set: {
+          pinLatitude: pin.latitude,
+          pinLongitude: pin.longitude,
+          pinRadiusKm: pin.radiusKm,
+        },
+      },
+    );
+  },
+
   async findZone(id: string): Promise<ZoneSummary | null> {
     if (!isObjectId(id)) return null;
     const [zone] = await zoneSummaries({ _id: new Types.ObjectId(id) });
@@ -1077,10 +1105,18 @@ export const settingsRepository = {
     const settings = await this.get();
     const templates = settings.invoicing.templates;
 
+    /*
+     * ⚠️ The customer's chosen template only where it is THIS invoice's brand
+     * (6 Nov). The brand now comes from the freight item, so a PlastaGo
+     * customer's brick pickup is a BrickGo invoice — and their PlastaGo
+     * template must not put PlastaGo letterhead on it. Otherwise the brand's own.
+     */
     const named =
       accountTemplateId === null
         ? undefined
-        : templates.find((template) => template.id === accountTemplateId);
+        : templates.find(
+            (template) => template.id === accountTemplateId && template.brandId === brandId,
+          );
 
     return named ?? templates.find((template) => template.brandId === brandId) ?? null;
   },

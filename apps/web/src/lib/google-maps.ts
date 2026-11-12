@@ -27,6 +27,19 @@ export interface GoogleMap {
   setCenter: (center: LatLngLiteral) => void;
   setZoom: (zoom: number) => void;
   getZoom: () => number | undefined;
+  /** A click on the map itself — where a zone's pin is dropped (6 Nov). */
+  addListener: (
+    event: 'click',
+    handler: (event: { latLng: { lat: () => number; lng: () => number } | null }) => void,
+  ) => { remove: () => void };
+}
+
+/** A drawn circle — a zone's radius around its pin (6 Nov). Metres, as Google takes them. */
+export interface GoogleCircle {
+  setCenter: (center: LatLngLiteral) => void;
+  setRadius: (metres: number) => void;
+  setMap: (map: GoogleMap | null) => void;
+  getBounds: () => GoogleLatLngBounds | null;
 }
 
 export interface GoogleLatLngBounds {
@@ -35,6 +48,7 @@ export interface GoogleLatLngBounds {
 
 export interface GoogleMarker {
   setMap: (map: GoogleMap | null) => void;
+  setPosition?: (position: LatLngLiteral) => void;
   addListener: (event: 'click', handler: () => void) => { remove: () => void };
 }
 
@@ -72,6 +86,17 @@ export interface GoogleMapsApi {
   }) => GoogleMarker;
   LatLngBounds: new () => GoogleLatLngBounds;
   SymbolPath: { CIRCLE: number };
+  Circle: new (options: {
+    map: GoogleMap;
+    center: LatLngLiteral;
+    radius: number;
+    strokeColor: string;
+    strokeOpacity: number;
+    strokeWeight: number;
+    fillColor: string;
+    fillOpacity: number;
+    clickable: boolean;
+  }) => GoogleCircle;
 }
 
 declare global {

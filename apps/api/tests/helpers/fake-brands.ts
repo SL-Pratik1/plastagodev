@@ -73,6 +73,7 @@ export function createFakeBrandRepository(
       logoUrl: logoKey === '' ? null : `https://storage.test/${logoKey}`,
       gbcaBadgeUrl: gbcaBadgeKey === '' ? null : `https://storage.test/${gbcaBadgeKey}`,
       accountCount: 0,
+      freightItemCount: 0,
     };
   };
 
@@ -131,6 +132,8 @@ export function createFakeBrandRepository(
     },
     /** Arranged by the test — see `activeAccounts`. */
     countActiveAccounts: (id: string) => Promise.resolve(activeAccounts.get(id) ?? 0),
+    /** Arranged by the test — see `activeItems`. */
+    countActiveFreightItems: (id: string) => Promise.resolve(activeItems.get(id) ?? 0),
     countActive: () => Promise.resolve([...rows.values()].filter((row) => row.active).length),
     activeIds: () =>
       Promise.resolve([...rows.values()].filter((row) => row.active).map((row) => row.id)),
@@ -138,6 +141,8 @@ export function createFakeBrandRepository(
 
   /** Active customers per brand, for the archive guard. */
   const activeAccounts = new Map<string, number>();
+  /** Switched-on freight items per brand, for the same guard (6 Nov). */
+  const activeItems = new Map<string, number>();
 
-  return { repository, rows, activeAccounts };
+  return { repository, rows, activeAccounts, activeItems };
 }

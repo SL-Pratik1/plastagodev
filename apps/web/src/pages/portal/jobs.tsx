@@ -8,7 +8,7 @@ import type { DataTableColumn, FilterDefinition } from '@/components/data-table/
 import { useListQuery } from '@/components/data-table/use-list-query';
 import { PickupStatusBadge, ReadinessBadge } from '@/components/portal/pickup-status';
 import { usePortalJobs, usePortalScope } from '@/features/portal/queries';
-import { formatArea, formatDate, formatMoney, formatWeight } from '@/lib/format';
+import { formatDate, formatLoad, formatMoney, formatWeight } from '@/lib/format';
 
 /**
  * Pickups — live status and full history (M5.7 · F26, M5.8 · F18).
@@ -190,13 +190,14 @@ export function PortalJobsPage() {
     },
     {
       id: 'quantity',
-      header: capturesWeight ? 'm² / recovered' : 'Plasterboard',
+      header: capturesWeight ? 'Size / recovered' : 'Size',
       sortKey: 'expectedAreaM2',
       numeric: true,
       priority: 'detail',
       cell: (row) => (
         <span className="block">
-          <span className="block">{formatArea(row.expectedAreaM2)}</span>
+          {/* A hook bin is counted, not measured (6 Nov). */}
+          <span className="block">{formatLoad(row)}</span>
           {capturesWeight && row.recoveredWeightKg !== null && (
             <span className="block text-xs text-muted-foreground">
               {formatWeight(row.recoveredWeightKg)} recovered

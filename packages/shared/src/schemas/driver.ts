@@ -234,6 +234,18 @@ export const RunStopSchema = z
      * honest "there was nothing to collect".
      */
     collectedBagCount: z.number().int().nonnegative().nullable(),
+    /**
+     * What the office booked — "Hook bin 10 m³" — so the driver knows what to
+     * collect before they arrive (6 Nov). Additive: older phone builds ignore it.
+     */
+    freightItemName: z.string(),
+    /** How many of it — two hook bins (6 Nov). Always 1 on a plasterboard item. */
+    itemQuantity: z.number().int().positive(),
+    /**
+     * True for a set-price item — a hook bin — which is COUNTED, not measured:
+     * show "2 × Hook bin 10 m³" in place of the m² (6 Nov).
+     */
+    setPriceItem: z.boolean(),
     loadType: LoadTypeSchema,
     /** M2.3 — only ask for weight where the account records it. */
     capturesWeight: z.boolean(),

@@ -384,6 +384,7 @@ export const callUpService = {
       serviceLevel: 'standard',
       // An emailed call-up books bagged plasterboard, as it always has.
       freightItemId: (await freightItemService.forRole('bagged')).id,
+      itemQuantity: 1,
       expectedAreaM2: 0,
       bagCount: 0,
       notes: input.note,

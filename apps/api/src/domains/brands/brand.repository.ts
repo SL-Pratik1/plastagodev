@@ -2,6 +2,7 @@ import type { Brand, BrandWrite } from '@plastago/shared';
 import { Types } from 'mongoose';
 import { getStorage } from '../../integrations/storage.js';
 import { AccountModel } from '../accounts/account.model.js';
+import { FreightItemModel } from '../freight-items/freight-item.model.js';
 import { BrandModel } from './brand.model.js';
 
 /**
@@ -109,14 +110,18 @@ async function imageUrlFor(key: string): Promise<string | null> {
   }
 }
 
-/** The screen's shape: links instead of keys, plus the customer count. */
-async function toBrand(raw: RawBrand, accountCount: number): Promise<Brand> {
+/** The screen's shape: links instead of keys, plus the customer and item counts. */
+async function toBrand(
+  raw: RawBrand,
+  accountCount: number,
+  freightItemCount: number,
+): Promise<Brand> {
   const { logoKey, gbcaBadgeKey, ...letterhead } = toLetterhead(raw);
   const [logoUrl, gbcaBadgeUrl] = await Promise.all([
     imageUrlFor(logoKey),
     imageUrlFor(gbcaBadgeKey),
   ]);
-  return { ...letterhead, logoUrl, gbcaBadgeUrl, accountCount };
+  return { ...letterhead, logoUrl, gbcaBadgeUrl, accountCount, freightItemCount };
 }
 
 function toObjectId(id: string): Types.ObjectId | null {
@@ -135,26 +140,41 @@ export const brandRepository = {
    * not cost a round trip per row.
    */
   async list(): Promise<Brand[]> {
-    const [rows, counts] = await Promise.all([
+    const [rows, counts, items] = await Promise.all([
       BrandModel.find().sort({ active: -1, createdAt: 1, _id: 1 }).lean<RawBrand[]>(),
       AccountModel.aggregate<{ _id: Types.ObjectId; count: number }>([
+        { $group: { _id: '$brandId', count: { $sum: 1 } } },
+      ]),
+      // Switched-on freight items per brand (6 Nov) — the same one grouped read.
+      FreightItemModel.aggregate<{ _id: Types.ObjectId; count: number }>([
+        { $match: { archived: false } },
         { $group: { _id: '$brandId', count: { $sum: 1 } } },
       ]),
     ]);
 
     const countOf = new Map(counts.map((row) => [String(row._id), row.count]));
+    const itemsOf = new Map(items.map((row) => [String(row._id), row.count]));
 
-    return Promise.all(rows.map((raw) => toBrand(raw, countOf.get(raw._id.toHexString()) ?? 0)));
+    return Promise.all(
+      rows.map((raw) =>
+        toBrand(
+          raw,
+          countOf.get(raw._id.toHexString()) ?? 0,
+          itemsOf.get(raw._id.toHexString()) ?? 0,
+        ),
+      ),
+    );
   },
 
   async get(id: string): Promise<Brand | null> {
     const objectId = toObjectId(id);
     if (!objectId) return null;
-    const [raw, count] = await Promise.all([
+    const [raw, count, items] = await Promise.all([
       BrandModel.findById(objectId).lean<RawBrand>(),
       AccountModel.countDocuments({ brandId: objectId }),
+      FreightItemModel.countDocuments({ brandId: objectId, archived: false }),
     ]);
-    return raw ? toBrand(raw, count) : null;
+    return raw ? toBrand(raw, count, items) : null;
   },
 
   async findLetterhead(id: string): Promise<BrandLetterhead | null> {
@@ -240,6 +260,11 @@ export const brandRepository = {
   /** Customers still trading on this brand. Archiving waits until there are none. */
   async countActiveAccounts(id: string): Promise<number> {
     return AccountModel.countDocuments({ brandId: toObjectId(id), status: 'active' });
+  },
+
+  /** Switched-on freight items invoiced under this brand (6 Nov). */
+  async countActiveFreightItems(id: string): Promise<number> {
+    return FreightItemModel.countDocuments({ brandId: toObjectId(id), archived: false });
   },
 
   async countActive(): Promise<number> {

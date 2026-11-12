@@ -61,6 +61,7 @@ import { serviceErrorCode } from '@/services/service-error';
 import { currentPosition } from '@/lib/geolocation';
 import { cachedDriverLists } from '@/offline/driver-lists-cache';
 import { formatBags, formatBookedArea } from '@/components/driver/area';
+import { formatItemCount } from '@/lib/format';
 import { useHideSupportBubble } from '@/components/support/use-hide-support-bubble';
 
 /**
@@ -362,7 +363,10 @@ function JobScreen({ job }: { job: DriverJob }) {
           <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
             <div>
               <dt className="text-xs text-muted-foreground">Expected</dt>
-              <dd className="font-medium">{formatBookedArea(job.expectedAreaM2)}</dd>
+              {/* A hook bin is counted, not measured (6 Nov). */}
+              <dd className="font-medium">
+                {job.setPriceItem ? formatItemCount(job) : formatBookedArea(job.expectedAreaM2)}
+              </dd>
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">Load</dt>

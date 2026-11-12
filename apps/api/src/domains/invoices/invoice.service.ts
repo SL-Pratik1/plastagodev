@@ -843,7 +843,8 @@ async function billJob(job: BillableJob): Promise<BillingOutcome> {
   }
 
   const issuedOn = today();
-  const termsDays = account.paymentTermsDays || (await brandTermsDays(account.brandId));
+  // The JOB's brand (its freight item's, 6 Nov) supplies the default terms, like the letterhead.
+  const termsDays = account.paymentTermsDays || (await brandTermsDays(job.brandId));
   const invoices: RaisedInvoice[] = [];
   let changed = false;
 
@@ -966,7 +967,12 @@ async function createInvoice(input: {
           status: input.status,
           accountId: input.account.id,
           accountName: input.account.name,
-          brandId: input.account.brandId,
+          /*
+           * The JOB's brand — its freight item's (Matt, 6 Nov) — not the
+           * customer's: a PlastaGo customer's brick pickup is a BrickGo invoice.
+           * Logo, prefix, bank and wording all follow from this one id.
+           */
+          brandId: input.job.brandId,
           jobId: input.job.id,
           jobNumber: input.job.jobNumber,
           poNumber: input.poNumber,

@@ -539,6 +539,14 @@ export const ZoneSummarySchema = z
      * UI that guessed would offer a retire that comes back 409.
      */
     archivable: z.boolean(),
+    /**
+     * The pin and radius its suburbs were last drawn from (6 Nov), so the
+     * office can run it again — wider, or after new estates appear. Null until
+     * the zone has been drawn from a pin.
+     */
+    pin: z
+      .object({ latitude: z.number(), longitude: z.number(), radiusKm: z.number() })
+      .nullable(),
   })
   .meta({ id: 'ZoneSummary' });
 

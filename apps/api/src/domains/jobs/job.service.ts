@@ -1,6 +1,7 @@
 import {
   FUTILE_DECIDED_EVENT_LABELS,
   type ExceptionReason,
+  type FreightItem,
   type Job,
   type JobAreaResult,
   type JobCharge,
@@ -32,6 +33,7 @@ import { accountRepository } from '../accounts/account.repository.js';
 import { runRepository } from '../dispatch/run.repository.js';
 import { placeService } from '../places/place.service.js';
 import { freightItemService } from '../freight-items/freight-item.service.js';
+import { freightItemRepository } from '../freight-items/freight-item.repository.js';
 import {
   purchaseOrderRepository,
   type BookablePurchaseOrder,
@@ -42,6 +44,7 @@ import { invoiceService } from '../invoices/invoice.service.js';
 import {
   areaStateOf,
   setExpectedArea,
+  setItemQuantity,
   writeQuotedCharges,
   jobRepository,
   jobsForPurchaseOrders,
@@ -280,6 +283,7 @@ export const jobService = {
       expectedAreaM2: quantities.expectedAreaM2,
       bagCount: quantities.bagCount,
       freightItemId: draft.freightItemId,
+      itemQuantity: draft.itemQuantity,
       // M6.2 — the SAME date `create` below prices on, so the estimate the
       // office reads out cannot differ from the job that gets saved.
       onDate: draft.readyDate,
@@ -343,6 +347,8 @@ export const jobService = {
         readyDate: newReadyDate,
         serviceLevel: original.serviceLevel,
         freightItemId: original.freightItemId,
+        // The same two bins are still on site to collect (6 Nov).
+        itemQuantity: original.itemQuantity,
         expectedAreaM2: original.expectedAreaM2 ?? 0,
         bagCount: original.bagCount,
         notes: original.notes,
@@ -415,6 +421,7 @@ export const jobService = {
       expectedAreaM2: job.expectedAreaM2,
       bagCount: job.bagCount,
       freightItemId: job.freightItemId,
+      itemQuantity: job.itemQuantity,
       // Its own ready date, as when it was booked (M6.2).
       onDate: job.readyDate,
     });
@@ -511,6 +518,106 @@ export const jobService = {
     };
   },
 
+  /**
+   * "Change quantity" on the office job page (6 Nov) — two hook bins found on
+   * a site booked for one.
+   *
+   * Set-price items only: a plasterboard job is priced on its m² or weight,
+   * so a count would change nothing and mislead the driver. The job is
+   * re-priced on the card that priced it, exactly as "Set m²" does.
+   *
+   * Refused once the job is on an invoice — a figure the customer has been
+   * sent never moves — and on a cancelled job. Nothing is invoiced from here:
+   * unlike a missing m², a quantity is never what holds an invoice back.
+   */
+  async setQuantity(id: string, itemQuantity: number, caller: Caller): Promise<JobAreaResult> {
+    if (!seesPricing(caller)) {
+      throw AppError.forbidden(
+        "Only the office can change a job's quantity — it changes the price",
+      );
+    }
+
+    const job = await jobRepository.findSummary(id, scopeFor(caller));
+    const state = await areaStateOf(id);
+    if (!job || !state) throw AppError.notFound('No such job');
+
+    if (state.status === 'cancelled') {
+      throw AppError.conflict('That job is cancelled, so its quantity no longer matters');
+    }
+    if (state.invoiceStatus !== 'not-invoiced') {
+      throw AppError.conflict(
+        `Job #${String(job.jobNumber)} is already on an invoice, so its quantity can't change now`,
+      );
+    }
+
+    // Read whether or not it is switched off — the job already has it.
+    const item = await freightItemRepository.findById(state.freightItemId);
+    if (!item) throw AppError.conflict('This job’s freight item no longer exists — rebook it');
+    if (item.pricing !== 'set-price') {
+      throw AppError.validation(`${item.name} is priced on its m² or weight, not by quantity`, [
+        { path: 'itemQuantity', message: `${item.name} is not charged per item` },
+      ]);
+    }
+
+    // Saving the same number again changes nothing and says nothing.
+    if (itemQuantity === state.itemQuantity) {
+      return { totalExGst: job.totalExGst, invoiced: [], held: [] };
+    }
+
+    // The card that priced it — moving it to another card is a separate decision.
+    const rateCardId =
+      state.rateCardId ??
+      (await accountRepository.findById(job.accountId, { accountId: null }))?.rateCardId ??
+      null;
+
+    /*
+     * ⚠️ Priced BEFORE anything is written. If the card no longer offers this
+     * bin, the quote refuses (422, naming the item) and the job keeps its old
+     * count — never "3 bins" saved at the price of one.
+     */
+    const inputs = await pricingInputsFor(id);
+    if (rateCardId !== null && inputs) {
+      await pricingService.quote({
+        rateCardId,
+        zoneId: inputs.zoneId,
+        expectedAreaM2: inputs.expectedAreaM2,
+        bagCount: inputs.bagCount,
+        freightItemId: inputs.freightItemId,
+        itemQuantity,
+        onDate: inputs.readyDate,
+      });
+    }
+
+    if (!(await setItemQuantity(id, itemQuantity))) {
+      throw AppError.conflict(
+        `Job #${String(job.jobNumber)} was invoiced or cancelled a moment ago — reload it`,
+      );
+    }
+
+    await jobRepository.appendEvent({
+      jobId: id,
+      label: 'Quantity changed',
+      actor: caller.name,
+      status: null,
+      detail: `${item.name}: ${String(state.itemQuantity)} → ${String(itemQuantity)}`,
+    });
+
+    const repriced =
+      rateCardId === null
+        ? null
+        : await jobService.reprice(id, rateCardId, {
+            actor: caller.name,
+            reason: `quantity set to ${String(itemQuantity)}`,
+          });
+
+    log.info(
+      { jobId: id, jobNumber: job.jobNumber, from: state.itemQuantity, to: itemQuantity },
+      'job quantity changed',
+    );
+
+    return { totalExGst: repriced?.next ?? job.totalExGst, invoiced: [], held: [] };
+  },
+
   async recordFutileClosed(jobId: string, note: string | null, caller: Caller): Promise<void> {
     await jobRepository.appendEvent({
       jobId,
@@ -555,7 +662,7 @@ export const jobService = {
     // Before anything is priced off it — the quote below is taken ON this date.
     assertPlausibleReadyDate(draft.readyDate);
 
-    const { account, place, purchaseOrder } = await resolveDraft(draft, caller);
+    const { account, place, purchaseOrder, item } = await resolveDraft(draft, caller);
 
     if (account.status !== 'active') {
       throw AppError.conflict(
@@ -572,6 +679,7 @@ export const jobService = {
       expectedAreaM2: quantities.expectedAreaM2,
       bagCount: quantities.bagCount,
       freightItemId: draft.freightItemId,
+      itemQuantity: draft.itemQuantity,
       /*
        * ⚠️ M6.2 — priced on the READY DATE, not on today.
        *
@@ -635,7 +743,13 @@ export const jobService = {
             jobNumber,
             accountId: account.id,
             accountName: account.name,
-            brandId: account.brandId,
+            /*
+             * The FREIGHT ITEM's brand, not the customer's (Matt, 6 Nov: *"it's
+             * the product that's getting sold — it is defining what the brand
+             * is"*). Frozen here like the zone: the invoice and certificate read
+             * the job's brand, so changing the item later never re-brands it.
+             */
+            brandId: item.brandId,
             builderName: draft.builderName.trim(),
             siteName: draft.siteName.trim(),
             lotNumber: draft.lotNumber.trim() || null,
@@ -687,6 +801,7 @@ export const jobService = {
             targetDate: addBusinessDays(draft.readyDate, slaBusinessDays),
             serviceLevel: draft.serviceLevel,
             freightItemId: draft.freightItemId,
+            itemQuantity: draft.itemQuantity,
             /*
              * Frozen from the order, exactly like the zone above. Not re-read
              * through `purchaseOrderId` at invoice time: an order corrected next
@@ -1213,7 +1328,6 @@ function isCustomer(caller: Caller): boolean {
   return caller.roles.some((role) => CUSTOMER_ROLES.has(role));
 }
 
-
 /**
  * What this caller is allowed to see.
  *
@@ -1386,11 +1500,31 @@ async function resolveDraft(draft: JobDraft, caller: Caller) {
   // Throws a 422 against `placeId` when the suburb is not one PlastaGo services.
   const place = await placeService.require(draft.placeId);
   // And against `freightItemId` when the item is unknown or switched off (2 Nov).
-  await freightItemService.requireBookable(draft.freightItemId);
+  const item = await freightItemService.requireBookable(draft.freightItemId);
+  assertQuantityFits(item, draft.itemQuantity);
 
   const purchaseOrder = await resolvePurchaseOrder(draft, account.id);
 
-  return { account, place, purchaseOrder };
+  return { account, place, purchaseOrder, item };
+}
+
+/**
+ * A quantity above one only means something on a SET-PRICE item (6 Nov).
+ *
+ * A plasterboard job is priced on its m² or its weight charge, so "3 ×
+ * Plasterboard — bagged" would be a count nothing reads, shown to the driver
+ * and printed on the invoice line as if it had been charged. Refused rather
+ * than quietly stored as 1, so the caller learns the form sent something wrong.
+ */
+function assertQuantityFits(item: FreightItem, itemQuantity: number): void {
+  if (item.pricing !== 'set-price' && itemQuantity !== 1) {
+    throw AppError.validation(`${item.name} is priced on its m² or weight, not by quantity`, [
+      {
+        path: 'itemQuantity',
+        message: `Leave the quantity at 1 — ${item.name} is not charged per item`,
+      },
+    ]);
+  }
 }
 
 /**

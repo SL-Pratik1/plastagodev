@@ -67,6 +67,23 @@ const TAKEOVER_WINDOW_MS = 10 * 1000;
  * ⚠️ Never while the page is hidden. Opening the camera from a file input hides
  * the page, and a reload there loses the photo being taken.
  */
+/**
+ * The two screens a person reaches BEFORE signing in, where a reload loses
+ * nothing but what they may have typed (checked separately).
+ *
+ * Not `/auth/verify` or `/auth/set-password`: those carry a sign-in already in
+ * progress, and reloading one could send the person back to the start.
+ */
+const ENTRY_SCREENS = new Set(['/auth/sign-in', '/auth/forgot-password']);
+
+/** Nothing typed into the page's text boxes — so a reload cannot lose any of it. */
+function nothingTyped(): boolean {
+  const boxes = document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+    'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), textarea',
+  );
+  return [...boxes].every((box) => box.value.trim() === '');
+}
+
 export function registerServiceWorker(screens: ScreenSource): void {
   let lastCheck = Date.now();
   let buildWaiting = false;
@@ -78,6 +95,18 @@ export function registerServiceWorker(screens: ScreenSource): void {
     immediate: true,
     onNeedRefresh() {
       buildWaiting = true;
+      /*
+       * ⚠️ The sign-in page takes a new build AT ONCE (Matt, 6 Nov: stuck on
+       * the old email-only sign-in after the password release until he
+       * cleared his cache). Everywhere else waits for a change of screen —
+       * but the sign-in page is a dead end with no next screen until it
+       * WORKS, so it never updated and an old sign-in could not finish.
+       * Only while the boxes are empty: nobody loses what they typed.
+       */
+      if (ENTRY_SCREENS.has(screens.state.location.pathname) && nothingTyped()) {
+        apply();
+        return;
+      }
       window.addEventListener(
         'pagehide',
         () => {

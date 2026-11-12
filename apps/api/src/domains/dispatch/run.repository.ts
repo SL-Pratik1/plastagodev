@@ -11,6 +11,7 @@ import {
 import mongoose from 'mongoose';
 import { UNKNOWN_ZONE_LABEL, zoneLabels } from '../settings/zone-lookup.js';
 import { JobModel } from '../jobs/job.model.js';
+import { freightItemRepository } from '../freight-items/freight-item.repository.js';
 import { getStorage } from '../../integrations/storage.js';
 import { VehicleChoiceModel, VehicleModel } from '../fleet/vehicle.model.js';
 import { RunModel, RunTipOffModel } from './run.model.js';
@@ -69,6 +70,23 @@ interface RawStop {
    */
   locationSource?: LocationSource;
   bagCount: number;
+  /** What is collected — joined to its name for the card (6 Nov). */
+  freightItemId: mongoose.Types.ObjectId;
+  /** Absent on a job boot has not reached yet — read as 1. */
+  itemQuantity?: number;
+}
+
+/** Freight items by id: today's name, and whether counted (6 Nov). */
+type ItemLabels = ReadonlyMap<string, { name: string; setPrice: boolean }>;
+
+/** "2 × Hook bin" or plasterboard by m² — the same three fields on every stop shape. */
+function loadOf(row: RawStop, items: ItemLabels) {
+  const item = items.get(String(row.freightItemId));
+  return {
+    freightItemName: item?.name ?? 'Unknown freight item',
+    itemQuantity: row.itemQuantity ?? 1,
+    setPriceItem: item?.setPrice ?? false,
+  };
 }
 
 interface RawTipOff {
@@ -554,7 +572,10 @@ export const runRepository = {
       .sort({ readyDate: 1, jobNumber: 1 })
       .lean<RawStop[]>();
 
-    const zones = await zoneLabels();
+    const [zones, items] = await Promise.all([
+      zoneLabels(),
+      freightItemRepository.labelsByIds(rows.map((row) => String(row.freightItemId))),
+    ]);
 
     return rows.map((row) => ({
       id: row._id.toHexString(),
@@ -569,6 +590,7 @@ export const runRepository = {
       readyDate: row.readyDate,
       targetDate: row.targetDate,
       expectedAreaM2: row.expectedAreaM2,
+      ...loadOf(row, items),
       atRisk: isAtRisk(row.targetDate, row.status),
     }));
   },
@@ -671,7 +693,11 @@ function toRun(
   };
 }
 
-function toStop(row: RawStop, zones: ReadonlyMap<string, string>): RunStopSummary {
+function toStop(
+  row: RawStop,
+  zones: ReadonlyMap<string, string>,
+  items: ItemLabels,
+): RunStopSummary {
   return {
     id: row._id.toHexString(),
     jobNumber: row.jobNumber,
@@ -689,6 +715,7 @@ function toStop(row: RawStop, zones: ReadonlyMap<string, string>): RunStopSummar
     readyDate: row.readyDate,
     targetDate: row.targetDate,
     expectedAreaM2: row.expectedAreaM2,
+    ...loadOf(row, items),
     // See the note on `RawStop.locationSource` for why this is coalesced.
     locationSource: row.locationSource ?? 'suburb',
     atRisk: isAtRisk(row.targetDate, row.status),
@@ -726,12 +753,15 @@ async function stopsOf(runIds: mongoose.Types.ObjectId[]): Promise<Map<string, S
       .lean<Array<RawStop & { runId: mongoose.Types.ObjectId }>>(),
     zoneLabels(),
   ]);
+  const items = await freightItemRepository.labelsByIds(
+    rows.map((row) => String(row.freightItemId)),
+  );
 
   const grouped = new Map<string, StopGroup>();
   for (const row of rows) {
     const key = row.runId.toHexString();
     const group = grouped.get(key) ?? { stops: [], totalBags: 0 };
-    group.stops.push(toStop(row, zones));
+    group.stops.push(toStop(row, zones, items));
     group.totalBags += row.bagCount;
     grouped.set(key, group);
   }

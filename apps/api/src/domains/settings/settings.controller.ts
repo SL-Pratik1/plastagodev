@@ -105,7 +105,7 @@ export const settingsController = {
     req: ValidatedRequest<{ query: typeof QuoteQuerySchema }>,
     res: Response,
   ): Promise<void> => {
-    const { rateCardId, zoneId, expectedAreaM2, bagCount, freightItemId, onDate } =
+    const { rateCardId, zoneId, expectedAreaM2, bagCount, freightItemId, itemQuantity, onDate } =
       req.validated.query;
 
     const preview = await pricingService.quote({
@@ -114,6 +114,7 @@ export const settingsController = {
       expectedAreaM2: expectedAreaM2 ?? null,
       bagCount: bagCount ?? 0,
       freightItemId: freightItemId ?? (await freightItemService.forRole('bagged')).id,
+      itemQuantity: itemQuantity ?? 1,
       /*
        * ⚠️ Today's date in SYDNEY, not `new Date()` sliced to ten characters.
        * A preview asked for at 9am on the 1st would otherwise price on the

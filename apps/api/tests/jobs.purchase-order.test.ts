@@ -242,6 +242,7 @@ function draft(overrides: Partial<JobDraft> = {}): JobDraft {
     readyDate: '2026-09-15',
     serviceLevel: 'standard',
     freightItemId: FREIGHT.handLoad,
+    itemQuantity: 1,
     expectedAreaM2: 0,
     bagCount: 0,
     notes: '',

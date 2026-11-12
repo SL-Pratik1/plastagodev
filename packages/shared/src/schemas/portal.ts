@@ -189,6 +189,12 @@ export const PortalJobListItemSchema = z
     expectedAreaM2: z.number().nonnegative().nullable(),
     recoveredWeightKg: z.number().nonnegative().nullable(),
     bagCount: z.number().int().nonnegative(),
+    /** What is being collected, by today's name — "Hook bin 10 m³" (6 Nov). */
+    freightItemName: z.string(),
+    /** How many of it — two hook bins (6 Nov). Always 1 on plasterboard. */
+    itemQuantity: z.number().int().positive(),
+    /** Counted, not measured: shown as "2 × Hook bin" where plasterboard shows its m². */
+    setPriceItem: z.boolean(),
     /** ⚠️ Null for a site supervisor. Nulled by the SERVER, not the client. */
     totalIncGst: MoneySchema.nullable(),
     completedAt: IsoDateTimeSchema.nullable(),
@@ -422,6 +428,12 @@ export const PortalInvoiceSchema = z
   .object({
     id: z.string(),
     invoiceNumber: z.number().int().positive(),
+    /**
+     * This invoice's OWN brand prefix — "BGO-" on a brick pickup's invoice,
+     * "PGE-" on a plasterboard one (6 Nov). One customer can now hold both, so
+     * a single prefix for the whole account would misprint half of them.
+     */
+    invoiceNumberPrefix: z.string(),
     kind: z.enum(['base', 'additional-charges']),
     status: z.enum(['awaiting-po', 'sent', 'paid', 'overdue']),
     jobId: ObjectIdSchema.nullable(),
