@@ -35,17 +35,23 @@ import * as z from 'zod';
 import { AddressAutocomplete } from '@/components/address-autocomplete';
 import { PageHeader } from '@/components/page-header';
 import { PlacePicker } from '@/components/place-picker';
+import { SearchableSelect } from '@/components/searchable-select';
+import { useCustomer } from '@/features/customers/queries';
 import { useActiveFreightItems } from '@/features/freight-items/queries';
+import { useSettings } from '@/features/settings/queries';
 import { useAccountOptions } from '@/features/lookups/queries';
 import {
   useBookablePurchaseOrders,
   useCreateJob,
   useJobPricePreview,
+  useUnofferedItems,
 } from '@/features/jobs/queries';
 import { todayInSydney } from '@/lib/business-day';
 import { describeError } from '@/lib/error-message';
 import { formatMoney } from '@/lib/format';
 import { isServiceError } from '@/services/service-error';
+import { useDebouncedValue } from '@/lib/use-debounced-value';
+import { OutOfAreaNotice } from '@/features/jobs/components/out-of-area-notice';
 
 /**
  * Create a job (M2.1) — their #1 daily screen.
@@ -126,6 +132,12 @@ const FormSchema = z.object({
     .min(0, 'Square metres cannot be negative')
     .max(100000, 'That looks too large — check the figure')
     .refine(hasAtMostTwoDecimals, 'At most two decimal places, e.g. 972.62'),
+  /** Asked where the item is charged per kg (Matt, 16 Nov) — see `weightPriced`. */
+  expectedWeightKg: z.coerce
+    .number()
+    .min(0, 'The kg cannot be negative')
+    .max(1_000_000, 'That looks too large — check the figure')
+    .refine(hasAtMostTwoDecimals, 'At most two decimal places'),
   bagCount: z.coerce
     .number()
     .int('Whole bags only')
@@ -172,6 +184,7 @@ export function AdminJobCreatePage() {
       freightItemId: '',
       itemQuantity: 1,
       expectedAreaM2: 0,
+      expectedWeightKg: 0,
       bagCount: 0,
       notes: '',
     },
@@ -191,8 +204,15 @@ export function AdminJobCreatePage() {
   /** A picked address in a suburb we do not service — said beside the suburb. */
   const [unservicedSuburb, setUnservicedSuburb] = useState<string | null>(null);
   const expectedAreaM2 = useWatch({ control, name: 'expectedAreaM2' });
+  const expectedWeightKg = useWatch({ control, name: 'expectedWeightKg' });
   const bagCount = useWatch({ control, name: 'bagCount' });
   const purchaseOrderId = useWatch({ control, name: 'purchaseOrderId' });
+  /*
+   * The street, once typing pauses (25 Nov): it decides whether the pickup is
+   * out of area, and each new street is a Google lookup on the server.
+   */
+  const typedAddress = useWatch({ control, name: 'addressLine' });
+  const quoteAddress = useDebouncedValue((typedAddress ?? '').trim(), 700);
 
   /*
    * M2.12 — the orders this account has on file.
@@ -214,6 +234,24 @@ export function AdminJobCreatePage() {
    * than no box at all.
    */
   const lockedToOrder = chosenOrder !== null;
+
+  /*
+   * The bag price this customer pays (Matt, 16 Nov): their rate card's own
+   * price where it has one, the standard price otherwise. The estimate is
+   * priced by the server the same way; this is only the hint under the box.
+   */
+  const customer = useCustomer(accountId || undefined);
+  const settings = useSettings();
+  const bagPrice = (() => {
+    const standard = settings.data?.pricing.additionalServices.find(
+      (service) => service.code === 'recycling-bags',
+    )?.value;
+    const own = settings.data?.pricing.rateCards
+      .find((card) => card.id === customer.data?.rateCardId)
+      ?.servicePrices.find((price) => price.code === 'recycling-bags')?.value;
+    const price = own ?? standard;
+    return price ? formatMoney(price) : null;
+  })();
   const readyDate = useWatch({ control, name: 'readyDate' });
   const serviceLevel = useWatch({ control, name: 'serviceLevel' });
   const freightItemId = useWatch({ control, name: 'freightItemId' });
@@ -235,6 +273,22 @@ export function AdminJobCreatePage() {
    */
   const chosenItem = freightItems.find((item) => item.id === freightItemId) ?? null;
   const setPriceItem = chosenItem?.pricing === 'set-price';
+
+  /*
+   * Only what can be booked (23 Nov): once the customer and the suburb are
+   * known, a Single Rate item their rate card has no price for in that zone is
+   * left out — asked of the server, which reads the same rate the estimate
+   * prices on. The item already chosen stays, so a choice is never swapped
+   * behind somebody's back; the estimate then says it is not on the card.
+   */
+  const unoffered = useUnofferedItems(accountId, placeId, readyDate || todayInSydney());
+  const unofferedIds = new Set(unoffered.data?.freightItemIds ?? []);
+  const bookableItems = freightItems.filter(
+    (item) => !unofferedIds.has(item.id) || item.id === freightItemId,
+  );
+  const leftOut = freightItems.filter(
+    (item) => unofferedIds.has(item.id) && item.id !== freightItemId,
+  );
   const itemQuantity = useWatch({ control, name: 'itemQuantity' });
   useEffect(() => {
     if (!setPriceItem) setValue('itemQuantity', 1, { shouldValidate: true });
@@ -267,7 +321,9 @@ export function AdminJobCreatePage() {
       // every time somebody types an access note.
       siteName: 'quote',
       lotNumber: '',
-      addressLine: 'quote',
+      // Real when typed — it decides out of area (25 Nov). The server reads
+      // "quote" as "no street yet" and uses the suburb.
+      addressLine: quoteAddress || 'quote',
       placeId,
       builderName: '',
       accessNotes: '',
@@ -287,12 +343,16 @@ export function AdminJobCreatePage() {
       itemQuantity: quantityToSend,
       // A set-price item is counted, not measured — no m² goes with it.
       expectedAreaM2: setPriceItem ? 0 : Number(expectedAreaM2) || 0,
+      // Sent whenever typed; the estimate says whether it prices the job (16 Nov).
+      expectedWeightKg: Number(expectedWeightKg) > 0 ? Number(expectedWeightKg) : null,
       bagCount: Number(bagCount) || 0,
       notes: '',
     };
   }, [
+    expectedWeightKg,
     accountId,
     placeId,
+    quoteAddress,
     readyDate,
     serviceLevel,
     freightItemId,
@@ -317,15 +377,29 @@ export function AdminJobCreatePage() {
    * an effect, so a stale answer is never painted.
    */
   const basisKey = [accountId, placeId, freightItemId, readyDate, purchaseOrderId].join('|');
-  const [lastBasis, setLastBasis] = useState<{ key: string; areaPriced: boolean } | null>(null);
+  const [lastBasis, setLastBasis] = useState<{
+    key: string;
+    areaPriced: boolean;
+    weightPriced: boolean;
+  } | null>(null);
   if (
     preview.data &&
-    (lastBasis?.key !== basisKey || lastBasis.areaPriced !== preview.data.areaPriced)
+    (lastBasis?.key !== basisKey ||
+      lastBasis.areaPriced !== preview.data.areaPriced ||
+      lastBasis.weightPriced !== preview.data.weightPriced)
   ) {
-    setLastBasis({ key: basisKey, areaPriced: preview.data.areaPriced });
+    setLastBasis({
+      key: basisKey,
+      areaPriced: preview.data.areaPriced,
+      weightPriced: preview.data.weightPriced,
+    });
   }
   const areaPriced =
     preview.data?.areaPriced ?? (lastBasis?.key === basisKey ? lastBasis.areaPriced : undefined);
+  // Charged per kg (Matt, 16 Nov): "m2 or kg is entered depending on what that Freight Item calls for".
+  const weightPriced =
+    preview.data?.weightPriced ??
+    (lastBasis?.key === basisKey ? lastBasis.weightPriced : undefined);
 
   const areaRequired = !lockedToOrder && areaPriced === true;
   /*
@@ -333,7 +407,7 @@ export function AdminJobCreatePage() {
    * as optional — kept on the job for the record, never used for the price
    * (23 Oct). Only an estimate that has said so counts as fixed.
    */
-  const fixedPrice = areaPriced === false;
+  const fixedPrice = areaPriced === false && weightPriced !== true;
 
   const customerName = (
     accounts.data?.find((option) => option.value === accountId)?.label ?? 'This customer'
@@ -393,6 +467,13 @@ export function AdminJobCreatePage() {
       });
       return;
     }
+    if (weightPriced === true && !(Number(values.expectedWeightKg) > 0)) {
+      setError('expectedWeightKg', {
+        type: 'required',
+        message: 'Enter the kg — this pickup is charged per kg',
+      });
+      return;
+    }
 
     const draft: JobDraft = {
       ...values,
@@ -412,6 +493,8 @@ export function AdminJobCreatePage() {
        * A set-price item asks no m² at all, so none is sent with it.
        */
       expectedAreaM2: setPriceItem ? 0 : Number(values.expectedAreaM2),
+      expectedWeightKg:
+        Number(values.expectedWeightKg) > 0 ? Number(values.expectedWeightKg) : null,
       bagCount: Number(values.bagCount),
     };
 
@@ -476,26 +559,35 @@ export function AdminJobCreatePage() {
                 <CardTitle>Who and where</CardTitle>
               </CardHeader>
               <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <Field
-                  id="job-account"
-                  label="Account"
-                  required
-                  error={errors.accountId?.message}
-                  hint="The party being invoiced."
-                >
-                  {(aria) => (
-                    <Select {...aria} {...register('accountId')}>
-                      <option value="" disabled>
-                        Choose an account…
-                      </option>
-                      {(accounts.data ?? []).map((option) => (
-                        <option key={option.value} value={option.value}>
-                          {option.label}
-                        </option>
-                      ))}
-                    </Select>
+                {/* Matt, 16 Nov: searchable by the customer's name or code. */}
+                <Controller
+                  control={control}
+                  name="accountId"
+                  render={({ field }) => (
+                    <Field
+                      id="job-account"
+                      label="Account"
+                      required
+                      error={errors.accountId?.message}
+                      hint="The party being invoiced. Type a name or a customer code."
+                    >
+                      {(aria) => (
+                        <SearchableSelect
+                          {...aria}
+                          name={field.name}
+                          value={field.value}
+                          onChange={field.onChange}
+                          onBlur={field.onBlur}
+                          options={accounts.data ?? []}
+                          placeholder={
+                            accounts.isPending ? 'Loading customers…' : 'Search by name or code'
+                          }
+                          noMatchText="No customer matches"
+                        />
+                      )}
+                    </Field>
                   )}
-                </Field>
+                />
 
                 {/*
                   The address, typed on the job — no site to pick from.
@@ -719,10 +811,19 @@ export function AdminJobCreatePage() {
                 </Field>
 
                 {/* Matt, 2 Nov — the office adds items under Settings → Pricing. */}
-                <Field id="job-freight" label="Freight item" error={errors.freightItemId?.message}>
+                <Field
+                  id="job-freight"
+                  label="Freight item"
+                  error={errors.freightItemId?.message}
+                  hint={
+                    leftOut.length > 0
+                      ? `Not on this customer's rate card for this suburb: ${leftOut.map((item) => item.name).join(', ')}.`
+                      : undefined
+                  }
+                >
                   {(aria) => (
                     <Select {...aria} {...register('freightItemId')}>
-                      {freightItems.map((item) => (
+                      {bookableItems.map((item) => (
                         <option key={item.id} value={item.id}>
                           {item.name}
                         </option>
@@ -736,12 +837,18 @@ export function AdminJobCreatePage() {
                   the m²'s place — two hook bins are charged twice.
                 */}
                 {setPriceItem ? (
+                  /*
+                    Keyed, as is the m² box below: without keys React reused
+                    one <input> for both, and switching away from a hook bin
+                    wrote the reset quantity "1" into the m² box (24 Nov).
+                  */
                   <Field
+                    key="quantity"
                     id="job-quantity"
                     label="Quantity"
                     required
                     error={errors.itemQuantity?.message}
-                    hint={`How many ${chosenItem.name} — each is charged at the set price.`}
+                    hint={`How many ${chosenItem.name} — each is charged at its Single Rate price.`}
                   >
                     {(aria) => (
                       <Input
@@ -762,6 +869,7 @@ export function AdminJobCreatePage() {
                   for the record and changes nothing.
                 */
                   <Field
+                    key="area"
                     id="job-area"
                     label="Expected m²"
                     required={areaRequired}
@@ -773,7 +881,9 @@ export function AdminJobCreatePage() {
                           : 'From the purchase order.'
                         : fixedPrice
                           ? 'Optional — a fixed price, so this is kept for the record and not used for the price.'
-                          : 'The exact figure, e.g. 972.62 — it is what gets invoiced.'
+                          : weightPriced === true
+                            ? 'Optional — charged per kg, so this is kept for the record only.'
+                            : 'The exact figure, e.g. 972.62 — it is what gets invoiced.'
                     }
                   >
                     {(aria) => (
@@ -799,11 +909,39 @@ export function AdminJobCreatePage() {
                   </Field>
                 )}
 
+                {/* Matt, 16 Nov: an item charged per kg asks for the kg. */}
+                {weightPriced === true && !setPriceItem && (
+                  <Field
+                    id="job-kg"
+                    label="Expected kg"
+                    required
+                    error={errors.expectedWeightKg?.message}
+                    hint="Charged per kg — it is what gets invoiced. It can be set on the job later too."
+                  >
+                    {(aria) => (
+                      <Input
+                        {...aria}
+                        {...register('expectedWeightKg')}
+                        type="number"
+                        inputMode="decimal"
+                        min={0}
+                        step={0.01}
+                      />
+                    )}
+                  </Field>
+                )}
+
                 <Field
                   id="job-bags"
                   label="Recycling bags"
                   error={errors.bagCount?.message}
-                  hint={lockedToOrder ? 'From the purchase order.' : '$30 each.'}
+                  hint={
+                    lockedToOrder
+                      ? 'From the purchase order.'
+                      : bagPrice
+                        ? `${bagPrice} each.`
+                        : undefined
+                  }
                 >
                   {(aria) => (
                     <Input
@@ -998,6 +1136,8 @@ export function AdminJobCreatePage() {
                       orderWithoutArea={chosenOrder !== null && chosenOrder.expectedAreaM2 === null}
                     />
 
+                    <OutOfAreaNotice outOfArea={preview.data.outOfArea} audience="office" />
+
                     <p className="text-xs text-muted-foreground">{preview.data.zoneLabel} zone</p>
 
                     <ul className="space-y-2 border-y border-border py-3 text-sm">
@@ -1058,7 +1198,7 @@ export function AdminJobCreatePage() {
                     )}
 
                     <p className="text-xs text-muted-foreground">
-                      Priced by the rate engine, not by this screen. Additional services raised on
+                      Priced by the rate engine, not by this screen. Additional charges raised on
                       site are added later and may need their own PO.
                     </p>
                   </>
@@ -1130,10 +1270,9 @@ function PricingNote({
 
   if (bin) {
     return (
-      <Alert variant="info" title="Set price">
-        <strong>{bin.description}</strong> has a set price of{' '}
-        <strong>{formatMoney(bin.unitRate)}</strong> each in <strong>{zone}</strong> on the{' '}
-        <em>{card}</em> rate card
+      <Alert variant="info" title="Single Rate">
+        <strong>{bin.description}</strong> is priced at <strong>{formatMoney(bin.unitRate)}</strong>{' '}
+        each in <strong>{zone}</strong> on the <em>{card}</em> rate card
         {bin.quantity > 1 ? (
           <>
             {' '}
@@ -1141,7 +1280,23 @@ function PricingNote({
             <strong>{formatMoney(bin.amount)}</strong>
           </>
         ) : null}
-        . That price is the whole charge: there is no service fee on a set-price item.
+        . That price is the whole charge: there is no service fee on a Single Rate item.
+      </Alert>
+    );
+  }
+
+  /*
+   * Charged per kg (16 Nov). Checked before `fixed`: a per-kg line is also a
+   * `weight-charge`, so without this it read "Fixed price … a fixed weight
+   * charge of $0.20" (found 24 Nov). The rate is shown as stored, like the
+   * per-m² one below, so a four-decimal rate is not rounded on screen.
+   */
+  if (preview.weightPriced) {
+    return (
+      <Alert variant="info" title="Priced per kg">
+        {whose} charges{' '}
+        {fixed ? <strong>${fixed.unitRate} per kg</strong> : 'per kg'} in <strong>{zone}</strong>.
+        Enter the expected kg — the invoice is worked out from it.
       </Alert>
     );
   }

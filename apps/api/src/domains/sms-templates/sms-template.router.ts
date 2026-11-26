@@ -1,4 +1,4 @@
-import { SmsTemplateWriteSchema } from '@plastago/shared';
+import { SmsEnabledWriteSchema, SmsTemplateWriteSchema } from '@plastago/shared';
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { asyncHandler } from '../../lib/async-handler.js';
@@ -42,6 +42,13 @@ smsTemplateRouter.put(
 );
 
 /** Back to the built-in wording. */
+/** The On/Off switch on one text (Matt, 16 Nov). */
+smsTemplateRouter.put(
+  '/:key/enabled',
+  validate({ params: SmsTemplateKeyParamsSchema, body: SmsEnabledWriteSchema }),
+  asyncHandler(smsTemplateController.setEnabled),
+);
+
 smsTemplateRouter.delete(
   '/:key',
   validate({ params: SmsTemplateKeyParamsSchema }),

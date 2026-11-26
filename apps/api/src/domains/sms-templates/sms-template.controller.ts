@@ -1,4 +1,4 @@
-import type { SmsTemplateWriteSchema } from '@plastago/shared';
+import type { SmsEnabledWriteSchema, SmsTemplateWriteSchema } from '@plastago/shared';
 import type { Request, Response } from 'express';
 import { AppError } from '../../lib/app-error.js';
 import type { ValidatedRequest } from '../../middleware/validate.js';
@@ -17,10 +17,19 @@ type WithKeyAndBody = ValidatedRequest<{
   params: typeof SmsTemplateKeyParamsSchema;
   body: typeof SmsTemplateWriteSchema;
 }>;
+type WithKeyAndEnabled = ValidatedRequest<{
+  params: typeof SmsTemplateKeyParamsSchema;
+  body: typeof SmsEnabledWriteSchema;
+}>;
 
 export const smsTemplateController = {
   list: async (req: Request, res: Response): Promise<void> => {
     res.json(await smsTemplateService.list(callerOf(req)));
+  },
+
+  setEnabled: async (req: WithKeyAndEnabled, res: Response): Promise<void> => {
+    const { key } = req.validated.params;
+    res.json(await smsTemplateService.setEnabled(key, req.validated.body.enabled, callerOf(req)));
   },
 
   save: async (req: WithKeyAndBody, res: Response): Promise<void> => {

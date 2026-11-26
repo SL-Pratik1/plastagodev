@@ -27,3 +27,30 @@ const smsTemplateSchema = new Schema(
 smsTemplateSchema.index({ key: 1 }, { unique: true, name: 'sms_template_key_unique' });
 
 export const SmsTemplateModel = model('SmsTemplate', smsTemplateSchema);
+
+export const SMS_SEND_SETTINGS_COLLECTION = 'smssendsettings';
+
+/**
+ * Whether one text is sent at all (Matt, 16 Nov: "turn notifications on and
+ * off using a toggle switch").
+ *
+ * Its own collection, not a field on `smstemplates`: that row exists only
+ * while the wording is edited, and "Reset to default" deletes it — which must
+ * not quietly switch a text back on. No row: the text is sent, as it always was.
+ */
+const smsSendSettingSchema = new Schema(
+  {
+    key: { type: String, required: true, enum: SMS_TEMPLATE_KEYS },
+    enabled: { type: Boolean, required: true },
+    /** REFERENCE → `users._id` — who last changed it. */
+    updatedById: { type: Schema.Types.ObjectId, required: true, ref: 'User' },
+    /** Their name as it was then, for the screen. */
+    updatedBy: { type: String, required: true },
+  },
+  { collection: SMS_SEND_SETTINGS_COLLECTION, timestamps: true, versionKey: false },
+);
+
+/** One switch per text — the read assumes it. */
+smsSendSettingSchema.index({ key: 1 }, { unique: true, name: 'sms_send_setting_key_unique' });
+
+export const SmsSendSettingModel = model('SmsSendSetting', smsSendSettingSchema);

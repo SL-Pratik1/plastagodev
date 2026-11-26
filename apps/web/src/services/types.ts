@@ -74,6 +74,14 @@ import type {
   ZoneVolumeReport,
   OfficeCancelReason,
   JobAreaResult,
+  PickupReportEmail,
+  PublicJobLink,
+  ChargeEmailResult,
+  PickupReportEmailWrite,
+  PickupReportSend,
+  InvoiceChargeAdd,
+  InvoiceLineChange,
+  InvoiceLineRemove,
   InvoiceListItem,
   InvoiceResendResult,
   PortalTermsStatus,
@@ -81,12 +89,16 @@ import type {
   TermsSigning,
   RaisedInvoice,
   Job,
+  JobCharge,
+  JobChargeDraft,
   JobComment,
   JobCommentDraft,
   BookablePurchaseOrder,
   JobDraft,
   JobListItem,
+  LiveDriverMap,
   MapPin,
+  XeroInvoiceStatus,
   OtpChallenge,
   OtpRequest,
   OtpVerify,
@@ -132,6 +144,7 @@ import type {
   ZonePinResult,
   PricePreview,
   RateCardCreate,
+  RateCardServicePricesWrite,
   RateCardSummary,
   RateCardUpdate,
   RateScheduleCreate,
@@ -152,8 +165,13 @@ import type {
   UserListItem,
   UserStatus,
   ZoneCreate,
+  ZonePricesResult,
+  ZonePricesSet,
   ZoneSummary,
   ZoneUpdate,
+  PlacePage,
+  PlacePageQuery,
+  UnofferedItems,
 } from '@plastago/shared';
 
 /**
@@ -419,6 +437,8 @@ export interface CustomerService {
 export interface JobService {
   list: (query: ListQuery) => Promise<ListResult<JobListItem>>;
   get: (id: string) => Promise<Job>;
+  /** The job's public link — the page with its site and photos (Matt, 16 Nov). */
+  publicLink: (id: string) => Promise<PublicJobLink>;
   /**
    * M2.1 / M6.9 — the estimate shown before saving.
    *
@@ -436,6 +456,11 @@ export interface JobService {
    * silently changed the price would be worse than one that asked.
    */
   purchaseOrders: (accountId: string, search?: string) => Promise<BookablePurchaseOrder[]>;
+  /**
+   * The Single Rate items the account's rate card has no price for in the
+   * suburb's zone on the ready date (23 Nov) — left out of the booking list.
+   */
+  unofferedItems: (accountId: string, placeId: string, readyDate: string) => Promise<UnofferedItems>;
   create: (draft: JobDraft) => Promise<JobListItem>;
   /** M2.4 — cancel with a structured reason, never free text. */
   cancel: (id: string, reason: OfficeCancelReason, note: string) => Promise<void>;
@@ -447,6 +472,8 @@ export interface JobService {
    * completed job held for it is invoiced there and then.
    */
   setArea: (id: string, expectedAreaM2: number) => Promise<JobAreaResult>;
+  /** "Set kg" (Matt, 16 Nov) — for a job charged per kg, like "Set m²". */
+  setWeight: (id: string, expectedWeightKg: number) => Promise<JobAreaResult>;
   /**
    * How many of a set-price item (6 Nov) — two hook bins where one was booked.
    * Re-prices the job; refused once it is on an invoice.
@@ -460,6 +487,18 @@ export interface JobService {
    * is part of the answer, and the thread has to show it.
    */
   addComment: (jobId: string, draft: JobCommentDraft) => Promise<JobComment>;
+  /**
+   * Add a charge from the price list to a job (Matt, 16 Nov: "A place to add
+   * Additional Charges to a job (eg Fuel Levy)"). The draft names a CODE and a
+   * quantity, never an amount — the price comes from Settings → Pricing.
+   * Returns the charge because the server decides whether it needs approval.
+   */
+  addCharge: (jobId: string, draft: JobChargeDraft) => Promise<JobCharge>;
+  /**
+   * Email an approved contamination or extra-bags charge to the customer again
+   * (Matt, 16 Nov: "an option to resend … additional charge job notifications").
+   */
+  resendChargeEmail: (jobId: string, chargeId: string) => Promise<ChargeEmailResult>;
 }
 
 /**
@@ -506,6 +545,8 @@ export interface DispatchService {
   /** M3.3 — pins for visual clustering, not a computed route. */
   mapPins: (date: string) => Promise<MapPin[]>;
   drivers: () => Promise<Driver[]>;
+  /** The live driver map (25 Nov): every driver today — position, truck, route. */
+  liveDrivers: () => Promise<LiveDriverMap>;
 }
 
 /** M9.4 / F15. */
@@ -553,6 +594,14 @@ export interface InvoiceService {
   retryXero: (id: string) => Promise<{ pushed: boolean; message: string | null }>;
   /** Emails a sent invoice again (21 Oct) — invoices now go out on completion. */
   resend: (id: string) => Promise<InvoiceResendResult>;
+  /**
+   * Changing an UNSENT invoice (Matt, 16 Nov) — a line's quantity and price, a
+   * charge from the price list, or a hand-added charge taken off again. Each
+   * needs a reason; each returns the invoice as it now is.
+   */
+  changeLine: (id: string, lineId: string, input: InvoiceLineChange) => Promise<Invoice>;
+  addCharge: (id: string, input: InvoiceChargeAdd) => Promise<Invoice>;
+  removeLine: (id: string, lineId: string, input: InvoiceLineRemove) => Promise<Invoice>;
 }
 
 /**
@@ -576,6 +625,14 @@ export interface ReportService {
   resendCertificate: (id: string) => Promise<{ sentTo: string | null }>;
   /** A sample certificate on one brand, as it prints today (2 Nov). */
   previewCertificate: (brandId: string) => Promise<TemplatePreview>;
+  /** A customer's monthly pickup report email (Matt, 16 Nov) — on/off, who, which items. */
+  pickupReportEmail: (accountId: string) => Promise<PickupReportEmail>;
+  savePickupReportEmail: (
+    accountId: string,
+    input: PickupReportEmailWrite,
+  ) => Promise<PickupReportEmail>;
+  /** Emails last month's report now, whether or not the monthly send is on. */
+  sendPickupReportEmail: (accountId: string) => Promise<PickupReportSend>;
 }
 
 /** M9.8 · F53 and M9.9 · F22. */
@@ -675,6 +732,10 @@ export interface EmailTemplateService {
   save: (key: EmailTemplateKey, input: EmailTemplateWrite) => Promise<EmailTemplate>;
   /** Back to the built-in wording. */
   reset: (key: EmailTemplateKey) => Promise<EmailTemplate>;
+  /** The "Keep a copy" switch (Matt, 16 Nov) — saved on its own, at once. */
+  setKeepCopy: (key: EmailTemplateKey, keepCopy: boolean) => Promise<EmailTemplate>;
+  /** The On/Off switch (Matt, 16 Nov) — saved on its own, at once. */
+  setEnabled: (key: EmailTemplateKey, enabled: boolean) => Promise<EmailTemplate>;
   preview: (key: EmailTemplateKey, input: EmailTemplateWrite) => Promise<EmailPreview>;
   /** Sends the edit, with sample details, to the signed-in Super Admin. */
   sendTest: (key: EmailTemplateKey, input: EmailTemplateWrite) => Promise<EmailTestResult>;
@@ -689,6 +750,8 @@ export interface SmsTemplateService {
   save: (key: SmsTemplateKey, input: SmsTemplateWrite) => Promise<SmsTemplate>;
   /** Back to the built-in wording. */
   reset: (key: SmsTemplateKey) => Promise<SmsTemplate>;
+  /** The On/Off switch (Matt, 16 Nov) — saved on its own, at once. */
+  setEnabled: (key: SmsTemplateKey, enabled: boolean) => Promise<SmsTemplate>;
   preview: (key: SmsTemplateKey, input: SmsTemplateWrite) => Promise<SmsPreview>;
   /** Sends the edit, with sample details, to the signed-in Super Admin's mobile. */
   sendTest: (key: SmsTemplateKey, input: SmsTemplateWrite) => Promise<SmsTestResult>;
@@ -747,11 +810,9 @@ export interface SettingsService {
   /* ── Zones (M6.3) ────────────────────────────────────────────────────── */
 
   /**
-   * A new service area, priced by copying one that already exists.
-   *
-   * ⚠️ `copyRatesFromZoneId` is required. A zone with no rates prices nothing on
-   * any card, and the first sign of it is a booking form refusing to quote —
-   * weeks later, on somebody else's screen.
+   * A new service area. Since 20 Nov the screen sends a name only: the zone
+   * starts with no prices, shows "Needs prices", and is priced with
+   * `setZonePrices`.
    */
   createZone: (input: ZoneCreate) => Promise<ZoneSummary>;
   /** Renames the label. The id and slug are deliberately not reachable. */
@@ -766,11 +827,18 @@ export interface SettingsService {
   /** ⚠️ RETIRES the zone. It is never deleted — historical records still need it. */
   archiveZone: (id: string) => Promise<ZoneSummary>;
   restoreZone: (id: string) => Promise<ZoneSummary>;
+  /** A new zone's prices on the cards that have none for it (20 Nov). Never overwrites. */
+  setZonePrices: (id: string, input: ZonePricesSet) => Promise<ZonePricesResult>;
 
   /* ── Rate cards (M6.1, M6.2) ─────────────────────────────────────────── */
 
   createRateCard: (input: RateCardCreate) => Promise<RateCardSummary>;
   renameRateCard: (id: string, input: RateCardUpdate) => Promise<RateCardSummary>;
+  /** A card's own additional-charge prices (Matt, 16 Nov). */
+  setRateCardServicePrices: (
+    id: string,
+    input: RateCardServicePricesWrite,
+  ) => Promise<RateCardSummary>;
   /**
    * ⚠️ Issue a NEW schedule — there is deliberately no "update these rates".
    *
@@ -1137,6 +1205,8 @@ export interface XeroService {
    */
   beginConnect(): Promise<{ authorizeUrl: string }>;
   disconnect(): Promise<void>;
+  /** "Send invoices as: Draft / Approved" (25 Nov). Answers with the new status. */
+  setInvoiceStatus(invoiceStatus: XeroInvoiceStatus): Promise<XeroConnectionStatus>;
 }
 
 export interface XeroConnectionStatus {
@@ -1154,8 +1224,11 @@ export interface XeroConnectionStatus {
   state: 'connected' | 'needs-reconnect' | 'expiring' | 'disconnected';
   message: string | null;
   refreshExpiresAt: string | null;
-  /** What a pushed invoice becomes in Xero, so the page can state it plainly. */
-  invoiceStatus: 'DRAFT' | 'AUTHORISED';
+  /** What a pushed invoice becomes in Xero — the "Send invoices as" setting. */
+  invoiceStatus: XeroInvoiceStatus;
+  /** Who last changed that setting, and when. Null until somebody has. */
+  invoiceStatusChangedBy: string | null;
+  invoiceStatusChangedAt: string | null;
 }
 
 /**
@@ -1172,8 +1245,10 @@ export interface XeroConnectionStatus {
  * `features/suburbs/queries.ts`.
  */
 export interface SuburbService {
-  /** Every suburb, archived included. The admin screen has to show both. */
+  /** Every suburb, archived included, in one list. */
   list: () => Promise<Place[]>;
+  /** One zone's suburbs, a page at a time — the Zones & suburbs screen (20 Nov). */
+  page: (query: PlacePageQuery) => Promise<PlacePage>;
   create: (draft: PlaceWrite) => Promise<Place>;
   update: (id: string, draft: PlaceWrite) => Promise<Place>;
   /**

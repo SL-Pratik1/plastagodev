@@ -1,4 +1,5 @@
 import { env } from '../config/env.js';
+import { distanceKm } from '../lib/geo.js';
 import { logger } from '../lib/logger.js';
 import { createGoogleMapsProvider } from './google-maps.js';
 
@@ -87,6 +88,13 @@ export interface AddressParts {
   suburb: string;
   postcode: string;
   state: string;
+  /**
+   * Where the address is (Matt, 16 Nov) — so a zone pin can be dropped by
+   * typing an address. Null when Google gave no point; the booking forms never
+   * read it, a job is still geocoded after it is booked.
+   */
+  latitude: number | null;
+  longitude: number | null;
 }
 
 /**
@@ -142,6 +150,17 @@ export interface MapsProvider {
   ) => Promise<AddressSuggestionResult[] | null>;
   /** The picked suggestion, in pieces. Null when it cannot be looked up. */
   lookUpAddress: (request: AddressLookupRequest) => Promise<AddressParts | null>;
+  /**
+   * The driving distance between two points, in km (Matt, 16 Nov — the
+   * out-of-area charge is "the on-road distance from the edge of the nearest
+   * zone"). Null when there is no answer; the caller never guesses.
+   */
+  roadDistanceKm: (from: LatLngPoint, to: LatLngPoint) => Promise<number | null>;
+}
+
+export interface LatLngPoint {
+  latitude: number;
+  longitude: number;
 }
 
 /**
@@ -184,6 +203,10 @@ function createOffProvider(): MapsProvider {
     lookUpAddress() {
       return Promise.resolve(null);
     },
+    roadDistanceKm() {
+      log.debug('road distance skipped (MAPS_PROVIDER=off)');
+      return Promise.resolve(null);
+    },
   };
 }
 
@@ -202,6 +225,8 @@ const STUB_ADDRESSES: readonly (AddressParts & { id: string })[] = [
     suburb: 'Oran Park',
     postcode: '2570',
     state: 'NSW',
+    latitude: -34.0047,
+    longitude: 150.7386,
   },
   {
     id: 'stub-catherine-field',
@@ -209,6 +234,8 @@ const STUB_ADDRESSES: readonly (AddressParts & { id: string })[] = [
     suburb: 'Catherine Field',
     postcode: '2557',
     state: 'NSW',
+    latitude: -33.993,
+    longitude: 150.774,
   },
   {
     id: 'stub-austral',
@@ -216,6 +243,8 @@ const STUB_ADDRESSES: readonly (AddressParts & { id: string })[] = [
     suburb: 'Austral',
     postcode: '2179',
     state: 'NSW',
+    latitude: -33.93,
+    longitude: 150.809,
   },
   {
     id: 'stub-figtree',
@@ -223,6 +252,8 @@ const STUB_ADDRESSES: readonly (AddressParts & { id: string })[] = [
     suburb: 'Figtree',
     postcode: '2525',
     state: 'NSW',
+    latitude: -34.437,
+    longitude: 150.858,
   },
   {
     id: 'stub-fletcher',
@@ -230,6 +261,8 @@ const STUB_ADDRESSES: readonly (AddressParts & { id: string })[] = [
     suburb: 'Fletcher',
     postcode: '2287',
     state: 'NSW',
+    latitude: -32.874,
+    longitude: 151.639,
   },
   {
     id: 'stub-thornton',
@@ -237,6 +270,8 @@ const STUB_ADDRESSES: readonly (AddressParts & { id: string })[] = [
     suburb: 'Thornton',
     postcode: '2322',
     state: 'NSW',
+    latitude: -32.783,
+    longitude: 151.64,
   },
   {
     id: 'stub-edgeworth',
@@ -244,6 +279,8 @@ const STUB_ADDRESSES: readonly (AddressParts & { id: string })[] = [
     suburb: 'Edgeworth',
     postcode: '2285',
     state: 'NSW',
+    latitude: -32.924,
+    longitude: 151.617,
   },
 ];
 
@@ -269,6 +306,13 @@ function createStubProvider(): MapsProvider {
       if (!found) return Promise.resolve(null);
       const { id: _id, ...parts } = found;
       return Promise.resolve(parts);
+    },
+    /*
+     * A stand-in for Google, for a laptop and for QA: the straight line × 1.3,
+     * roughly how much further NSW roads run. Never used in production.
+     */
+    roadDistanceKm(from, to) {
+      return Promise.resolve(Math.round(distanceKm(from, to) * 1.3 * 10) / 10);
     },
   };
 }

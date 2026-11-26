@@ -9,7 +9,8 @@ import { useSetJobArea } from '../queries';
 /** Why a typed figure cannot be saved, or null. The server holds the same rules. */
 function areaProblem(raw: string): string | null {
   const value = Number(raw);
-  if (raw.trim() === '' || !Number.isFinite(value) || value <= 0) return 'Enter the m² — more than 0';
+  if (raw.trim() === '' || !Number.isFinite(value) || value <= 0)
+    return 'Enter the m² — more than 0';
   if (value > 100000) return 'That looks too large — check the figure';
   if (!hasAtMostTwoDecimals(value)) return 'Use at most two decimal places, e.g. 972.62';
   return null;

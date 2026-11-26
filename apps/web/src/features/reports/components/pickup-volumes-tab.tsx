@@ -55,14 +55,17 @@ const COLUMNS: readonly DataTableColumn<PickupVolumeRow>[] = [
  * the kilograms per day and per zone, every pickup, and the same as an Excel
  * file like the one he sends today.
  *
- * `customerNames` are the chosen customers' names, for the file's heading.
+ * `customerNames` are the chosen customers' names, and `itemNames` the chosen
+ * freight items' (Matt, 16 Nov), for the summary line and the file's heading.
  */
 export function PickupVolumesTab({
   filters,
   customerNames,
+  itemNames = [],
 }: {
   filters: PickupVolumeFilters;
   customerNames: readonly string[];
+  itemNames?: readonly string[];
 }) {
   const toast = useToast();
   const report = usePickupVolumeReport(filters, true);
@@ -98,7 +101,7 @@ export function PickupVolumesTab({
     try {
       // Loaded on the click: ExcelJS is ~1 MB and most visits never download.
       const { downloadPickupVolumes } = await import('../pickup-volumes-download');
-      await downloadPickupVolumes(data, customerNames);
+      await downloadPickupVolumes(data, customerNames, itemNames);
     } catch (caught) {
       const described = describeError(caught);
       toast.error('The spreadsheet could not be made', described.detail);
@@ -117,6 +120,11 @@ export function PickupVolumesTab({
             : customerNames.length === 1
               ? customerNames[0]
               : `${String(customerNames.length)} customers`}
+          {itemNames.length === 0
+            ? ''
+            : itemNames.length === 1
+              ? ` · ${itemNames[0] ?? ''}`
+              : ` · ${String(itemNames.length)} freight items`}
           {report.isFetching && ' · updating…'}
         </p>
         <Button

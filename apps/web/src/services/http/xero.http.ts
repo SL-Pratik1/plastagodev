@@ -1,5 +1,5 @@
 import type { ApiClient } from '@plastago/api-client';
-import { API_PREFIX } from '@plastago/shared';
+import { API_PREFIX, XeroInvoiceStatusSchema, type XeroInvoiceStatus } from '@plastago/shared';
 import * as z from 'zod';
 import type { XeroService } from '../types.js';
 import { NoContentSchema } from './list-params.js';
@@ -24,7 +24,9 @@ const XeroStatusSchema = z.object({
   state: z.enum(['connected', 'needs-reconnect', 'expiring', 'disconnected']),
   message: z.string().nullable(),
   refreshExpiresAt: z.string().nullable(),
-  invoiceStatus: z.enum(['DRAFT', 'AUTHORISED']),
+  invoiceStatus: XeroInvoiceStatusSchema,
+  invoiceStatusChangedBy: z.string().nullable(),
+  invoiceStatusChangedAt: z.string().nullable(),
 });
 
 /**
@@ -69,5 +71,14 @@ export function createHttpXeroService(api: ApiClient): XeroService {
         api.request(`${base}/connection`, { method: 'DELETE', schema: NoContentSchema }),
       );
     },
+
+    setInvoiceStatus: (invoiceStatus: XeroInvoiceStatus) =>
+      viaService(() =>
+        api.request(`${base}/invoice-status`, {
+          method: 'PUT',
+          body: { invoiceStatus },
+          schema: XeroStatusSchema,
+        }),
+      ),
   };
 }

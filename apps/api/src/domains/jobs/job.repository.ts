@@ -14,11 +14,13 @@ import type {
   JobEvent,
   JobListItem,
   JobStatus,
+  InvoiceKind,
   LocationSource,
   Money,
   PageMeta,
   ServiceLevel,
   WeightBasis,
+  WeighingMethod,
   Zone,
 } from '@plastago/shared';
 import mongoose from 'mongoose';
@@ -26,6 +28,7 @@ import { UNKNOWN_ZONE_LABEL, toObjectId, zoneLabels } from '../settings/zone-loo
 import { centsToMoney, fromDecimal128, moneyToCents, toDecimal128 } from '../../lib/money.js';
 import { toJobPhotoViews } from './job-photo.view.js';
 import { InvoiceLineModel } from '../invoices/invoice.model.js';
+import { AccountModel } from '../accounts/account.model.js';
 // Read for the run's DATE — the day a truck is booked — and nothing else.
 import { RunModel } from '../dispatch/run.model.js';
 import { freightItemRepository } from '../freight-items/freight-item.repository.js';
@@ -136,6 +139,8 @@ export interface CreateJobInput {
   /** How many of it — see `itemQuantity` on the model (6 Nov). */
   itemQuantity: number;
   expectedAreaM2: number | null;
+  /** Per-kg pricing (16 Nov). Null when the item is not, or nobody has said yet. */
+  expectedWeightKg?: number | null;
   bagCount: number;
   notes: string;
   totalExGst: string;
@@ -212,8 +217,12 @@ interface RawJob {
   driverName: string | null;
   runId?: mongoose.Types.ObjectId | null;
   expectedAreaM2: number | null;
+  /** Absent on every job booked before 16 Nov. */
+  expectedWeightKg?: number | null;
   recoveredWeightKg: number | null;
   recoveredWeightBasis: WeightBasis | null;
+  /** Absent on every job weighed before 16 Nov. */
+  weighingMethod?: WeighingMethod | null;
   bagCount: number;
   collectedBagCount: number | null;
   freightItemId: mongoose.Types.ObjectId;
@@ -233,7 +242,9 @@ interface RawJob {
   completedAt: Date | null;
   riskAssessmentRequired: boolean;
   createdAt: Date;
-  appliedRate?: { weightChargeKind?: 'per-m2' | 'fixed' | 'hook-bin' | 'set-price' } | null;
+  appliedRate?: {
+    weightChargeKind?: 'per-m2' | 'fixed' | 'hook-bin' | 'set-price' | 'per-kg';
+  } | null;
 }
 
 /**
@@ -416,8 +427,12 @@ export const jobRepository = {
         ),
       ),
       freightItemId: row.freightItemId.toHexString(),
+      runId: row.runId ? row.runId.toHexString() : null,
+      chargeRateCardId: await rateCardForCharges(id),
       // A job priced before rate snapshots existed was priced per m².
       areaPriced: (row.appliedRate?.weightChargeKind ?? 'per-m2') === 'per-m2',
+      // Charged per kg (16 Nov) — cannot be invoiced without its kg.
+      weightPriced: row.appliedRate?.weightChargeKind === 'per-kg',
       notes: row.notes,
       exceptionReason: row.exceptionReason,
       exceptionNote: row.exceptionNote,
@@ -786,6 +801,7 @@ export const jobRepository = {
       driverId: null,
       driverName: null,
       expectedAreaM2: input.expectedAreaM2,
+      expectedWeightKg: input.expectedWeightKg ?? null,
       recoveredWeightKg: null,
       // Nothing has been collected yet, so there is no weight and therefore no
       // basis. Null rather than a default: "estimated" on a job that has not
@@ -1187,6 +1203,10 @@ export const jobRepository = {
     approvalState: ChargeApprovalState;
     raisedBy: string;
     note: string | null;
+    /** Added by hand on an unsent invoice of this kind (16 Nov). */
+    addedOnInvoiceKind?: InvoiceKind | null;
+    /** Who raised it — the office by default; `system` for one the platform worked out (16 Nov). */
+    source?: 'office' | 'system';
   }): Promise<string> {
     const created = await JobChargeModel.create({
       jobId: new mongoose.Types.ObjectId(input.jobId),
@@ -1195,16 +1215,80 @@ export const jobRepository = {
       quantity: input.quantity,
       unitRate: toDecimal128(input.unitRate),
       amount: toDecimal128(input.amount),
-      source: 'office',
+      source: input.source ?? 'office',
       approvalState: input.approvalState,
       raisedBy: input.raisedBy,
       raisedAt: new Date(),
       // Nobody stood at a fence to photograph this one.
       photoCount: 0,
       note: input.note,
+      addedOnInvoiceKind: input.addedOnInvoiceKind ?? null,
     });
 
     return created._id.toHexString();
+  },
+
+  /**
+   * A billed charge's new quantity and price (16 Nov) — the change an office
+   * makes to its line on an unsent invoice, made at the source so the job, the
+   * reports and a rebuilt invoice all agree. Returns what it was, so a failed
+   * rebuild can put it back; null when there is no such charge.
+   */
+  async repriceCharge(
+    chargeId: string,
+    figures: { quantity: number; unitRate: Money; amount: Money },
+  ): Promise<{ quantity: number; unitRate: Money; amount: Money } | null> {
+    if (!mongoose.isValidObjectId(chargeId)) return null;
+    const before = await JobChargeModel.findOneAndUpdate(
+      { _id: new mongoose.Types.ObjectId(chargeId) },
+      {
+        $set: {
+          quantity: figures.quantity,
+          unitRate: toDecimal128(figures.unitRate),
+          amount: toDecimal128(figures.amount),
+        },
+      },
+      { returnDocument: 'before', projection: { quantity: 1, unitRate: 1, amount: 1 } },
+    ).lean<{
+      quantity: number;
+      unitRate: mongoose.Types.Decimal128;
+      amount: mongoose.Types.Decimal128;
+    }>();
+    return before
+      ? {
+          quantity: before.quantity,
+          unitRate: fromDecimal128(before.unitRate),
+          amount: fromDecimal128(before.amount),
+        }
+      : null;
+  },
+
+  /** Whether this charge was added by hand on an invoice — the only kind an invoice may drop. */
+  async isAddedOnInvoice(chargeId: string): Promise<boolean> {
+    if (!mongoose.isValidObjectId(chargeId)) return false;
+    const found = await JobChargeModel.exists({
+      _id: new mongoose.Types.ObjectId(chargeId),
+      addedOnInvoiceKind: { $type: 'string' },
+    });
+    return found !== null;
+  },
+
+  /**
+   * Deletes a hand-added invoice charge (16 Nov). Refuses any other charge.
+   * Returns what it removed, so a failed rebuild can put it back; null when
+   * there was nothing such to remove.
+   */
+  async deleteAddedOnInvoice(
+    chargeId: string,
+  ): Promise<{ code: ChargeCode; raisedBy: string | null; note: string | null } | null> {
+    if (!mongoose.isValidObjectId(chargeId)) return null;
+    const removed = await JobChargeModel.findOneAndDelete(
+      { _id: new mongoose.Types.ObjectId(chargeId), addedOnInvoiceKind: { $type: 'string' } },
+      { projection: { code: 1, raisedBy: 1, note: 1 } },
+    ).lean<{ code: ChargeCode; raisedBy?: string | null; note?: string | null }>();
+    return removed
+      ? { code: removed.code, raisedBy: removed.raisedBy ?? null, note: removed.note ?? null }
+      : null;
   },
 };
 
@@ -1346,8 +1430,12 @@ function toListItem(
     driverName: row.driverName ?? null,
     // Null, not zero. See the warning on the model.
     expectedAreaM2: row.expectedAreaM2,
+    expectedWeightKg: row.expectedWeightKg ?? null,
     recoveredWeightKg: row.recoveredWeightKg,
     recoveredWeightBasis: row.recoveredWeightBasis,
+    // An actual weight from before 16 Nov was the crane scale's.
+    weighingMethod:
+      row.weighingMethod ?? (row.recoveredWeightBasis === 'actual' ? 'crane-scale' : null),
     // The order's allowance and the driver's count, kept apart — the gap
     // between them is what gets charged separately (Matt, 08:28).
     bagCount: row.bagCount,
@@ -1594,6 +1682,8 @@ export interface JobPricingInputs {
   jobNumber: number;
   zoneId: string;
   expectedAreaM2: number | null;
+  /** Per-kg pricing (16 Nov). */
+  expectedWeightKg: number | null;
   bagCount: number;
   freightItemId: string;
   itemQuantity: number;
@@ -1605,6 +1695,7 @@ const PRICING_PROJECTION = {
   jobNumber: 1,
   zoneId: 1,
   expectedAreaM2: 1,
+  expectedWeightKg: 1,
   bagCount: 1,
   freightItemId: 1,
   itemQuantity: 1,
@@ -1617,6 +1708,7 @@ function toPricingInputs(row: {
   jobNumber: number;
   zoneId: mongoose.Types.ObjectId;
   expectedAreaM2: number | null;
+  expectedWeightKg?: number | null;
   bagCount: number;
   freightItemId: mongoose.Types.ObjectId;
   itemQuantity?: number;
@@ -1628,6 +1720,7 @@ function toPricingInputs(row: {
     jobNumber: row.jobNumber,
     zoneId: row.zoneId.toHexString(),
     expectedAreaM2: row.expectedAreaM2,
+    expectedWeightKg: row.expectedWeightKg ?? null,
     bagCount: row.bagCount,
     freightItemId: row.freightItemId.toHexString(),
     // A job from before 6 Nov that boot has not reached yet held one of it.
@@ -1635,6 +1728,27 @@ function toPricingInputs(row: {
     readyDate: row.readyDate,
     totalExGst: fromDecimal128(row.totalExGst),
   };
+}
+
+/**
+ * The card a job's additional charges are priced on (Matt, 16 Nov: "Additional
+ * Charges need to be on the rate card so they can be different for different
+ * customers") — the card that priced the job, else its account's card. Null
+ * only for a job that does not exist; a card id that no longer names a card
+ * simply finds no prices of its own, and the standard price applies.
+ */
+export async function rateCardForCharges(jobId: string): Promise<string | null> {
+  if (!mongoose.isValidObjectId(jobId)) return null;
+  const row = await JobModel.findById(jobId, { accountId: 1, appliedRate: 1 }).lean<{
+    accountId: mongoose.Types.ObjectId;
+    appliedRate?: { rateCardId?: mongoose.Types.ObjectId | string | null } | null;
+  }>();
+  if (!row) return null;
+  if (row.appliedRate?.rateCardId) return String(row.appliedRate.rateCardId);
+  const account = await AccountModel.findById(row.accountId, { rateCardId: 1 }).lean<{
+    rateCardId?: mongoose.Types.ObjectId | null;
+  }>();
+  return account?.rateCardId ? String(account.rateCardId) : null;
 }
 
 export async function pricingInputsFor(jobId: string): Promise<JobPricingInputs | null> {
@@ -1833,6 +1947,7 @@ export async function areaStateOf(jobId: string): Promise<{
   status: JobStatus;
   invoiceStatus: Job['invoiceStatus'];
   expectedAreaM2: number | null;
+  expectedWeightKg: number | null;
   freightItemId: string;
   itemQuantity: number;
   rateCardId: string | null;
@@ -1842,6 +1957,7 @@ export async function areaStateOf(jobId: string): Promise<{
     status: 1,
     invoiceStatus: 1,
     expectedAreaM2: 1,
+    expectedWeightKg: 1,
     freightItemId: 1,
     itemQuantity: 1,
     'appliedRate.rateCardId': 1,
@@ -1849,6 +1965,7 @@ export async function areaStateOf(jobId: string): Promise<{
     status: JobStatus;
     invoiceStatus: Job['invoiceStatus'];
     expectedAreaM2: number | null;
+    expectedWeightKg?: number | null;
     freightItemId: mongoose.Types.ObjectId;
     itemQuantity?: number;
     appliedRate?: { rateCardId?: mongoose.Types.ObjectId | string } | null;
@@ -1858,6 +1975,7 @@ export async function areaStateOf(jobId: string): Promise<{
     status: row.status,
     invoiceStatus: row.invoiceStatus,
     expectedAreaM2: row.expectedAreaM2,
+    expectedWeightKg: row.expectedWeightKg ?? null,
     freightItemId: row.freightItemId.toHexString(),
     itemQuantity: row.itemQuantity ?? 1,
     rateCardId: row.appliedRate?.rateCardId ? String(row.appliedRate.rateCardId) : null,
@@ -1898,6 +2016,23 @@ export async function setExpectedArea(jobId: string, expectedAreaM2: number): Pr
       status: { $ne: 'cancelled' },
     },
     { $set: { expectedAreaM2 } },
+  );
+  return updated.matchedCount === 1;
+}
+
+/**
+ * Set a job's kg (Matt, 16 Nov) — the same guard as the m²: never once it is
+ * on an invoice, never on a cancelled job. False when that lost a race.
+ */
+export async function setExpectedWeight(jobId: string, expectedWeightKg: number): Promise<boolean> {
+  if (!mongoose.isValidObjectId(jobId)) return false;
+  const updated = await JobModel.updateOne(
+    {
+      _id: new mongoose.Types.ObjectId(jobId),
+      invoiceStatus: 'not-invoiced',
+      status: { $ne: 'cancelled' },
+    },
+    { $set: { expectedWeightKg } },
   );
   return updated.matchedCount === 1;
 }
@@ -1952,6 +2087,8 @@ export async function billableCharges(jobId: string): Promise<
     amount: string;
     source: 'office' | 'driver' | 'system';
     raisedBy: string | null;
+    /** Added by hand on an invoice of this kind (16 Nov); null otherwise. */
+    addedOnInvoiceKind: InvoiceKind | null;
   }>
 > {
   if (!mongoose.isValidObjectId(jobId)) return [];
@@ -1972,6 +2109,7 @@ export async function billableCharges(jobId: string): Promise<
     amount: fromDecimal128(row.amount),
     source: row.source,
     raisedBy: row.raisedBy ?? null,
+    addedOnInvoiceKind: row.addedOnInvoiceKind ?? null,
   }));
 }
 
@@ -1989,7 +2127,9 @@ export async function completionEvidence(
 
   const [slots, job] = await Promise.all([
     JobPhotoModel.distinct('slot', { jobId: _id, uploadedAt: { $ne: null }, slot: { $ne: null } }),
-    JobModel.findById(_id).select({ weightsRecordedAt: 1 }).lean<{ weightsRecordedAt?: Date | null }>(),
+    JobModel.findById(_id)
+      .select({ weightsRecordedAt: 1 })
+      .lean<{ weightsRecordedAt?: Date | null }>(),
   ]);
 
   return {

@@ -46,6 +46,11 @@ export interface GoogleLatLngBounds {
   extend: (point: LatLngLiteral) => void;
 }
 
+/** A drawn line — a driver's route today (25 Nov). */
+export interface GooglePolyline {
+  setMap: (map: GoogleMap | null) => void;
+}
+
 export interface GoogleMarker {
   setMap: (map: GoogleMap | null) => void;
   setPosition?: (position: LatLngLiteral) => void;
@@ -97,6 +102,15 @@ export interface GoogleMapsApi {
     fillOpacity: number;
     clickable: boolean;
   }) => GoogleCircle;
+  Polyline: new (options: {
+    map: GoogleMap;
+    path: LatLngLiteral[];
+    strokeColor: string;
+    strokeOpacity: number;
+    strokeWeight: number;
+    clickable: boolean;
+    zIndex?: number;
+  }) => GooglePolyline;
 }
 
 declare global {

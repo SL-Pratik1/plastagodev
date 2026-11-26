@@ -329,6 +329,8 @@ export const driverRepository = {
            * today still says what it was based on.
            */
           recoveredWeightBasis: input.craneScaleKg === null ? null : 'actual',
+          // Matt, 16 Nov — which scale: the crane, here.
+          weighingMethod: input.craneScaleKg === null ? null : 'crane-scale',
         },
       },
     );
@@ -336,9 +338,13 @@ export const driverRepository = {
     return result.matchedCount === 1;
   },
 
-  /** Writes the imputed kilograms the reconciliation worked out (M4.4). */
+  /**
+   * Writes the kilograms the reconciliation worked out (M4.4). A share of the
+   * load is ESTIMATED; a whole load — the truck carried only that job (16 Nov)
+   * — is ACTUAL, weighed at the weighbridge, and can carry a certificate.
+   */
   async applyImputedWeights(
-    lines: ReadonlyArray<{ jobId: string; imputedKg: number }>,
+    lines: ReadonlyArray<{ jobId: string; imputedKg: number; wholeLoad?: boolean }>,
   ): Promise<void> {
     if (lines.length === 0) return;
 
@@ -347,7 +353,17 @@ export const driverRepository = {
         updateOne: {
           filter: { _id: new mongoose.Types.ObjectId(line.jobId) },
           update: {
-            $set: { recoveredWeightKg: line.imputedKg, recoveredWeightBasis: 'estimated' },
+            $set: line.wholeLoad
+              ? {
+                  recoveredWeightKg: line.imputedKg,
+                  recoveredWeightBasis: 'actual',
+                  weighingMethod: 'weighbridge',
+                }
+              : {
+                  recoveredWeightKg: line.imputedKg,
+                  recoveredWeightBasis: 'estimated',
+                  weighingMethod: null,
+                },
           },
         },
       })),

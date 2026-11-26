@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { InvoiceModel } from '../invoices/invoice.model.js';
-import { XeroConnectionModel, XeroOAuthStateModel } from './xero.model.js';
+import type { XeroInvoiceStatus } from '@plastago/shared';
+import { XeroConnectionModel, XeroOAuthStateModel, XeroSettingModel } from './xero.model.js';
 
 /**
  * Repository layer — the ONLY file in this domain that touches Mongoose
@@ -60,9 +61,55 @@ export interface PushableInvoice {
   issuedOn: string | null;
   dueOn: string | null;
   xeroInvoiceId: string | null;
+  /** What it went into Xero as last time, or null. Xero will not take Approved back to Draft. */
+  xeroSentAs: XeroInvoiceStatus | null;
+}
+
+/** The Super Admin's "Send invoices as" choice (25 Nov), once somebody has saved one. */
+export interface XeroSettingRow {
+  invoiceStatus: XeroInvoiceStatus;
+  updatedByName: string | null;
+  updatedAt: Date;
 }
 
 export const xeroRepository = {
+  /* ── The setting (25 Nov) ────────────────────────────────────────────── */
+
+  /** Null until somebody has saved a choice. */
+  async findSetting(): Promise<XeroSettingRow | null> {
+    const row = await XeroSettingModel.findById(SINGLETON).lean<{
+      invoiceStatus: XeroInvoiceStatus;
+      updatedByName?: string | null;
+      updatedAt: Date;
+    }>();
+    if (!row) return null;
+    return {
+      invoiceStatus: row.invoiceStatus,
+      updatedByName: row.updatedByName ?? null,
+      updatedAt: row.updatedAt,
+    };
+  },
+
+  async saveInvoiceStatus(input: {
+    invoiceStatus: XeroInvoiceStatus;
+    userId: string;
+    name: string;
+  }): Promise<void> {
+    await XeroSettingModel.updateOne(
+      { _id: SINGLETON },
+      {
+        $set: {
+          invoiceStatus: input.invoiceStatus,
+          updatedByUserId: mongoose.isValidObjectId(input.userId)
+            ? new mongoose.Types.ObjectId(input.userId)
+            : null,
+          updatedByName: input.name,
+        },
+      },
+      { upsert: true },
+    );
+  },
+
   /* ── The connection ──────────────────────────────────────────────────── */
 
   async findConnection(): Promise<XeroConnectionRow | null> {
@@ -190,7 +237,9 @@ export const xeroRepository = {
    * a double-clicked Allow button, or a replayed URL — cannot both succeed.
    * Find-then-delete has a window between the two calls where they can.
    */
-  async consumeState(state: string): Promise<{ userId: string; name: string; expiresAt: Date } | null> {
+  async consumeState(
+    state: string,
+  ): Promise<{ userId: string; name: string; expiresAt: Date } | null> {
     const row = await XeroOAuthStateModel.findOneAndDelete({ state }).lean();
     if (!row) return null;
 
@@ -282,6 +331,7 @@ interface RawPushable {
   issuedOn?: string | null;
   dueOn?: string | null;
   xeroInvoiceId?: string | null;
+  xeroSentAs?: XeroInvoiceStatus | null;
 }
 
 function toPushable(row: RawPushable): PushableInvoice {
@@ -294,5 +344,6 @@ function toPushable(row: RawPushable): PushableInvoice {
     issuedOn: row.issuedOn ?? null,
     dueOn: row.dueOn ?? null,
     xeroInvoiceId: row.xeroInvoiceId ?? null,
+    xeroSentAs: row.xeroSentAs ?? null,
   };
 }

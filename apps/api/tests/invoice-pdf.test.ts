@@ -76,6 +76,7 @@ function invoice(overrides: Partial<Invoice> = {}): Invoice {
         unitRate: '220.00',
         amount: '220.00',
         raisedBy: null,
+        removable: false,
       },
       {
         id: 'e'.repeat(24),
@@ -84,6 +85,7 @@ function invoice(overrides: Partial<Invoice> = {}): Invoice {
         unitRate: '0.16',
         amount: '131.75',
         raisedBy: null,
+        removable: false,
       },
     ],
     templateName: 'PlastaGo Recycling Invoice (m²)',
@@ -216,6 +218,7 @@ describe('the rendered document', () => {
       unitRate: '30.00',
       amount: '60.00',
       raisedBy: null,
+      removable: false,
     }));
 
     const pdf = await render({ invoice: { lines } });
@@ -323,6 +326,7 @@ describe('the rendered document', () => {
             unitRate: '90.00',
             amount: '90.00',
             raisedBy: 'Danny Pereira',
+            removable: false,
           },
         ],
       },

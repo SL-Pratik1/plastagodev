@@ -18,6 +18,7 @@ import { AppError } from '../../lib/app-error.js';
 import { logger } from '../../lib/logger.js';
 import { assertPlausibleReadyDate } from '../../lib/ready-date.js';
 import { invoiceService } from '../invoices/invoice.service.js';
+import { jobNotices } from '../notifications/job-notices.service.js';
 import { jobService } from '../jobs/job.service.js';
 import { buildPoRequestEmail } from '../../integrations/notice-messages.js';
 import { notificationService } from '../notifications/notification.service.js';
@@ -299,6 +300,9 @@ export const queueService = {
     // After the decision is committed, and unable to undo it — see the method.
     const billing = await invoiceService.billApprovedCharges(result.jobIds);
 
+    // Matt, 16 Nov: the contamination and extra-bags emails, now it is agreed. Never throws.
+    await jobNotices.chargesApproved(result.jobIds, ids);
+
     return { changed: result.changed, ...billing };
   },
 
@@ -423,9 +427,7 @@ export const queueService = {
     const invoices = await queueRepository.awaitingPoForChase(ids);
 
     if (invoices.length === 0) {
-      throw AppError.conflict(
-        'None of those invoices are waiting on a purchase order any more',
-      );
+      throw AppError.conflict('None of those invoices are waiting on a purchase order any more');
     }
 
     const prefixOf = await invoiceNumberPrefixes(invoices.map((invoice) => invoice.brandId));

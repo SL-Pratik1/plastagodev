@@ -327,6 +327,58 @@ describe('dockets that do not make sense', () => {
   });
 });
 
+/*
+ * Matt, 16 Nov: "Weighbridge (for jobs weighed by weighbridge only)". A truck
+ * that tips off carrying one job has weighed that job — the docket is its
+ * weight, not a share — and it needs no m² to say so.
+ */
+describe('a truck carrying one job — weighed at the weighbridge', () => {
+  it('gives the job the whole docket, marked as a whole load', () => {
+    const result = reconcileTipOff({
+      ...RUN,
+      totalKg: 2140,
+      stops: [stop({ jobNumber: 7, expectedAreaM2: 900 })],
+    });
+
+    expect(result.looksWrong).toBe(false);
+    expect(result.lines[0]).toMatchObject({ imputedKg: 2140, wholeLoad: true });
+  });
+
+  it('weighs a job with no m² — a hook bin — instead of refusing it', () => {
+    const result = reconcileTipOff({
+      ...RUN,
+      totalKg: 3600,
+      stops: [stop({ jobNumber: 8 })],
+    });
+
+    expect(result.looksWrong).toBe(false);
+    expect(result.lines[0]).toMatchObject({ imputedKg: 3600, wholeLoad: true });
+  });
+
+  it('is never a whole load when the truck carried more than one job', () => {
+    const result = reconcileTipOff({
+      ...RUN,
+      totalKg: 3000,
+      stops: [
+        stop({ jobNumber: 1, expectedAreaM2: 1000 }),
+        stop({ jobNumber: 2, expectedAreaM2: 500 }),
+      ],
+    });
+
+    expect(result.lines.every((line) => line.wholeLoad === false)).toBe(true);
+  });
+
+  it('keeps a crane-weighed job on its crane weight', () => {
+    const result = reconcileTipOff({
+      ...RUN,
+      totalKg: 700,
+      stops: [stop({ jobNumber: 3, loadType: 'bagged', craneScaleKg: 700, expectedAreaM2: 300 })],
+    });
+
+    expect(result.lines[0]).toMatchObject({ measuredKg: 700, imputedKg: null, wholeLoad: false });
+  });
+});
+
 describe('edges', () => {
   it('handles a single hand-load stop taking the lot', () => {
     const result = reconcileTipOff({

@@ -72,10 +72,7 @@ export const certificateRenderService = {
    * disagree — a render of a draft would produce a document whose numbers were
    * still allowed to move.
    */
-  async render(
-    certificate: Certificate,
-    context: CertificateRenderContext,
-  ): Promise<string> {
+  async render(certificate: Certificate, context: CertificateRenderContext): Promise<string> {
     const branding = await brandingFor(certificate.brandId, context);
     if (!branding) {
       throw AppError.dependencyUnavailable(
@@ -233,7 +230,9 @@ function sampleCertificate(brandId: string): Certificate {
     jobs: 1,
     areaM2: 180,
     kgDiverted: 1840,
+    certificateType: 'm2-and-kg',
     weightBasis: 'weighed',
+    weighingMethod: 'crane-scale',
     docketNumber: 'WB-SAMPLE',
     tippedOffAt: '2026-09-01T07:10:00.000Z',
     issuedAt: '2026-09-02T00:00:00.000Z',

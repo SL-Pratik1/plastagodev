@@ -12,6 +12,13 @@ export interface CustomerMultiPickerProps {
   /** The visible label beside the control, for screen readers. */
   labelId?: string;
   className?: string;
+  /**
+   * What the options are, for the words on the control. Customers by default;
+   * the same picker narrows the report to freight items (Matt, 16 Nov).
+   */
+  noun?: { one: string; many: string };
+  /** The most that can be ticked at once. */
+  max?: number;
 }
 
 /**
@@ -33,6 +40,8 @@ export function CustomerMultiPicker({
   onChange,
   labelId,
   className,
+  noun = { one: 'customer', many: 'customers' },
+  max = PICKUP_VOLUME_MAX_CUSTOMERS,
 }: CustomerMultiPickerProps) {
   const [search, setSearch] = useState('');
   const searchId = useId();
@@ -55,7 +64,7 @@ export function CustomerMultiPicker({
   }
 
   const chosen = useMemo(() => new Set(selection), [selection]);
-  const atCap = chosen.size >= PICKUP_VOLUME_MAX_CUSTOMERS;
+  const atCap = chosen.size >= max;
 
   const shown = useMemo(() => {
     const needle = search.trim().toLowerCase();
@@ -66,10 +75,10 @@ export function CustomerMultiPicker({
 
   const summary =
     chosen.size === 0
-      ? 'All customers'
+      ? `All ${noun.many}`
       : chosen.size === 1
-        ? (options.find((option) => chosen.has(option.value))?.label ?? '1 customer')
-        : `${String(chosen.size)} customers`;
+        ? (options.find((option) => chosen.has(option.value))?.label ?? `1 ${noun.one}`)
+        : `${String(chosen.size)} ${noun.many}`;
 
   const choose = (next: string[]) => {
     setSelection(next);
@@ -102,7 +111,7 @@ export function CustomerMultiPicker({
       <PopoverContent className="w-80 max-w-[calc(100vw-2rem)] p-0">
         <div className="border-b border-border p-2">
           <label htmlFor={searchId} className="sr-only">
-            Search customers
+            Search {noun.many}
           </label>
           <div className="relative">
             <SearchIcon
@@ -115,17 +124,17 @@ export function CustomerMultiPicker({
               onChange={(event) => {
                 setSearch(event.target.value);
               }}
-              placeholder="Search customers"
+              placeholder={`Search ${noun.many}`}
               className="pl-8"
               autoComplete="off"
             />
           </div>
         </div>
 
-        <div role="group" aria-label="Customers" className="max-h-72 overflow-y-auto p-1">
+        <div role="group" aria-label={noun.many.charAt(0).toUpperCase() + noun.many.slice(1)} className="max-h-72 overflow-y-auto p-1">
           {shown.length === 0 ? (
             <p className="px-2 py-6 text-center text-sm text-muted-foreground">
-              No customer matches “{search.trim()}”
+              No {noun.one} matches “{search.trim()}”
             </p>
           ) : (
             shown.map((option) => {
@@ -155,9 +164,9 @@ export function CustomerMultiPicker({
         <div className="flex items-center justify-between gap-2 border-t border-border px-3 py-2">
           <p className="text-xs text-muted-foreground" aria-live="polite">
             {chosen.size === 0
-              ? 'None ticked — every customer'
+              ? `None ticked — every ${noun.one}`
               : atCap
-                ? `${String(PICKUP_VOLUME_MAX_CUSTOMERS)} is the most at once`
+                ? `${String(max)} is the most at once`
                 : `${String(chosen.size)} ticked`}
           </p>
           <Button

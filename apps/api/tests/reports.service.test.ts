@@ -28,9 +28,13 @@ let figures: {
   weightKg: number;
   siteName: string | null;
   brandIds: string[];
+  /** How many of the jobs carried an m² (24 Nov). */
+  areaJobs: number;
+  weighingMethod?: 'crane-scale' | 'weighbridge' | 'both';
 } = {
   jobs: 3,
   areaM2: 2400,
+  areaJobs: 3,
   weightKg: 4250,
   siteName: 'Lot 214',
   brandIds: [],
@@ -44,6 +48,8 @@ let receivesCertificates = true;
 /** Matt, 2 Nov — emailed, or portal only, and to whom. */
 let certificateDelivery: 'email' | 'portal' = 'email';
 let certificateEmails: string[] = ['sustainability@clarendon.com.au'];
+/** Matt, 16 Nov — what their certificates show, chosen on the customer (24 Nov). */
+let certificateType: 'm2-and-kg' | 'kg-only' = 'm2-and-kg';
 
 /** The site, pickup and docket a job-scoped certificate freezes. */
 let jobContext: Record<string, unknown> | null = {
@@ -120,8 +126,7 @@ vi.mock('../src/domains/reports/report.repository.js', () => ({
         },
       ]);
     },
-    byMonth: () =>
-      Promise.resolve([{ month: '2026-09', jobs: 6, areaM2: 4100.44 }]),
+    byMonth: () => Promise.resolve([{ month: '2026-09', jobs: 6, areaM2: 4100.44 }]),
     byZone: () =>
       Promise.resolve([
         { zoneId: ZONE.sydney, jobs: 4, areaM2: 3200, revenueCents: 140_000 },
@@ -146,7 +151,9 @@ vi.mock('../src/domains/reports/report.repository.js', () => ({
       });
     },
     findCertificate: () => Promise.resolve(storedCertificate),
-    certificateFigures: () => Promise.resolve(figures),
+    // Crane-weighed unless a test says otherwise (16 Nov).
+    certificateFigures: () =>
+      Promise.resolve({ weighingMethod: 'crane-scale' as const, ...figures }),
     createCertificate: (input: Record<string, unknown>) => {
       created.push(input);
       return Promise.resolve('cert1');
@@ -188,6 +195,7 @@ vi.mock('../src/domains/accounts/account.repository.js', () => ({
               certificateEmails,
               receivesCertificates,
               certificateDelivery,
+              certificateType,
             }
           : null,
       ),
@@ -299,6 +307,7 @@ function certificate(overrides: Record<string, unknown> = {}) {
     areaM2: 2400,
     kgDiverted: 4250,
     weightBasis: 'weighed',
+    weighingMethod: 'crane-scale',
     siteAddress: null,
     collectedOn: null,
     collectedAt: null,
@@ -318,7 +327,15 @@ beforeEach(() => {
   scopesSeen = [];
   pickupFiltersSeen = [];
   filtersSeen = [];
-  figures = { jobs: 3, areaM2: 2400, weightKg: 4250, siteName: 'Lot 214', brandIds: [] };
+  figures = {
+    jobs: 3,
+    areaM2: 2400,
+    areaJobs: 3,
+    weightKg: 4250,
+    siteName: 'Lot 214',
+    brandIds: [],
+    weighingMethod: 'crane-scale',
+  };
   certificateExists = false;
   storedCertificate = certificate();
   issueMatches = true;
@@ -326,6 +343,7 @@ beforeEach(() => {
   receivesCertificates = true;
   certificateDelivery = 'email';
   certificateEmails = ['sustainability@clarendon.com.au'];
+  certificateType = 'm2-and-kg';
   jobContext = {
     jobNumber: 10_482,
     siteName: 'Lot 214',
@@ -438,6 +456,7 @@ describe('Pickup Volumes (Matt, 2 Nov)', () => {
     from: '2026-08-01',
     to: '2026-08-31',
     accountIds: ['acc1', 'acc2'],
+    freightItemIds: [],
     suburb: null,
     zoneId: null,
     driverId: null,
@@ -512,7 +531,14 @@ describe('⚠️ certificates (M9.5 · F52)', () => {
    * weighbridge figure (M4.4), never from the m² used for pricing.
    */
   it('records the recovered weight in whole kilograms, not rounded tonnes (2 Nov)', async () => {
-    figures = { jobs: 3, areaM2: 2400, weightKg: 4250.4, siteName: 'Lot 214', brandIds: [] };
+    figures = {
+      jobs: 3,
+      areaM2: 2400,
+      areaJobs: 3,
+      weightKg: 4250.4,
+      siteName: 'Lot 214',
+      brandIds: [],
+    };
 
     await reportService.prepareCertificate(
       { scope: 'account', accountId: 'acc1', from: '2026-09-01', to: '2026-09-30' },
@@ -544,6 +570,65 @@ describe('⚠️ certificates (M9.5 · F52)', () => {
     });
   });
 
+  /*
+   * Matt, 16 Nov: "2 different types of recycling certificates: m² & kg / kg
+   * only" — chosen on the customer since 24 Nov.
+   */
+  it('is m² and kg for an m²-and-kg customer whose every pickup has an m²', async () => {
+    await reportService.prepareCertificate(
+      { scope: 'account', accountId: 'acc1', from: '2026-09-01', to: '2026-09-30' },
+      OFFICE,
+    );
+
+    expect(created[0]).toMatchObject({ certificateType: 'm2-and-kg', areaM2: 2400 });
+  });
+
+  it('is kg only — with no m² stored — for a customer who chose kg only', async () => {
+    certificateType = 'kg-only';
+
+    await reportService.prepareCertificate(
+      { scope: 'account', accountId: 'acc1', from: '2026-09-01', to: '2026-09-30' },
+      OFFICE,
+    );
+
+    expect(created[0]).toMatchObject({
+      certificateType: 'kg-only',
+      areaM2: null,
+      kgDiverted: 4250,
+    });
+  });
+
+  it('is kg only for an m²-and-kg customer when one pickup had no m² — a hook bin, say', async () => {
+    // Three pickups, two with an m² — the 2,400 m² would not be true of the kilograms.
+    figures = { ...figures, areaJobs: 2 };
+
+    await reportService.prepareCertificate(
+      { scope: 'account', accountId: 'acc1', from: '2026-09-01', to: '2026-09-30' },
+      OFFICE,
+    );
+
+    expect(created[0]).toMatchObject({
+      certificateType: 'kg-only',
+      areaM2: null,
+      kgDiverted: 4250,
+    });
+  });
+
+  it('is kg only for one hook-bin pickup on its own, never "m²: Not supplied"', async () => {
+    figures = { ...figures, jobs: 1, areaM2: null, areaJobs: 0, weightKg: 1240 };
+
+    await reportService.prepareCertificate(
+      { scope: 'job', accountId: 'acc1', from: '2026-09-02', to: '2026-09-02', jobId: 'job1' },
+      OFFICE,
+    );
+
+    expect(created[0]).toMatchObject({
+      certificateType: 'kg-only',
+      areaM2: null,
+      kgDiverted: 1240,
+    });
+  });
+
   /* Matt, 6 Nov: the freight item decides the brand — so the JOBS' brand is the certificate's. */
   it('is issued under the brand its pickups were collected under, not the customer’s (6 Nov)', async () => {
     figures = { ...figures, brandIds: ['0000000000000000000000b3'] };
@@ -564,7 +649,10 @@ describe('⚠️ certificates (M9.5 · F52)', () => {
         { scope: 'account', accountId: 'acc1', from: '2026-09-01', to: '2026-09-30' },
         OFFICE,
       ),
-    ).rejects.toMatchObject({ status: 409, message: expect.stringContaining('more than one brand') });
+    ).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining('more than one brand'),
+    });
     expect(created).toHaveLength(0);
   });
 
@@ -573,7 +661,7 @@ describe('⚠️ certificates (M9.5 · F52)', () => {
    * certificate — and it almost always means the tip-off is unreconciled.
    */
   it('refuses to certify when no weight has been recorded', async () => {
-    figures = { jobs: 3, areaM2: 2400, weightKg: 0, siteName: 'Lot 214', brandIds: [] };
+    figures = { ...figures, jobs: 3, areaM2: 2400, weightKg: 0 };
 
     await expect(
       reportService.prepareCertificate(
@@ -586,7 +674,7 @@ describe('⚠️ certificates (M9.5 · F52)', () => {
   });
 
   it('refuses when there are no completed pickups at all', async () => {
-    figures = { jobs: 0, areaM2: null, weightKg: 0, siteName: null, brandIds: [] };
+    figures = { ...figures, jobs: 0, areaM2: null, weightKg: 0, siteName: null };
 
     await expect(
       reportService.prepareCertificate(
@@ -599,10 +687,17 @@ describe('⚠️ certificates (M9.5 · F52)', () => {
   /*
    * ⚠️ Matt, 31:04 — a fixed-price builder's POs carry no square metres. The
    * certificate is still valid; the auditable figure is the tonnage. A zero
-   * would claim they installed no plasterboard.
+   * would claim they installed no plasterboard — so it is a kg-only one (24 Nov).
    */
   it('issues a valid certificate with no area at all', async () => {
-    figures = { jobs: 2, areaM2: null, weightKg: 3100, siteName: null, brandIds: [] };
+    figures = {
+      jobs: 2,
+      areaM2: null,
+      areaJobs: 0,
+      weightKg: 3100,
+      siteName: null,
+      brandIds: [],
+    };
 
     await reportService.prepareCertificate(
       { scope: 'account', accountId: 'acc1', from: '2026-09-01', to: '2026-09-30' },
@@ -611,6 +706,7 @@ describe('⚠️ certificates (M9.5 · F52)', () => {
 
     expect(created[0]?.areaM2).toBeNull();
     expect(created[0]?.kgDiverted).toBe(3100);
+    expect(created[0]?.certificateType).toBe('kg-only');
   });
 
   /*
@@ -755,6 +851,7 @@ describe('the frozen audit trail', () => {
       collectedOn: '2026-09-02',
       docketNumber: 'WB-884213',
       weightBasis: 'weighed',
+      weighingMethod: 'crane-scale',
     });
   });
 
@@ -902,7 +999,10 @@ describe('issuing delivers the document', () => {
 
     const result = await reportService.resendCertificate('cert1', OFFICE);
 
-    expect(sentEmails.map((email) => email.to)).toEqual(['new@clarendon.com.au', 'esg@clarendon.com.au']);
+    expect(sentEmails.map((email) => email.to)).toEqual([
+      'new@clarendon.com.au',
+      'esg@clarendon.com.au',
+    ]);
     expect(result.sentTo).toBe('new@clarendon.com.au, esg@clarendon.com.au');
   });
 });

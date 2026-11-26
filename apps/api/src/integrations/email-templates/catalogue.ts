@@ -232,6 +232,64 @@ export const TEMPLATE_DEFINITIONS: readonly TemplateDefinition[] = [
       '{{button}}',
     ].join('\n\n'),
   },
+  /*
+   * Matt, 16 Nov: "Need more email templates (eg Contamination Charge Email,
+   * Additional Bag email)". Sent when the office APPROVES the charge — the
+   * driver raised it, but it is only a charge once somebody has agreed it is.
+   */
+  {
+    key: 'contamination-charge',
+    group: 'customers',
+    label: 'Contamination charge',
+    sentWhen:
+      'When the office approves a contamination charge the driver raised. Can be sent again from the job’s charges.',
+    tags: [
+      SITE,
+      JOB,
+      ACCOUNT,
+      { name: 'amount', label: 'The charge, excluding GST', sample: '90.00' },
+      {
+        name: 'note',
+        label: 'What the driver found',
+        sample: 'Timber offcuts mixed through the pile',
+        optional: true,
+      },
+    ],
+    required: [],
+    buttonLabel: 'See the photos',
+    subject: 'Contamination charge — job #{{jobNumber}} — {{siteName}}',
+    body: [
+      'A contamination charge has been added to pickup **#{{jobNumber}}** at **{{siteName}}**: **${{amount}}** plus GST.',
+      'What the driver found: {{note}}',
+      'Only plasterboard can be recycled, so anything else in the pile has to be separated by hand. The driver’s photos are here:',
+      '{{button}}',
+      'It will be on the invoice for this pickup. Questions? Reply to this email or call **1300 395 438**.',
+    ].join('\n\n'),
+  },
+  {
+    key: 'extra-bags-charge',
+    group: 'customers',
+    label: 'Additional bags',
+    sentWhen:
+      'When the office approves a charge for more bags than the order allowed. Can be sent again from the job’s charges.',
+    tags: [
+      SITE,
+      JOB,
+      ACCOUNT,
+      { name: 'bags', label: 'How many extra bags', sample: '3 bags' },
+      { name: 'unitRate', label: 'The price per bag, excluding GST', sample: '30.00' },
+      { name: 'amount', label: 'The charge, excluding GST', sample: '90.00' },
+    ],
+    required: [],
+    buttonLabel: 'See the photos',
+    subject: 'Additional bags — job #{{jobNumber}} — {{siteName}}',
+    body: [
+      'We collected **{{bags}}** more than the order allowed at **{{siteName}}** (pickup **#{{jobNumber}}**).',
+      'They are charged at ${{unitRate}} each: **${{amount}}** plus GST.',
+      '{{button}}',
+      'It will be on the invoice for this pickup. Questions? Reply to this email or call **1300 395 438**.',
+    ].join('\n\n'),
+  },
   {
     key: 'job-cancelled',
     group: 'customers',
@@ -366,6 +424,44 @@ export const TEMPLATE_DEFINITIONS: readonly TemplateDefinition[] = [
       '{{chargeSummary}} — **${{totalIncGst}}** including GST.',
       'For {{where}}.',
       'Please reply to this email with the PO number, or call **1300 395 438**.',
+    ].join('\n\n'),
+  },
+  {
+    key: 'monthly-pickup-report',
+    group: 'customers',
+    label: 'Monthly pickup report',
+    sentWhen:
+      'On the 1st of each month, with last month’s pickup volumes attached, to customers who have it turned on (Customer → Preferences).',
+    tags: [
+      ACCOUNT,
+      { name: 'month', label: 'The month it covers', sample: 'October 2026' },
+      { name: 'pickups', label: 'How many pickups', sample: '14 pickups' },
+      { name: 'weight', label: 'What was collected, in kg', sample: '18,240 kg', optional: true },
+      { name: 'areaM2', label: 'The m² collected', sample: '1,964.5', optional: true },
+      {
+        name: 'items',
+        label: 'The freight items it covers — empty when it covers every item',
+        sample: 'Plasterboard recycling, Recycling bags',
+        optional: true,
+      },
+      {
+        name: 'attachment',
+        label: 'The attached spreadsheet’s name',
+        sample: 'Pickup volumes 2026-10-01 to 2026-10-31.xlsx',
+        optional: true,
+      },
+    ],
+    required: [],
+    buttonLabel: 'See your reports',
+    subject: 'Monthly pickup report — {{month}} — {{accountName}}',
+    body: [
+      'Here is the pickup report for **{{accountName}}** for **{{month}}**: **{{pickups}}**.',
+      'Weight collected: **{{weight}}**.',
+      'Plasterboard collected: **{{areaM2}} m²**.',
+      'Freight items: {{items}}',
+      'The full list of pickups is attached: {{attachment}}',
+      '{{button}}',
+      'Questions about this report? Reply to this email or call **1300 395 438**.',
     ].join('\n\n'),
   },
 

@@ -16,6 +16,7 @@ import {
   type TagKind,
   type TemplateDefinition,
 } from './catalogue.js';
+import { isSwitchedOff, keepsCopy } from './send-settings.js';
 import { templateOverride, type TemplateOverride } from './overrides.js';
 
 /**
@@ -51,6 +52,18 @@ export interface RenderedEmail {
   subject: string;
   text: string;
   html: string;
+  /**
+   * Keep a copy in the sending mailbox's Sent Items (Matt, 16 Nov) — the
+   * office's choice for this email. Every builder spreads this result into
+   * the outbound email, so none of them can forget it.
+   */
+  keepCopy: boolean;
+  /**
+   * Switched off under Settings → Email templates (Matt, 16 Nov): the sending
+   * service records it as skipped and sends nothing. Spread into every
+   * outbound email with the rest, like `keepCopy`.
+   */
+  switchedOff: boolean;
 }
 
 const TAG = /\{\{\s*([A-Za-z][A-Za-z0-9]*)\s*\}\}/g;
@@ -103,6 +116,8 @@ export function renderTemplate(
     subject: plain(template.subject, values).replace(/\s+/g, ' ').trim(),
     text: [...textParagraphs, ...(footer.text ? [footer.text] : [])].join('\n\n'),
     html: emailShell(html, footer.html),
+    keepCopy: keepsCopy(key),
+    switchedOff: isSwitchedOff(key),
   };
 }
 

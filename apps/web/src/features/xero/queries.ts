@@ -1,3 +1,4 @@
+import type { XeroInvoiceStatus } from '@plastago/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { queryKeys } from '@/lib/query-keys';
 import { useServices } from '@/services/services-context';
@@ -53,6 +54,22 @@ export function useConnectXero() {
     mutationFn: () => xero.beginConnect(),
     onSuccess: ({ authorizeUrl }) => {
       window.location.assign(authorizeUrl);
+    },
+  });
+}
+
+/**
+ * "Send invoices as: Draft / Approved" (25 Nov). The answer IS the page's new
+ * status — written straight into the cache, so the byline updates at once.
+ */
+export function useSetXeroInvoiceStatus() {
+  const { xero } = useServices();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (invoiceStatus: XeroInvoiceStatus) => xero.setInvoiceStatus(invoiceStatus),
+    onSuccess: (status) => {
+      queryClient.setQueryData(queryKeys.xero.status(), status);
     },
   });
 }

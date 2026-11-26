@@ -1,6 +1,8 @@
 import { normaliseMobile, type Job } from '@plastago/shared';
 import { logger } from '../../lib/logger.js';
 import {
+  buildContaminationChargeEmail,
+  buildExtraBagsChargeEmail,
   buildJobBookedEmail,
   buildJobBookedSms,
   buildJobCancelledEmail,
@@ -20,8 +22,9 @@ import {
 } from '../../integrations/notice-messages.js';
 import { accountRepository } from '../accounts/account.repository.js';
 import { jobRepository } from '../jobs/job.repository.js';
+import { photoLinkService } from '../photo-links/photo-link.service.js';
 import { notificationService } from './notification.service.js';
-import { outboundService, type NoticeRecipient } from './outbound.service.js';
+import { outboundService, type NoticeRecipient, type NoticeResult } from './outbound.service.js';
 
 const log = logger.child({ module: 'job-notices' });
 
@@ -282,6 +285,35 @@ export const jobNotices = {
    * twice. `reason` is already in words ("Site not ready"); no fee is named —
    * see `buildJobFutileEmail`.
    */
+  /**
+   * Matt, 16 Nov: "Contamination Charge Email, Additional Bag email" — sent
+   * when the office APPROVES the charge, once per charge (keyed on it).
+   * Never throws: the approval is already committed.
+   */
+  async chargesApproved(jobIds: readonly string[], chargeIds: readonly string[]): Promise<void> {
+    const wanted = new Set(chargeIds);
+    for (const jobId of jobIds) {
+      await quietly('charge-email', async () => {
+        const job = await loadJobWithCharges(jobId);
+        if (!job) return;
+        for (const charge of job.charges) {
+          if (wanted.has(charge.id)) await sendChargeEmail(job, charge.id, false);
+        }
+      });
+    }
+  },
+
+  /**
+   * "Resend" from the job's charges (Matt, 16 Nov: "an option to resend …
+   * additional charge job notifications"). Null when the charge has no email —
+   * not approved, or not a contamination or extra-bags charge.
+   */
+  async resendChargeEmail(jobId: string, chargeId: string): Promise<NoticeResult | null> {
+    const job = await loadJobWithCharges(jobId);
+    if (!job) return null;
+    return sendChargeEmail(job, chargeId, true);
+  },
+
   async futile(jobId: string, reason: string): Promise<void> {
     return quietly('job-futile', async () => {
       const job = await loadJob(jobId, 'futile');
@@ -472,6 +504,76 @@ export const jobNotices = {
 };
 
 /* ── Helpers ─────────────────────────────────────────────────────────────── */
+
+/** The charges that have an email of their own (Matt, 16 Nov). */
+export const EMAILED_CHARGE_CODES: ReadonlySet<string> = new Set(['contamination', 'extra-bags']);
+
+/** One approved contamination or extra-bags charge, emailed. Null when it has no email. */
+async function sendChargeEmail(
+  job: Job,
+  chargeId: string,
+  force: boolean,
+): Promise<NoticeResult | null> {
+  const charge = job.charges.find((candidate) => candidate.id === chargeId);
+  if (!charge || charge.approvalState !== 'approved' || !EMAILED_CHARGE_CODES.has(charge.code)) {
+    return null;
+  }
+
+  const context = {
+    jobNumber: job.jobNumber,
+    siteName: job.siteName,
+    accountName: job.accountName,
+    quantity: charge.quantity,
+    unitRate: charge.unitRate,
+    amount: charge.amount,
+    note: charge.note ?? null,
+    photosUrl: await photoLinkService.urlForJob(job.id),
+  };
+  const build =
+    charge.code === 'contamination' ? buildContaminationChargeEmail : buildExtraBagsChargeEmail;
+
+  return outboundService.send({
+    event: `${charge.code}-charge`,
+    subjectKey: `charge-email:${charge.id}`,
+    recipient: await emailRecipientFor(job),
+    email: (to) => build(to, context),
+    accountId: job.accountId,
+    jobId: job.id,
+    force,
+  });
+}
+
+/**
+ * Who a charge email goes to: the job's own contact, as every job notice —
+ * and, where that contact has only a mobile, the customer's contacts with an
+ * email (accounts first), because this one is an email.
+ */
+async function emailRecipientFor(job: Job): Promise<NoticeRecipient> {
+  const usual = await recipientFor(job);
+  if (usual.email) return { email: usual.email, mobile: null, notifyByEmail: usual.notifyByEmail };
+
+  const account = await accountRepository.findById(job.accountId, { accountId: null });
+  const rank = { accounts: 0, site: 1, sustainability: 2 } as const;
+  const contact = (account?.contacts ?? [])
+    .filter((candidate) => candidate.email && candidate.notifyByEmail !== false)
+    .sort((a, b) => rank[a.role] - rank[b.role])[0];
+  return { email: contact?.email ?? null, mobile: null };
+}
+
+/** The whole job, charges included — for the charge emails. Unscoped: the system telling a customer. */
+async function loadJobWithCharges(jobId: string): Promise<Job | null> {
+  const job = await jobRepository.findById(jobId, {
+    accountId: null,
+    bookedByUserId: null,
+    driverId: null,
+  });
+  if (!job)
+    log.warn(
+      { jobId, event: 'charge-email' },
+      'job vanished before its charge email could be sent',
+    );
+  return job;
+}
 
 async function loadJob(jobId: string, event: string): Promise<CompletedJob | null> {
   // `accountId: null` — an unscoped read. This is the system telling a customer

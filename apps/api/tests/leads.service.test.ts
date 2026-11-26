@@ -270,6 +270,7 @@ function conversion(overrides: Partial<LeadConversion> = {}): LeadConversion {
     receivesCertificates: false,
     certificateDelivery: 'email',
     certificateEmails: [],
+    certificateType: 'm2-and-kg',
     ...overrides,
   };
 }

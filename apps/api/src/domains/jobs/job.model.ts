@@ -3,11 +3,13 @@ import {
   CHARGE_CODES,
   CHARGE_SOURCES,
   COMMENT_VISIBILITIES,
+  INVOICE_KINDS,
   JOB_STATUSES,
   LOAD_TYPES,
   SERVICE_LEVELS,
   SRA_STEP_STATES,
   WEIGHT_BASES,
+  WEIGHING_METHODS,
 } from '@plastago/shared';
 import { Schema, model } from 'mongoose';
 
@@ -245,12 +247,24 @@ const jobSchema = new Schema(
      * diversion certificate.
      */
     expectedAreaM2: { type: Number, default: null, min: 0 },
+    /**
+     * The kg the job is charged on, where its freight item is priced per kg
+     * (Matt, 16 Nov) — typed, like the m². Null until somebody says; never a
+     * share of a truck's weighed load.
+     */
+    expectedWeightKg: { type: Number, default: null, min: 0 },
     recoveredWeightKg: { type: Number, default: null, min: 0 },
     /**
      * M4.3, Matt 56:11 — whether that weight was measured or worked out.
      * Carried as a field rather than inferred, and null where there is no weight.
      */
     recoveredWeightBasis: { type: String, enum: WEIGHT_BASES, default: null },
+    /**
+     * Which scale measured an actual weight (Matt, 16 Nov): the driver's crane
+     * scale, or the weighbridge when the truck carried this job alone. Null
+     * on an estimate.
+     */
+    weighingMethod: { type: String, enum: [...WEIGHING_METHODS, null], default: null },
     bagCount: { type: Number, required: true, min: 0, default: 0 },
     /**
      * M4.3, Matt 07:37 — how many bags the driver actually found on site.
@@ -379,7 +393,7 @@ const jobSchema = new Schema(
            */
           weightChargeKind: {
             type: String,
-            enum: ['per-m2', 'fixed', 'hook-bin', 'set-price'],
+            enum: ['per-m2', 'fixed', 'hook-bin', 'set-price', 'per-kg'],
             default: 'per-m2',
           },
           weightCharge: { type: Schema.Types.Decimal128, default: null },
@@ -536,6 +550,13 @@ const jobChargeSchema = new Schema(
     },
     raisedBy: { type: String, default: null, trim: true },
     raisedAt: { type: Date, required: true, default: Date.now },
+    /**
+     * Added by hand on an unsent invoice (Matt, 16 Nov) — which kind of invoice
+     * it was added to. Billing keeps it on that invoice (even a futile job's,
+     * which otherwise bills only the fee), and only such a charge may be taken
+     * off an invoice again. Null on every other charge.
+     */
+    addedOnInvoiceKind: { type: String, enum: [...INVOICE_KINDS, null], default: null },
     photoCount: { type: Number, required: true, min: 0, default: 0 },
     /**
      * Where the driver was standing when they raised it (M4.2).

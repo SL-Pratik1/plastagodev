@@ -89,8 +89,22 @@ export const SmsTemplateSchema = z
     edited: z.boolean(),
     updatedAt: z.string().nullable(),
     updatedBy: z.string().nullable(),
+    /**
+     * Sent at all (Matt, 16 Nov: "turn notifications on and off"). Off: nothing
+     * goes out, and each one is logged as skipped.
+     */
+    enabled: z.boolean(),
+    /** Cannot be switched off: the sign-in code and the invitation. */
+    enabledLocked: z.boolean(),
   })
   .meta({ id: 'SmsTemplate' });
+
+/** The On/Off switch on one text (Matt, 16 Nov). */
+export const SmsEnabledWriteSchema = z
+  .object({ enabled: z.boolean({ error: 'Say whether to send this text' }) })
+  .meta({ id: 'SmsEnabledWrite' });
+
+export type SmsEnabledWrite = z.infer<typeof SmsEnabledWriteSchema>;
 
 export type SmsTemplate = z.infer<typeof SmsTemplateSchema>;
 

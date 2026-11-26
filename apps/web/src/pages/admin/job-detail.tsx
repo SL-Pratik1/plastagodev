@@ -3,8 +3,10 @@ import {
   EXCEPTION_REASON_LABELS,
   EXCEPTION_REASONS,
   FUTILE_DECIDED_EVENT_LABELS,
+  OPEN_JOB_STATUSES,
   WEIGHT_BASIS_HINTS,
   WEIGHT_BASIS_LABELS,
+  type JobCharge,
   type OfficeCancelReason,
 } from '@plastago/shared';
 import {
@@ -38,7 +40,9 @@ import {
   RotateCcwIcon,
   ImageIcon,
   MapPinIcon,
+  PlusIcon,
   ReceiptIcon,
+  TruckIcon,
 } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
@@ -54,16 +58,17 @@ import {
 import { PageHeader } from '@/components/page-header';
 import { EvidenceGrid } from '@/components/queues/evidence-grid';
 import { useAuth } from '@/features/auth/auth-context';
+import { AddToRunDialog } from '@/features/dispatch/components/add-to-run-dialog';
+import { AddChargeDialog } from '@/features/jobs/components/add-charge-dialog';
 import { JobCommentThreads } from '@/features/jobs/components/comment-thread';
+import { PublicJobLinkRow } from '@/features/jobs/components/public-job-link';
+import { ResendChargeEmailButton } from '@/features/jobs/components/resend-charge-email';
+import { EMAILED_CHARGES } from '@/features/jobs/emailed-charges';
 import { SetAreaDialog } from '@/features/jobs/components/set-area-dialog';
+import { SetWeightDialog } from '@/features/jobs/components/set-weight-dialog';
 import { SetQuantityDialog } from '@/features/jobs/components/set-quantity-dialog';
 import { useRaiseInvoiceForJob } from '@/features/invoices/queries';
-import {
-  useCancelJob,
-  useJob,
-  useRescheduleJob,
-  useUnarriveJob,
-} from '@/features/jobs/queries';
+import { useCancelJob, useJob, useRescheduleJob, useUnarriveJob } from '@/features/jobs/queries';
 import { reasonLabel } from '@/features/settings/driver-list-labels';
 import { useBrandLookup } from '@/features/brands/queries';
 import { useDriverLists } from '@/features/settings/queries';
@@ -157,7 +162,10 @@ export function AdminJobDetailPage() {
   const [rescheduleOpen, setRescheduleOpen] = useState(false);
   const [newReadyDate, setNewReadyDate] = useState('');
   const [areaOpen, setAreaOpen] = useState(false);
+  const [weightOpen, setWeightOpen] = useState(false);
   const [quantityOpen, setQuantityOpen] = useState(false);
+  const [chargeOpen, setChargeOpen] = useState(false);
+  const [runOpen, setRunOpen] = useState(false);
 
   const visibleTabs: readonly TabKey[] = seesPricing
     ? TABS
@@ -226,6 +234,13 @@ export function AdminJobDetailPage() {
   const canSetArea = seesPricing && !hasArea && !job.setPriceItem && openForPricing;
   const waitingForArea = canSetArea && job.areaPriced && job.status !== 'futile';
   /*
+   * Charged per kg (Matt, 16 Nov) — the kg is set, or corrected, until the job
+   * reaches an invoice; without it the invoice waits.
+   */
+  const hasKg = job.expectedWeightKg !== null && job.expectedWeightKg > 0;
+  const canSetKg = seesPricing && job.weightPriced && openForPricing;
+  const waitingForKg = canSetKg && !hasKg && job.status !== 'futile';
+  /*
    * "Change quantity" (6 Nov): two hook bins where one was booked. Until the
    * job reaches an invoice, like the m² — and only for a set-price item.
    */
@@ -235,6 +250,11 @@ export function AdminJobDetailPage() {
     : job.freightItemName;
 
   const isTerminal = (TERMINAL as readonly string[]).includes(job.status);
+  // Matt, 16 Nov — an open job not yet on a run, for whoever runs Dispatch.
+  const canPlaceOnRun =
+    can('dispatch:manage') &&
+    job.runId === null &&
+    (OPEN_JOB_STATUSES as readonly string[]).includes(job.status);
   // The review wrote its decision on this job's timeline — see the futile alert.
   const futileDecided = job.events.some((event) =>
     (Object.values(FUTILE_DECIDED_EVENT_LABELS) as readonly string[]).includes(event.label),
@@ -258,14 +278,38 @@ export function AdminJobDetailPage() {
       !charge.invoiced &&
       (job.status !== 'futile' || charge.code === 'futile-pickup'),
   );
+  /*
+   * What the job comes to (24 Nov): its charges, added up — not the booked
+   * price. `job.totalExGst` stays the rate engine's quote, because percentage
+   * charges and re-pricing are measured against it; but shown as the total it
+   * read $236 under lines that came to $301 once a fuel levy and bags were
+   * added. Counted the way the invoice counts them: approved or not needing
+   * approval; one awaiting approval is shown apart, and a rejected one never
+   * counts. A futile job bills its fee alone. No charge lines at all (a job
+   * from before itemised charges) falls back to the booked price.
+   */
+  const counted = (charge: JobCharge) => job.status !== 'futile' || charge.code === 'futile-pickup';
+  const centsOf = (state: (charge: JobCharge) => boolean): number =>
+    job.charges
+      .filter((charge) => counted(charge) && state(charge))
+      .reduce((sum, charge) => sum + Math.round(Number(charge.amount) * 100), 0);
+  const billableCents = centsOf(
+    (charge) => charge.approvalState === 'approved' || charge.approvalState === 'not-required',
+  );
+  const awaitingCents = centsOf((charge) => charge.approvalState === 'pending');
+  const asMoney = (cents: number) => (cents / 100).toFixed(2);
+  const fromCharges = job.charges.length > 0;
+  const valueExGst = fromCharges ? asMoney(billableCents) : job.totalExGst;
+  const valueGst = fromCharges ? asMoney(Math.round(billableCents / 10)) : job.gst;
+  const valueIncGst = fromCharges
+    ? asMoney(billableCents + Math.round(billableCents / 10))
+    : job.totalIncGst;
+
   const canRaiseInvoice =
     seesPricing &&
     jobFinished &&
     (job.invoiceStatus === 'not-invoiced' || unbilledCharges.length > 0);
-  const atRisk =
-    !isTerminal &&
-    job.status !== 'futile' &&
-    job.targetDate <= todayInSydney();
+  const atRisk = !isTerminal && job.status !== 'futile' && job.targetDate <= todayInSydney();
   const capturesWeight = job.recoveredWeightKg !== null;
 
   const doCancel = async () => {
@@ -361,6 +405,21 @@ export function AdminJobDetailPage() {
               "Unarrive" (Matt, 21 Oct) — the driver marked arrived and then
               could not do the job. Only an arrived job has an arrival to undo.
             */}
+            {/*
+              "Add to run" (Matt, 16 Nov) — for whoever runs Dispatch, on an
+              open job that is not on a run yet. The board's own rules apply.
+            */}
+            {canPlaceOnRun && (
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setRunOpen(true);
+                }}
+              >
+                <TruckIcon aria-hidden />
+                Add to run
+              </Button>
+            )}
             {job.status === 'arrived' && (
               <Button
                 variant="outline"
@@ -449,6 +508,23 @@ export function AdminJobDetailPage() {
         </Alert>
       )}
 
+      {waitingForKg && (
+        <Alert variant="warning" title="No kg on this job">
+          It is charged per kg, so it can't be invoiced until its kg is set
+          {job.status === 'completed' ? ' — its invoice is waiting for it' : ''}.{' '}
+          <Button
+            size="sm"
+            variant="outline"
+            className="ml-1"
+            onClick={() => {
+              setWeightOpen(true);
+            }}
+          >
+            Set kg
+          </Button>
+        </Alert>
+      )}
+
       {job.status === 'futile' && (
         <Alert variant="destructive" title="Futile pickup">
           The driver attended and could not collect
@@ -470,10 +546,7 @@ export function AdminJobDetailPage() {
             'The futile review has been decided — see the timeline.'
           ) : can('queues:action') ? (
             <>
-              <Link
-                to="/admin/queues/futile"
-                className="font-medium underline underline-offset-4"
-              >
+              <Link to="/admin/queues/futile" className="font-medium underline underline-offset-4">
                 Decide it in Futile review
               </Link>
               , which books the new pickup.
@@ -604,6 +677,12 @@ export function AdminJobDetailPage() {
                     { label: 'Freight item', value: itemLine },
                     { label: 'Driver', value: job.driverName ?? 'Unallocated' },
                     { label: 'Notes', value: job.notes || '—', wide: true },
+                    // Matt, 16 Nov: "Show public job link in job card".
+                    {
+                      label: 'Public job link',
+                      value: <PublicJobLinkRow jobId={job.id} />,
+                      wide: true,
+                    },
                   ]}
                 />
               </CardContent>
@@ -657,6 +736,36 @@ export function AdminJobDetailPage() {
                               formatArea(job.expectedAreaM2)
                             ),
                           },
+                      // Charged per kg (16 Nov): the kg it is invoiced on.
+                      ...(job.weightPriced || hasKg
+                        ? [
+                            {
+                              label: 'Expected kg',
+                              value: (
+                                <span className="flex flex-wrap items-center gap-2">
+                                  {hasKg ? (
+                                    <span>
+                                      {(job.expectedWeightKg ?? 0).toLocaleString('en-AU')} kg
+                                    </span>
+                                  ) : (
+                                    <span className="text-muted-foreground">Not set</span>
+                                  )}
+                                  {canSetKg && (
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => {
+                                        setWeightOpen(true);
+                                      }}
+                                    >
+                                      {hasKg ? 'Change kg' : 'Set kg'}
+                                    </Button>
+                                  )}
+                                </span>
+                              ),
+                            },
+                          ]
+                        : []),
                       { label: 'Recycling bags', value: job.bagCount },
                       /*
                        * Matt, 07:37 — what came off site against what the order
@@ -704,10 +813,22 @@ export function AdminJobDetailPage() {
                                           ? 'success'
                                           : 'secondary'
                                       }
-                                      title={WEIGHT_BASIS_HINTS[job.recoveredWeightBasis]}
+                                      title={
+                                        job.weighingMethod === 'weighbridge'
+                                          ? 'Weighed at the weighbridge — the truck carried only this job'
+                                          : WEIGHT_BASIS_HINTS[job.recoveredWeightBasis]
+                                      }
                                     >
                                       {WEIGHT_BASIS_LABELS[job.recoveredWeightBasis]}
                                     </Badge>
+                                  )}
+                                  {/* Matt, 16 Nov — which scale. */}
+                                  {job.weighingMethod !== null && (
+                                    <span className="text-xs text-muted-foreground">
+                                      {job.weighingMethod === 'weighbridge'
+                                        ? 'Weighbridge'
+                                        : 'Crane scale'}
+                                    </span>
                                   )}
                                 </span>
                               ),
@@ -735,18 +856,23 @@ export function AdminJobDetailPage() {
                     <dl className="space-y-1 text-sm">
                       <div className="flex justify-between">
                         <dt className="text-muted-foreground">Ex GST</dt>
-                        <dd className="font-medium tabular-nums">{formatMoney(job.totalExGst)}</dd>
+                        <dd className="font-medium tabular-nums">{formatMoney(valueExGst)}</dd>
                       </div>
                       <div className="flex justify-between">
                         <dt className="text-muted-foreground">GST</dt>
-                        <dd className="tabular-nums">{formatMoney(job.gst)}</dd>
+                        <dd className="tabular-nums">{formatMoney(valueGst)}</dd>
                       </div>
                       <div className="flex justify-between border-t border-border pt-1.5">
                         <dt className="font-medium">Inc GST</dt>
                         <dd className="font-display text-lg font-semibold tabular-nums">
-                          {formatMoney(job.totalIncGst)}
+                          {formatMoney(valueIncGst)}
                         </dd>
                       </div>
+                      {awaitingCents > 0 && (
+                        <p className="pt-1 text-xs text-muted-foreground">
+                          Plus {formatMoney(asMoney(awaitingCents))} ex GST awaiting approval.
+                        </p>
+                      )}
                     </dl>
                   </CardContent>
                 </Card>
@@ -796,12 +922,29 @@ export function AdminJobDetailPage() {
         {/* ── Charges ──────────────────────────────────────────────────── */}
         <TabsPanel value="charges">
           <Card>
-            <CardHeader>
-              <CardTitle>Itemised charges</CardTitle>
-              <CardDescription>
-                The system prices the job itself. Drivers raise contamination and futile pickups
-                from their own screens.
-              </CardDescription>
+            <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
+              <span>
+                <CardTitle>Itemised charges</CardTitle>
+                <CardDescription>
+                  The system prices the job itself. Drivers raise contamination and futile pickups
+                  from their own screens; add anything else — a fuel levy, say — here.
+                </CardDescription>
+              </span>
+              {/*
+                Matt, 16 Nov. Hidden on a cancelled job rather than disabled:
+                nothing can be billed against one, and the server refuses it.
+              */}
+              {job.status !== 'cancelled' && (
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setChargeOpen(true);
+                  }}
+                >
+                  <PlusIcon aria-hidden />
+                  Add charge
+                </Button>
+              )}
             </CardHeader>
             <CardContent>
               {job.charges.length === 0 ? (
@@ -916,6 +1059,15 @@ export function AdminJobDetailPage() {
                                 “{charge.decisionNote}”
                               </span>
                             )}
+                            {/*
+                              Matt, 16 Nov: "an option to resend … additional charge job
+                              notifications". Emailed once on approval; this sends it again.
+                            */}
+                            {seesPricing &&
+                              charge.approvalState === 'approved' &&
+                              EMAILED_CHARGES.has(charge.code) && (
+                                <ResendChargeEmailButton jobId={job.id} chargeId={charge.id} />
+                              )}
                           </td>
                         </tr>
                       ))}
@@ -926,10 +1078,21 @@ export function AdminJobDetailPage() {
                           Total ex GST
                         </td>
                         <td className="py-2.5 text-right font-display font-semibold tabular-nums">
-                          {formatMoney(job.totalExGst)}
+                          {formatMoney(valueExGst)}
                         </td>
                         <td />
                       </tr>
+                      {awaitingCents > 0 && (
+                        <tr>
+                          <td colSpan={3} className="pb-2.5 text-right text-xs text-muted-foreground">
+                            Awaiting approval (not in the total)
+                          </td>
+                          <td className="pb-2.5 text-right text-xs text-muted-foreground tabular-nums">
+                            {formatMoney(asMoney(awaitingCents))}
+                          </td>
+                          <td />
+                        </tr>
+                      )}
                     </tfoot>
                   </table>
                 </div>
@@ -1039,8 +1202,8 @@ export function AdminJobDetailPage() {
                   },
                   { label: 'Issued', value: formatDateTime(job.invoicedAt) },
                   { label: 'Purchase order', value: job.poNumber ?? 'Not supplied' },
-                  { label: 'Total ex GST', value: formatMoney(job.totalExGst) },
-                  { label: 'Total inc GST', value: formatMoney(job.totalIncGst) },
+                  { label: 'Total ex GST', value: formatMoney(valueExGst) },
+                  { label: 'Total inc GST', value: formatMoney(valueIncGst) },
                 ]}
               />
 
@@ -1131,6 +1294,40 @@ export function AdminJobDetailPage() {
           setAreaOpen(false);
         }}
       />
+      {weightOpen && (
+        <SetWeightDialog
+          job={job}
+          invoicePrefix={invoicePrefix}
+          open
+          onClose={() => {
+            setWeightOpen(false);
+          }}
+        />
+      )}
+
+      {canPlaceOnRun && (
+        <AddToRunDialog
+          // A fresh dialog each time it opens.
+          key={runOpen ? 'open' : 'closed'}
+          job={job}
+          open={runOpen}
+          onClose={() => {
+            setRunOpen(false);
+          }}
+        />
+      )}
+
+      {seesPricing && job.status !== 'cancelled' && (
+        <AddChargeDialog
+          // A fresh dialog each time it opens — nothing typed last time survives.
+          key={chargeOpen ? 'open' : 'closed'}
+          job={job}
+          open={chargeOpen}
+          onClose={() => {
+            setChargeOpen(false);
+          }}
+        />
+      )}
 
       {job.setPriceItem && (
         <SetQuantityDialog

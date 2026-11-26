@@ -3,8 +3,14 @@ import { AppError } from '../../lib/app-error.js';
 import type { ValidatedRequest } from '../../middleware/validate.js';
 import { invoiceService, type Caller } from './invoice.service.js';
 import type {
+  InvoiceChargeAddSchema,
+  InvoiceLineChangeSchema,
+  InvoiceLineRemoveSchema,
+} from '@plastago/shared';
+import type {
   InvoiceIdParamsSchema,
   InvoiceIdsSchema,
+  InvoiceLineParamsSchema,
   JobIdParamsSchema,
   ListInvoicesQuerySchema,
   RecordPoSchema,
@@ -124,5 +130,41 @@ export const invoiceController = {
     res: Response,
   ): Promise<void> => {
     res.json(await invoiceService.resend(req.validated.params.id, callerFrom(req)));
+  },
+
+  /* ── Changing an unsent invoice (Matt, 16 Nov) ─────────────────────────── */
+
+  changeLine: async (
+    req: ValidatedRequest<{
+      params: typeof InvoiceLineParamsSchema;
+      body: typeof InvoiceLineChangeSchema;
+    }>,
+    res: Response,
+  ): Promise<void> => {
+    const { id, lineId } = req.validated.params;
+    res.json(await invoiceService.changeLine(id, lineId, req.validated.body, callerFrom(req)));
+  },
+
+  addCharge: async (
+    req: ValidatedRequest<{
+      params: typeof InvoiceIdParamsSchema;
+      body: typeof InvoiceChargeAddSchema;
+    }>,
+    res: Response,
+  ): Promise<void> => {
+    res
+      .status(201)
+      .json(await invoiceService.addCharge(req.validated.params.id, req.validated.body, callerFrom(req)));
+  },
+
+  removeLine: async (
+    req: ValidatedRequest<{
+      params: typeof InvoiceLineParamsSchema;
+      body: typeof InvoiceLineRemoveSchema;
+    }>,
+    res: Response,
+  ): Promise<void> => {
+    const { id, lineId } = req.validated.params;
+    res.json(await invoiceService.removeLine(id, lineId, req.validated.body, callerFrom(req)));
   },
 };

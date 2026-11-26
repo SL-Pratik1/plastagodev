@@ -100,6 +100,19 @@ export const PortalScopeSchema = z
      */
     fixedPriceZoneIds: z.array(ZoneSchema),
     /**
+     * The same for a BAGGED booking (bags asked for), which is priced as its
+     * own freight item — and since 16 Nov an item may have its own fixed or
+     * per-m² weight charge, so the two lists can differ. `fixedPriceZoneIds`
+     * is the hand-load item's.
+     */
+    baggedFixedPriceZoneIds: z.array(ZoneSchema).default([]),
+    /**
+     * The zones where the hand-load / bagged item is charged PER KG (Matt,
+     * 16 Nov). The booking form asks for kg there instead of m².
+     */
+    kgPricedZoneIds: z.array(ZoneSchema).default([]),
+    baggedKgPricedZoneIds: z.array(ZoneSchema).default([]),
+    /**
      * Matt, 21 Oct: certificates go *"only to certain customers"*. False hides
      * the Certificates tab and downloads; the server refuses them as well.
      */
@@ -369,6 +382,13 @@ export const PortalBookingDraftSchema = z
       .positive('Must be more than zero')
       .max(100000, 'That is larger than any job on record — check the figure')
       .nullable(),
+    /** The kg, where the pickup is charged per kg (Matt, 16 Nov). Left out otherwise. */
+    expectedWeightKg: z
+      .number({ error: 'Enter the kg' })
+      .positive('Must be more than zero')
+      .max(1_000_000, 'That looks too large — check the figure')
+      .nullable()
+      .optional(),
     bagCount: z.number().int().min(0).max(200),
     serviceLevel: ServiceLevelSchema,
     /**

@@ -100,12 +100,27 @@ export function Menu({
     const menu = menuRef.current;
     if (!open || !menu) return;
 
-    const { left, right } = menu.getBoundingClientRect();
+    const { left, right, bottom } = menu.getBoundingClientRect();
     const limit = document.documentElement.clientWidth - VIEWPORT_GUTTER;
     const shift =
       left < VIEWPORT_GUTTER ? VIEWPORT_GUTTER - left : right > limit ? limit - right : 0;
 
     if (shift !== 0) menu.style.translate = `${String(shift)}px 0`;
+
+    /*
+     * And up, not down, where it would run off the bottom (23 Nov) — a row's ⋯
+     * on the last line of a list opened below the screen and looked like it did
+     * nothing. Only when there is more room above than below; everywhere else
+     * it opens down as it always has.
+     */
+    const trigger = triggerRef.current?.getBoundingClientRect();
+    const floor = window.innerHeight - VIEWPORT_GUTTER;
+    if (trigger && bottom > floor && trigger.top > window.innerHeight - trigger.bottom) {
+      menu.style.top = 'auto';
+      menu.style.bottom = '100%';
+      menu.style.marginTop = '0';
+      menu.style.marginBottom = '0.25rem';
+    }
   }, [open]);
 
   const items = () =>

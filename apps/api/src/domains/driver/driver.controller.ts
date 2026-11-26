@@ -76,7 +76,11 @@ export const driverController = {
     req: ValidatedRequest<{ params: typeof JobIdParamsSchema; body: typeof StatusUpdateSchema }>,
     res: Response,
   ): Promise<void> => {
-    await driverService.updateStatus(req.validated.params.jobId, req.validated.body, callerFrom(req));
+    await driverService.updateStatus(
+      req.validated.params.jobId,
+      req.validated.body,
+      callerFrom(req),
+    );
     res.status(204).send();
   },
 

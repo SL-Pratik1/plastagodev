@@ -35,6 +35,8 @@ import {
   NotificationSchema,
   NotificationSummarySchema,
   PlaceSchema,
+  PlacePageSchema,
+  type PlacePageQuery,
   type PlaceWrite,
   SettingsSchema,
   PresignedUploadSchema,
@@ -46,11 +48,14 @@ import {
   type AdditionalServiceUpdate,
   type InvoiceTemplateWrite,
   type RateCardCreate,
+  type RateCardServicePricesWrite,
   type RateCardUpdate,
   type RateScheduleCreate,
   type UserDraft,
   type UserStatus,
   type ZoneCreate,
+  ZonePricesResultSchema,
+  type ZonePricesSet,
   ZoneSummarySchema,
   type ZoneUpdate,
 } from '@plastago/shared';
@@ -115,9 +120,7 @@ export function createHttpLookupService(api: ApiClient): LookupService {
     rateCards: () => list('rate-cards'),
 
     zones: () =>
-      viaService(() =>
-        api.request(`${base}/zones`, { schema: z.array(ZoneOptionSchema) }),
-      ),
+      viaService(() => api.request(`${base}/zones`, { schema: z.array(ZoneOptionSchema) })),
 
     places: (query: string) =>
       viaService(() =>
@@ -154,6 +157,20 @@ export function createHttpSuburbService(api: ApiClient): SuburbService {
 
   return {
     list: () => viaService(() => api.request(`${base}/all`, { schema: z.array(PlaceSchema) })),
+
+    page: (query: PlacePageQuery) =>
+      viaService(() =>
+        api.request(`${base}/page`, {
+          searchParams: {
+            status: query.status,
+            page: String(query.page),
+            pageSize: String(query.pageSize),
+            ...(query.zoneId ? { zoneId: query.zoneId } : {}),
+            ...(query.q ? { q: query.q } : {}),
+          },
+          schema: PlacePageSchema,
+        }),
+      ),
 
     create: (draft: PlaceWrite) =>
       viaService(() => api.request(base, { method: 'POST', body: draft, schema: PlaceSchema })),
@@ -308,9 +325,7 @@ export function createHttpDashboardService(api: ApiClient): DashboardService {
     // One call for the whole screen — eleven round trips would be eleven
     // chances to render half a dashboard.
     summary: () =>
-      viaService(() =>
-        api.request(`${API_PREFIX}/dashboard`, { schema: DashboardSummarySchema }),
-      ),
+      viaService(() => api.request(`${API_PREFIX}/dashboard`, { schema: DashboardSummarySchema })),
   };
 }
 
@@ -490,9 +505,28 @@ export function createHttpSettingsService(api: ApiClient): SettingsService {
         }),
       ),
 
+    setZonePrices: (id: string, input: ZonePricesSet) =>
+      viaService(() =>
+        api.request(`${base}/zones/${encodeURIComponent(id)}/prices`, {
+          method: 'PUT',
+          body: input,
+          schema: ZonePricesResultSchema,
+        }),
+      ),
+
     createRateCard: (input: RateCardCreate) =>
       viaService(() =>
         api.request(`${base}/rate-cards`, { method: 'POST', body: input, schema: cardSchema }),
+      ),
+
+    /** A card's own additional-charge prices (Matt, 16 Nov) — the whole list. */
+    setRateCardServicePrices: (id: string, input: RateCardServicePricesWrite) =>
+      viaService(() =>
+        api.request(`${base}/rate-cards/${encodeURIComponent(id)}/service-prices`, {
+          method: 'PUT',
+          body: input,
+          schema: cardSchema,
+        }),
       ),
 
     renameRateCard: (id: string, input: RateCardUpdate) =>
@@ -653,6 +687,24 @@ export function createHttpEmailTemplateService(api: ApiClient): EmailTemplateSer
     reset: (key: EmailTemplateKey) =>
       viaService(() => api.request(one(key), { method: 'DELETE', schema: EmailTemplateSchema })),
 
+    setKeepCopy: (key: EmailTemplateKey, keepCopy: boolean) =>
+      viaService(() =>
+        api.request(`${one(key)}/keep-copy`, {
+          method: 'PUT',
+          body: { keepCopy },
+          schema: EmailTemplateSchema,
+        }),
+      ),
+
+    setEnabled: (key: EmailTemplateKey, enabled: boolean) =>
+      viaService(() =>
+        api.request(`${one(key)}/enabled`, {
+          method: 'PUT',
+          body: { enabled },
+          schema: EmailTemplateSchema,
+        }),
+      ),
+
     preview: (key: EmailTemplateKey, input: EmailTemplateWrite) =>
       viaService(() =>
         api.request(`${one(key)}/preview`, {
@@ -687,6 +739,15 @@ export function createHttpSmsTemplateService(api: ApiClient): SmsTemplateService
 
     reset: (key: SmsTemplateKey) =>
       viaService(() => api.request(one(key), { method: 'DELETE', schema: SmsTemplateSchema })),
+
+    setEnabled: (key: SmsTemplateKey, enabled: boolean) =>
+      viaService(() =>
+        api.request(`${one(key)}/enabled`, {
+          method: 'PUT',
+          body: { enabled },
+          schema: SmsTemplateSchema,
+        }),
+      ),
 
     preview: (key: SmsTemplateKey, input: SmsTemplateWrite) =>
       viaService(() =>
@@ -798,5 +859,3 @@ export function createHttpBrandService(api: ApiClient): BrandService {
       ),
   };
 }
-
-

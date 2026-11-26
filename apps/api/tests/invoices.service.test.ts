@@ -77,6 +77,9 @@ const JOB = {
   /** Priced per m² (23 Oct) — so it cannot be invoiced without its m². */
   areaPriced: true,
   expectedAreaM2: 120 as number | null,
+  /** Priced per kg (16 Nov) — off unless a test turns it on. */
+  weightPriced: false,
+  expectedWeightKg: null as number | null,
 };
 
 /** Makes reading the job's charges fail — standing in for the database blinking mid-bill. */
@@ -92,7 +95,12 @@ let charges: Array<{
   amount: string;
   source: 'office' | 'driver' | 'system';
   raisedBy: string | null;
+  /** Added by hand on an invoice of this kind (16 Nov). */
+  addedOnInvoiceKind?: 'base' | 'additional-charges' | null;
 }> = [];
+
+/** Lines written to the job's timeline (16 Nov). */
+let jobEvents: Array<{ label: string; detail?: string | null }> = [];
 
 let invoiceStatusWrites: Array<{ jobId: string; status: string; invoiceNumber?: number }> = [];
 
@@ -137,9 +145,61 @@ vi.mock('../src/domains/brands/brand.repository.js', () => ({
 vi.mock('../src/domains/jobs/job.repository.js', () => ({
   jobRepository: {
     findById: () => Promise.resolve({ ...JOB }),
+    // Changing an unsent invoice (16 Nov) changes the job's own charges.
+    repriceCharge: (
+      id: string,
+      figures: { quantity: number; unitRate: string; amount: string },
+    ) => {
+      const charge = charges.find((candidate) => candidate.id === id);
+      if (!charge) return Promise.resolve(null);
+      const before = {
+        quantity: charge.quantity,
+        unitRate: charge.unitRate,
+        amount: charge.amount,
+      };
+      Object.assign(charge, figures);
+      return Promise.resolve(before);
+    },
+    addOfficeCharge: (input: {
+      code: string;
+      description: string;
+      quantity: number;
+      unitRate: string;
+      amount: string;
+      raisedBy: string;
+      addedOnInvoiceKind?: 'base' | 'additional-charges' | null;
+    }) => {
+      const id = `hand${String(charges.length + 1)}`;
+      charges.push({
+        id,
+        code: input.code,
+        description: input.description,
+        quantity: input.quantity,
+        unitRate: input.unitRate,
+        amount: input.amount,
+        source: 'office',
+        raisedBy: input.raisedBy,
+        addedOnInvoiceKind: input.addedOnInvoiceKind ?? null,
+      });
+      return Promise.resolve(id);
+    },
+    isAddedOnInvoice: (id: string) =>
+      Promise.resolve(Boolean(charges.find((charge) => charge.id === id)?.addedOnInvoiceKind)),
+    deleteAddedOnInvoice: (id: string) => {
+      const charge = charges.find((candidate) => candidate.id === id);
+      if (!charge?.addedOnInvoiceKind) return Promise.resolve(null);
+      charges = charges.filter((candidate) => candidate.id !== id);
+      return Promise.resolve({ code: charge.code, raisedBy: charge.raisedBy, note: null });
+    },
+    appendEvent: (event: { label: string; detail?: string | null }) => {
+      jobEvents.push(event);
+      return Promise.resolve();
+    },
   },
   billableCharges: () =>
-    billingFails ? Promise.reject(new Error('database blinked')) : Promise.resolve(charges),
+    billingFails
+      ? Promise.reject(new Error('database blinked'))
+      : Promise.resolve(charges.map((charge) => ({ addedOnInvoiceKind: null, ...charge }))),
   setInvoiceStatus: (jobId: string, status: string, invoiceNumber?: number) => {
     invoiceStatusWrites.push({ jobId, status, invoiceNumber });
     return Promise.resolve();
@@ -298,7 +358,8 @@ beforeEach(() => {
   invoices = createFakeInvoiceRepository();
   settings = createFakeSettingsRepository();
   brands = createFakeBrandRepository();
-  charges = [...BASE_CHARGES];
+  charges = BASE_CHARGES.map((charge) => ({ ...charge }));
+  jobEvents = [];
   invoiceStatusWrites = [];
   ACCOUNT.poPolicy = 'required-before-invoice';
   JOB.status = 'completed';
@@ -306,6 +367,8 @@ beforeEach(() => {
   JOB.invoiceNumber = null;
   JOB.areaPriced = true;
   JOB.expectedAreaM2 = 120;
+  JOB.weightPriced = false;
+  JOB.expectedWeightKg = null;
   billingFails = false;
   evidence = { uploadedSlots: [...ALL_REQUIRED_SLOTS], weightsRecorded: true };
   officeBells.length = 0;
@@ -1277,6 +1340,29 @@ describe('a job with no m², priced per m² (23 Oct)', () => {
     );
   });
 
+  /* Matt, 16 Nov — charged per kg: held for the kg as a per-m² job is for its m². */
+  it('holds a job charged per kg until its kg is set, and says so', async () => {
+    JOB.areaPriced = false;
+    JOB.weightPriced = true;
+    JOB.expectedWeightKg = null;
+
+    const result = await invoiceService.invoiceCompletedJob(JOB.id);
+
+    expect(invoices.all).toHaveLength(0);
+    expect(result.held).toEqual(['its kg']);
+    expect(officeBells[0]?.body).toBe(
+      'It has no kg, and it is charged per kg. Set the kg on the job and it is invoiced straight away.',
+    );
+    await expect(invoiceService.generateForJob(JOB.id, OFFICE)).rejects.toMatchObject({
+      status: 409,
+      message: `Job #${String(JOB.jobNumber)} has no kg, and it is charged per kg. Set the kg on the job first.`,
+    });
+
+    JOB.expectedWeightKg = 1840;
+    const raised = await invoiceService.generateForJob(JOB.id, OFFICE);
+    expect(raised.length).toBeGreaterThan(0);
+  });
+
   it('refuses Raise invoice until the m² is set', async () => {
     JOB.expectedAreaM2 = null;
 
@@ -1300,5 +1386,239 @@ describe('a job with no m², priced per m² (23 Oct)', () => {
     charges = [{ ...DRIVER_CHARGE, code: 'futile-pickup', amount: '120.00' }];
 
     await expect(invoiceService.generateForJob(JOB.id, OFFICE)).resolves.toHaveLength(1);
+  });
+});
+
+/*
+ * Matt, 16 Nov: "I need to be able to manually edit invoice pricing or add
+ * charges to an invoice." Only before it is sent — then it is with the
+ * customer and in Xero — and always with a reason.
+ */
+describe('changing an unsent invoice (Matt, 16 Nov)', () => {
+  async function draft() {
+    ACCOUNT.poPolicy = 'not-required';
+    const [raised] = await invoiceService.generateForJob(JOB.id, OFFICE);
+    if (!raised) throw new Error('no invoice raised');
+    return raised.id;
+  }
+
+  it('re-prices a line at the job’s charge, and the invoice follows', async () => {
+    const id = await draft();
+
+    const changed = await invoiceService.changeLine(
+      id,
+      '0',
+      { quantity: 1, unitRate: '200.00', reason: 'Agreed discount on the phone' },
+      OFFICE,
+    );
+
+    expect(changed.lines[0]).toMatchObject({ unitRate: '200.00', amount: '200.00' });
+    expect(changed).toMatchObject({ subtotalExGst: '331.75', gst: '33.18', totalIncGst: '364.93' });
+    // The job says the same, so a later rebuild cannot undo it.
+    expect(charges.find((charge) => charge.id === 'chg1')).toMatchObject({ amount: '200.00' });
+    expect(changed.changes[0]).toMatchObject({
+      action: 'line-changed',
+      before: { amount: '220.00' },
+      after: { amount: '200.00' },
+      reason: 'Agreed discount on the phone',
+      by: 'Priya Raman',
+    });
+    expect(jobEvents[0]?.detail).toContain('Why: Agreed discount on the phone');
+  });
+
+  it('keeps the change when more charges are billed later', async () => {
+    const id = await draft();
+    await invoiceService.changeLine(
+      id,
+      '0',
+      { quantity: 1, unitRate: '200.00', reason: 'Agreed discount' },
+      OFFICE,
+    );
+
+    charges.push({ ...EXTRA_BAGS_CHARGE, source: 'office', id: 'chgLate' });
+    await invoiceService.generateForJob(JOB.id, OFFICE).catch(() => undefined);
+
+    const after = await invoiceService.get(id, OFFICE);
+    expect(after.lines.find((line) => line.description.startsWith('Service fee'))?.amount).toBe(
+      '200.00',
+    );
+  });
+
+  it('adds a charge from the price list at the customer’s price, onto this invoice and the job', async () => {
+    const id = await draft();
+
+    const changed = await invoiceService.addCharge(
+      id,
+      { code: 'recycling-bags', quantity: 2, unitRate: null, reason: 'Two more bags on site' },
+      OFFICE,
+    );
+
+    expect(changed.lines.at(-1)).toMatchObject({
+      description: 'Recycling bags',
+      quantity: 2,
+      unitRate: '30.00',
+      amount: '60.00',
+    });
+    expect(changed.subtotalExGst).toBe('411.75');
+    expect(charges.at(-1)).toMatchObject({ source: 'office', addedOnInvoiceKind: 'base' });
+  });
+
+  it('takes a typed price over the list price', async () => {
+    const id = await draft();
+    const changed = await invoiceService.addCharge(
+      id,
+      { code: 'recycling-bags', quantity: 1, unitRate: '25.00', reason: 'Matched last month' },
+      OFFICE,
+    );
+    expect(changed.lines.at(-1)).toMatchObject({ unitRate: '25.00', amount: '25.00' });
+  });
+
+  it('refuses a charge that needs approval, or one the driver reports', async () => {
+    const id = await draft();
+    for (const code of ['extra-bags', 'contamination', 'no-such-charge']) {
+      await expect(
+        invoiceService.addCharge(
+          id,
+          { code, quantity: 1, unitRate: null, reason: 'Testing' },
+          OFFICE,
+        ),
+      ).rejects.toMatchObject({ status: 422 });
+    }
+  });
+
+  it('takes a hand-added charge off again — and only that kind', async () => {
+    const id = await draft();
+    const added = await invoiceService.addCharge(
+      id,
+      { code: 'recycling-bags', quantity: 1, unitRate: null, reason: 'Added in error test' },
+      OFFICE,
+    );
+    const addedLine = String(added.lines.length - 1);
+
+    await expect(
+      invoiceService.removeLine(id, '0', { reason: 'Trying the service fee' }, OFFICE),
+    ).rejects.toMatchObject({ status: 409 });
+
+    const after = await invoiceService.removeLine(
+      id,
+      addedLine,
+      { reason: 'Added by mistake' },
+      OFFICE,
+    );
+    expect(after.lines).toHaveLength(2);
+    expect(after.subtotalExGst).toBe('351.75');
+    expect(charges.some((charge) => charge.addedOnInvoiceKind)).toBe(false);
+    expect(after.changes[0]).toMatchObject({ action: 'line-removed', reason: 'Added by mistake' });
+  });
+
+  it('refuses every change once the invoice is sent', async () => {
+    const id = await draft();
+    await invoiceService.send([id], OFFICE);
+
+    await expect(
+      invoiceService.changeLine(
+        id,
+        '0',
+        { quantity: 1, unitRate: '1.00', reason: 'Too late' },
+        OFFICE,
+      ),
+    ).rejects.toMatchObject({ status: 409 });
+    await expect(
+      invoiceService.addCharge(
+        id,
+        { code: 'recycling-bags', quantity: 1, unitRate: null, reason: 'Too late' },
+        OFFICE,
+      ),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(charges.find((charge) => charge.id === 'chg1')?.amount).toBe('220.00');
+  });
+
+  it('refuses a change that changes nothing, and is for the office only', async () => {
+    const id = await draft();
+    await expect(
+      invoiceService.changeLine(
+        id,
+        '0',
+        { quantity: 1, unitRate: '220.00', reason: 'No change' },
+        OFFICE,
+      ),
+    ).rejects.toMatchObject({ status: 422 });
+    await expect(
+      invoiceService.changeLine(
+        id,
+        '0',
+        { quantity: 1, unitRate: '1.00', reason: 'Customer' },
+        CUSTOMER,
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('keeps a hand-added charge on a futile job’s invoice, beside the fee', async () => {
+    JOB.status = 'futile';
+    charges = [
+      {
+        ...DRIVER_CHARGE,
+        id: 'fee',
+        code: 'futile-pickup',
+        amount: '120.00',
+        unitRate: '120.00',
+        source: 'driver',
+      },
+    ];
+    ACCOUNT.poPolicy = 'not-required';
+    const [raised] = await invoiceService.generateForJob(JOB.id, OFFICE);
+    if (!raised) throw new Error('no invoice raised');
+
+    const changed = await invoiceService.addCharge(
+      raised.id,
+      { code: 'recycling-bags', quantity: 1, unitRate: null, reason: 'Bags left on site' },
+      OFFICE,
+    );
+    expect(changed.lines.map((line) => line.amount)).toEqual(['120.00', '30.00']);
+  });
+
+  it('never rebuilds an invoice with typed-in lines — it would drop them', async () => {
+    const id = await draft();
+    const stored = invoices.all.find((row) => row.id === id);
+    const typed = stored?.lines[1];
+    if (!typed) throw new Error('expected a second line');
+    typed.sourceChargeId = null;
+
+    await expect(
+      invoiceService.addCharge(
+        id,
+        { code: 'recycling-bags', quantity: 1, unitRate: null, reason: 'Extra bag' },
+        OFFICE,
+      ),
+    ).rejects.toThrow(/typed in/);
+    await expect(
+      invoiceService.changeLine(
+        id,
+        '0',
+        { quantity: 1, unitRate: '200.00', reason: 'Discount' },
+        OFFICE,
+      ),
+    ).rejects.toThrow(/typed in/);
+    // The typed-in line's own price can still change, on the invoice alone.
+    const changed = await invoiceService.changeLine(
+      id,
+      '1',
+      { quantity: typed.quantity, unitRate: '1.0000', reason: 'Agreed rate' },
+      OFFICE,
+    );
+    expect(changed.lines).toHaveLength(2);
+    expect(charges).toHaveLength(2);
+  });
+
+  it('shows a customer no changes and nothing to change', async () => {
+    const id = await draft();
+    await invoiceService.changeLine(
+      id,
+      '0',
+      { quantity: 1, unitRate: '200.00', reason: 'Discount' },
+      OFFICE,
+    );
+    const seen = await invoiceService.get(id, CUSTOMER);
+    expect(seen).toMatchObject({ editable: false, changes: [] });
   });
 });

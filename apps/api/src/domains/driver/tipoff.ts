@@ -114,6 +114,14 @@ export function reconcileTipOff(input: ReconciliationInput): TipOffReconciliatio
   );
   const unweighed = input.stops.filter((stop) => !weighed.includes(stop));
 
+  /*
+   * Matt, 16 Nov: "Weighbridge (for jobs weighed by weighbridge only)". A
+   * truck that tips off carrying ONE job, not crane-weighed, has weighed that
+   * job at the weighbridge: the whole docket is its weight — measured, not a
+   * share, and it needs no m² to split by (a hook bin has none).
+   */
+  const wholeLoad = input.stops.length === 1 && unweighed.length === 1 ? unweighed[0] : undefined;
+
   const measuredKg = roundKg(weighed.reduce((sum, stop) => sum + (stop.craneScaleKg ?? 0), 0));
 
   const remainderKg = roundKg(input.totalKg - measuredKg);
@@ -132,7 +140,8 @@ export function reconcileTipOff(input: ReconciliationInput): TipOffReconciliatio
     measuredKg,
     remainderKg,
     handLoadCount: unweighed.length,
-    splittableCount: splittable.length,
+    // A whole load needs no split, so no m².
+    splittableCount: wholeLoad ? 1 : splittable.length,
     handLoadAreaM2,
   });
   // Nothing collected yet: there is no job this docket's weight could belong to.
@@ -152,7 +161,9 @@ export function reconcileTipOff(input: ReconciliationInput): TipOffReconciliatio
    * or two — and the docket is the audited figure.
    */
   const shares = new Map<string, number>();
-  if (!looksWrong && handLoadAreaM2 > 0) {
+  if (!looksWrong && wholeLoad && remainderKg > 0) {
+    shares.set(wholeLoad.jobId, remainderKg);
+  } else if (!looksWrong && handLoadAreaM2 > 0) {
     let allocated = 0;
     splittable.forEach((stop, index) => {
       const isLast = index === splittable.length - 1;
@@ -192,6 +203,7 @@ export function reconcileTipOff(input: ReconciliationInput): TipOffReconciliatio
         imputedKg: imputed,
         shareOfRemainder:
           imputed !== null && remainderKg > 0 ? imputed / remainderKg : imputed !== null ? 0 : null,
+        wholeLoad: wholeLoad !== undefined && wholeLoad.jobId === stop.jobId && imputed !== null,
       };
     }),
     openStops: (input.openStops ?? []).map((stop) => ({ ...stop })),

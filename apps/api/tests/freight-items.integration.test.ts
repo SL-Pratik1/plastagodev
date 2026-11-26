@@ -215,6 +215,7 @@ describe('set-price item prices on a rate card', () => {
           weightChargeKind: 'per-m2',
           fixedWeightCharge: null,
           itemPrices: [{ freightItemId: ids['hook-bin-10'], price: '420.00' }],
+          itemRates: [],
         },
       ],
     });
@@ -234,7 +235,7 @@ describe('set-price item prices on a rate card', () => {
     // A later schedule without the item: it is not offered from then on, and
     // the earlier schedule keeps its price for jobs dated inside it.
     await settingsRepository.issueSchedule(qaCard, '2026-06-01', [
-      { zoneId: sydney, serviceCharge: '230.00', ratePerM2: '0.17', weightChargeKind: 'per-m2', fixedWeightCharge: null, itemPrices: [] },
+      { zoneId: sydney, serviceCharge: '230.00', ratePerM2: '0.17', weightChargeKind: 'per-m2', fixedWeightCharge: null, itemPrices: [], itemRates: [] },
     ]);
     const later = await settingsRepository.resolveRate(qaCard, sydney, '2026-07-01');
     expect(await settingsRepository.itemPrice(later!.zoneRateId, ids['hook-bin-10'])).toBeNull();
@@ -261,6 +262,7 @@ describe('set-price item prices on a rate card', () => {
           weightChargeKind: 'per-m2',
           fixedWeightCharge: null,
           itemPrices: [{ freightItemId: ids['hook-bin-5'], price: '350.00' }],
+          itemRates: [],
         },
       ],
     });

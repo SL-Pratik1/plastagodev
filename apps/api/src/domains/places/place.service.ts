@@ -6,6 +6,8 @@ import {
   type LocatedPlaceWrite,
   type PinSuburb,
   type Place,
+  type PlacePage,
+  type PlacePageQuery,
   type PlaceWrite,
   type Role,
   type ZonePinApply,
@@ -129,10 +131,16 @@ export const placeService = {
 
   /* ── Administration (M6.3) ─────────────────────────────────────────────── */
 
-  /** Every suburb, archived included — the admin screen has to show both. */
+  /** Every suburb, archived included, in one list. */
   async list(caller: Caller): Promise<Place[]> {
     assertPlaceWriter(caller);
     return placeRepository.list();
+  },
+
+  /** One zone's suburbs, a page at a time — the Zones & suburbs screen (20 Nov). */
+  async page(query: PlacePageQuery, caller: Caller): Promise<PlacePage> {
+    assertPlaceWriter(caller);
+    return placeRepository.page(query);
   },
 
   async create(input: PlaceWrite, caller: Caller): Promise<Place> {
@@ -266,7 +274,8 @@ export const placeService = {
       throw AppError.validation('Some of those suburbs are not inside this circle', [
         {
           path: 'add',
-          message: 'The pin or the distance changed after the list was made — find the suburbs again',
+          message:
+            'The pin or the distance changed after the list was made — find the suburbs again',
         },
       ]);
     }

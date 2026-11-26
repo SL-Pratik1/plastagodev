@@ -48,6 +48,8 @@ const PARTS = {
   suburb: 'Kellyville',
   postcode: '2155',
   state: 'NSW',
+  latitude: -33.6931,
+  longitude: 150.9545,
 };
 
 beforeEach(() => {

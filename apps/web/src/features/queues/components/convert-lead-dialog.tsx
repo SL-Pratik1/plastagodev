@@ -7,12 +7,15 @@ import {
   CAPTURE_MODE_LABELS,
   CERTIFICATE_DELIVERIES,
   CERTIFICATE_DELIVERY_LABELS,
+  CERTIFICATE_TYPES,
+  CERTIFICATE_TYPE_LABELS,
   CertificateEmailsSchema,
   PO_POLICIES,
   PO_POLICY_LABELS,
   type AccountType,
   type CaptureMode,
   type CertificateDelivery,
+  type CertificateType,
   type PoPolicy,
   type Zone,
 } from '@plastago/shared';
@@ -75,6 +78,7 @@ const FIELDS: Record<string, { label: string; inputId: string }> = {
   accountsContactName: { label: 'Accounts contact', inputId: 'convert-contact-name' },
   accountsContactEmail: { label: 'Invoices emailed to', inputId: 'convert-contact-email' },
   receivesCertificates: { label: 'Receives certificates', inputId: 'convert-certificates' },
+  certificateType: { label: 'Certificate shows', inputId: 'convert-certificate-type' },
   certificateDelivery: {
     label: 'How certificates reach them',
     inputId: 'convert-certificate-delivery',
@@ -166,6 +170,8 @@ interface ConvertForm {
   certificateDelivery: CertificateDelivery;
   /** One box, comma-separated. */
   certificateEmails: string;
+  /** Matt, 16 Nov — m² and kg, or kg only. */
+  certificateType: CertificateType;
 }
 
 /**
@@ -247,6 +253,7 @@ export function ConvertLeadDialog({
     receivesCertificates: false,
     certificateDelivery: 'email',
     certificateEmails: '',
+    certificateType: 'm2-and-kg',
   }));
   const [errors, setErrors] = useState<Record<string, string>>({});
   /**
@@ -422,6 +429,7 @@ export function ConvertLeadDialog({
           receivesCertificates: form.receivesCertificates,
           certificateDelivery: form.certificateDelivery,
           certificateEmails,
+          certificateType: form.certificateType,
         },
       });
 
@@ -920,6 +928,30 @@ export function ConvertLeadDialog({
 
           {form.receivesCertificates && (
             <>
+              {/* Matt, 16 Nov — "2 different types of recycling certificates". */}
+              <Field
+                id="convert-certificate-type"
+                label="Certificate shows"
+                error={errors.certificateType}
+                hint="A certificate covering a pickup with no m² — a hook bin, say — shows kg only."
+              >
+                {(control) => (
+                  <Select
+                    {...control}
+                    value={form.certificateType}
+                    onChange={(event) => {
+                      set('certificateType', event.target.value as CertificateType);
+                    }}
+                  >
+                    {CERTIFICATE_TYPES.map((type) => (
+                      <option key={type} value={type}>
+                        {CERTIFICATE_TYPE_LABELS[type]}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+              </Field>
+
               {/* Matt, 2 Nov — some customers only want them in the portal. */}
               <Field
                 id="convert-certificate-delivery"

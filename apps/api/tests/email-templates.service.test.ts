@@ -18,7 +18,11 @@ const store = vi.hoisted(() => ({
       updatedAt: Date;
     }
   >(),
-  sent: [] as Array<{ to: string; subject: string; html: string }>,
+  sending: new Map<
+    string,
+    { key: string; keepCopy: boolean | null; enabled: boolean | null; updatedBy: string; updatedAt: Date }
+  >(),
+  sent: [] as Array<{ to: string; subject: string; html: string; keepCopy?: boolean }>,
   mailFails: false,
 }));
 
@@ -40,6 +44,23 @@ vi.mock('../src/domains/email-templates/email-template.repository.js', () => ({
     },
     remove: (key: string) => {
       store.rows.delete(key);
+      return Promise.resolve();
+    },
+    listSendSettings: () => Promise.resolve([...store.sending.values()]),
+    saveSendSetting: (
+      key: string,
+      change: { keepCopy?: boolean; enabled?: boolean },
+      by: { userId: string; name: string },
+    ) => {
+      const before = store.sending.get(key);
+      store.sending.set(key, {
+        key,
+        keepCopy: before?.keepCopy ?? null,
+        enabled: before?.enabled ?? null,
+        ...change,
+        updatedBy: by.name,
+        updatedAt: new Date('2026-11-16T05:00:00Z'),
+      });
       return Promise.resolve();
     },
   },
@@ -70,7 +91,9 @@ vi.mock('../src/domains/auth/auth.repository.js', () => ({
 const { emailTemplateService } =
   await import('../src/domains/email-templates/email-template.service.js');
 const { setTemplateOverrides } = await import('../src/integrations/email-templates/overrides.js');
-const { buildJobCancelledEmail } = await import('../src/integrations/notice-messages.js');
+const { setSendChoices } = await import('../src/integrations/email-templates/send-settings.js');
+const { buildInvoiceEmail, buildJobCancelledEmail } =
+  await import('../src/integrations/notice-messages.js');
 
 const ADMIN = { userId: 'admin1', name: 'Matt', roles: ['super-admin'] as Role[] };
 const OPERATIONS = { userId: 'ops1', name: 'Renee', roles: ['operations'] as Role[] };
@@ -84,12 +107,14 @@ const job = { jobNumber: 9, siteName: '12 Smith St', when: 'Thu', accountName: '
 
 beforeEach(() => {
   store.rows.clear();
+  store.sending.clear();
   store.sent = [];
   store.mailFails = false;
 });
 
 afterEach(() => {
   setTemplateOverrides(new Map());
+  setSendChoices(new Map());
 });
 
 describe('who may do what', () => {
@@ -106,7 +131,13 @@ describe('the list', () => {
   it('has every email, with its default and its tags', async () => {
     const list = await emailTemplateService.list(ADMIN);
 
-    expect(list).toHaveLength(25);
+    // 28: the monthly pickup report, and the contamination and extra-bags charge emails (16 Nov).
+    expect(list).toHaveLength(28);
+    expect(list.find((template) => template.key === 'monthly-pickup-report')).toMatchObject({
+      group: 'customers',
+      hasButton: true,
+      hasSubject: true,
+    });
     const invoice = list.find((template) => template.key === 'invoice');
     expect(invoice).toMatchObject({
       edited: false,
@@ -150,6 +181,120 @@ describe('saving an edit', () => {
     expect(reset.edited).toBe(false);
     expect(buildJobCancelledEmail('a@b.com', job).subject).toBe('Pickup cancelled — 12 Smith St');
   });
+});
+
+describe('keeping a copy (Matt, 16 Nov)', () => {
+  const invoiceNotice = {
+    accountName: 'Acme',
+    invoiceNumber: 'PGE-104312',
+    totalIncGst: '$1,650.00',
+    dueOn: null,
+    paymentTermsDays: 30,
+    poNumber: null,
+    jobNumber: 9,
+  };
+
+  it('starts where it always was: the invoice and PO request kept, the rest not', async () => {
+    const list = await emailTemplateService.list(ADMIN);
+    const byKey = new Map(list.map((template) => [template.key, template]));
+
+    expect(byKey.get('invoice')).toMatchObject({ keepCopy: true, keepCopyDefault: true });
+    expect(byKey.get('po-request')).toMatchObject({ keepCopy: true, keepCopyLocked: false });
+    expect(byKey.get('job-cancelled')).toMatchObject({ keepCopy: false, keepCopyLocked: false });
+    expect(buildJobCancelledEmail('a@b.co', job).keepCopy).toBe(false);
+    expect(buildInvoiceEmail('a@b.co', invoiceNotice).keepCopy).toBe(true);
+  });
+
+  it('is a Super Admin’s switch', async () => {
+    await expect(
+      emailTemplateService.setKeepCopy('job-cancelled', true, OPERATIONS),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(store.sending.size).toBe(0);
+  });
+
+  it('reaches the next email at once, both ways', async () => {
+    const on = await emailTemplateService.setKeepCopy('job-cancelled', true, ADMIN);
+    expect(on).toMatchObject({ key: 'job-cancelled', keepCopy: true });
+    expect(buildJobCancelledEmail('a@b.co', job).keepCopy).toBe(true);
+
+    await emailTemplateService.setKeepCopy('invoice', false, ADMIN);
+    expect(buildInvoiceEmail('a@b.co', invoiceNotice).keepCopy).toBe(false);
+  });
+
+  it('survives “Reset to default” on the wording', async () => {
+    await emailTemplateService.save('job-cancelled', CANCELLED, ADMIN);
+    await emailTemplateService.setKeepCopy('job-cancelled', true, ADMIN);
+
+    const reset = await emailTemplateService.reset('job-cancelled', ADMIN);
+
+    expect(reset).toMatchObject({ edited: false, keepCopy: true });
+    expect(buildJobCancelledEmail('a@b.co', job).keepCopy).toBe(true);
+  });
+
+  it.each(['sign-in-code', 'password-link', 'staff-invite', 'footer'] as const)(
+    'never keeps %s — it carries a one-time code or link, or is not an email',
+    async (key) => {
+      const listed = (await emailTemplateService.list(ADMIN)).find((t) => t.key === key);
+      expect(listed).toMatchObject({ keepCopy: false, keepCopyLocked: true });
+      await expect(emailTemplateService.setKeepCopy(key, true, ADMIN)).rejects.toMatchObject({
+        status: 422,
+      });
+      expect(store.sending.size).toBe(0);
+    },
+  );
+
+  it('never keeps a test, and the preview says nothing about copies', async () => {
+    await emailTemplateService.setKeepCopy('job-cancelled', true, ADMIN);
+
+    await emailTemplateService.sendTest('job-cancelled', CANCELLED, ADMIN);
+    const preview = emailTemplateService.preview('job-cancelled', CANCELLED, ADMIN);
+
+    expect(store.sent[0]?.keepCopy).toBe(false);
+    expect(Object.keys(preview).sort()).toEqual(['html', 'subject', 'text']);
+  });
+});
+
+describe('switching an email off (Matt, 16 Nov)', () => {
+  it('starts on for every email', async () => {
+    const list = await emailTemplateService.list(ADMIN);
+    expect(list.every((template) => template.enabled)).toBe(true);
+    expect(buildJobCancelledEmail('a@b.co', job).switchedOff).toBe(false);
+  });
+
+  it('is a Super Admin’s switch', async () => {
+    await expect(
+      emailTemplateService.setEnabled('job-cancelled', false, OPERATIONS),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('marks the next email switched off at once, and back on', async () => {
+    const off = await emailTemplateService.setEnabled('job-cancelled', false, ADMIN);
+    expect(off).toMatchObject({ enabled: false, enabledLocked: false });
+    expect(buildJobCancelledEmail('a@b.co', job).switchedOff).toBe(true);
+
+    await emailTemplateService.setEnabled('job-cancelled', true, ADMIN);
+    expect(buildJobCancelledEmail('a@b.co', job).switchedOff).toBe(false);
+  });
+
+  it('keeps the two switches apart', async () => {
+    await emailTemplateService.setKeepCopy('job-cancelled', true, ADMIN);
+    await emailTemplateService.setEnabled('job-cancelled', false, ADMIN);
+
+    const email = buildJobCancelledEmail('a@b.co', job);
+    expect(email).toMatchObject({ keepCopy: true, switchedOff: true });
+  });
+
+  it.each(['sign-in-code', 'user-invite', 'staff-invite', 'password-link', 'password-changed', 'account-locked', 'use-password', 'footer'] as const)(
+    'never switches off %s',
+    async (key) => {
+      const listed = (await emailTemplateService.list(ADMIN)).find((t) => t.key === key);
+      expect(listed).toMatchObject({ enabled: true, enabledLocked: true });
+      await expect(emailTemplateService.setEnabled(key, false, ADMIN)).rejects.toMatchObject({
+        status: 422,
+      });
+      expect(store.sending.size).toBe(0);
+    },
+  );
 });
 
 describe('preview and test', () => {

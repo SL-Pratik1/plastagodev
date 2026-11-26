@@ -138,6 +138,7 @@ async function main(): Promise<void> {
             receivesCertificates: false,
             certificateDelivery: 'email',
             certificateEmails: [],
+            certificateType: 'm2-and-kg',
           });
           if (status !== 'active') {
             // provision()/accountRepository.create() hardcodes 'active' — see

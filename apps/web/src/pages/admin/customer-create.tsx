@@ -8,6 +8,8 @@ import {
   CAPTURE_MODE_LABELS,
   CERTIFICATE_DELIVERIES,
   CERTIFICATE_DELIVERY_LABELS,
+  CERTIFICATE_TYPES,
+  CERTIFICATE_TYPE_LABELS,
   PO_POLICIES,
   PO_POLICY_LABELS,
   type AccountType,
@@ -184,6 +186,7 @@ export function AdminCustomerCreatePage() {
       certificateDelivery: 'email',
       // One box, comma-separated — the schema splits it into the list.
       certificateEmails: '',
+      certificateType: 'm2-and-kg',
     },
   });
 
@@ -552,6 +555,25 @@ export function AdminCustomerCreatePage() {
 
             {receivesCertificates && (
               <>
+                {/* Matt, 16 Nov — "2 different types of recycling certificates". */}
+                <Field
+                  id="cc-certificate-type"
+                  label="Certificate shows"
+                  error={errors.certificateType?.message}
+                  hint="A certificate covering a pickup with no m² — a hook bin, say — shows kg only."
+                  className="sm:col-span-2"
+                >
+                  {(aria) => (
+                    <Select {...aria} {...register('certificateType')}>
+                      {CERTIFICATE_TYPES.map((type) => (
+                        <option key={type} value={type}>
+                          {CERTIFICATE_TYPE_LABELS[type]}
+                        </option>
+                      ))}
+                    </Select>
+                  )}
+                </Field>
+
                 {/* Matt, 2 Nov — some customers only want them in the portal. */}
                 <Field
                   id="cc-certificate-delivery"

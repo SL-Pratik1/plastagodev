@@ -1,6 +1,10 @@
 import { schedulerEnabled } from '../../config/env.js';
 import { todayInSydney } from '../../lib/business-day.js';
 import { logger } from '../../lib/logger.js';
+import {
+  MONTHLY_SEND_LAST_DAY,
+  pickupReportEmailService,
+} from '../reports/pickup-report-email.service.js';
 import { notificationRepository } from './notification.repository.js';
 import { notificationService } from './notification.service.js';
 
@@ -68,6 +72,17 @@ export const SCHEDULED_TASKS: readonly ScheduledTask[] = [
     slotFor: ({ date, hour }) =>
       hour >= 15 && hour <= 20 ? `${date}T${String(hour).padStart(2, '0')}` : null,
     run: () => notificationService.runReadinessReminders(),
+  },
+  /*
+   * Last month's pickup report to the customers who have it turned on (Matt,
+   * 16 Nov) — on the 1st from 7 am, and once a day for the next six days for
+   * whatever did not go. A customer is only ever sent a month once.
+   */
+  {
+    name: 'monthly-pickup-reports',
+    slotFor: ({ date, hour }) =>
+      hour >= 7 && Number(date.slice(8, 10)) <= MONTHLY_SEND_LAST_DAY ? date : null,
+    run: () => pickupReportEmailService.runMonthly(),
   },
 ];
 

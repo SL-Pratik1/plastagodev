@@ -7,8 +7,10 @@ import type {
   InvoiceTemplateWrite,
   InvoicingSettings,
   RateCardCreate,
+  RateCardServicePricesWrite,
   RateScheduleCreate,
   ZoneCreate,
+  ZonePricesSet,
 } from '@plastago/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { queryKeys } from '@/lib/query-keys';
@@ -148,6 +150,14 @@ export function useArchiveZone() {
   return usePricingMutation((id: string) => settings.archiveZone(id));
 }
 
+/** A new zone's prices on the cards that have none for it (20 Nov). */
+export function useSetZonePrices() {
+  const { settings } = useServices();
+  return usePricingMutation((input: { id: string; prices: ZonePricesSet }) =>
+    settings.setZonePrices(input.id, input.prices),
+  );
+}
+
 export function useRestoreZone() {
   const { settings } = useServices();
   return usePricingMutation((id: string) => settings.restoreZone(id));
@@ -162,6 +172,14 @@ export function useRenameRateCard() {
   const { settings } = useServices();
   return usePricingMutation((input: { id: string; label: string }) =>
     settings.renameRateCard(input.id, { label: input.label }),
+  );
+}
+
+/** A card's own additional-charge prices (Matt, 16 Nov). */
+export function useSetRateCardServicePrices() {
+  const { settings } = useServices();
+  return usePricingMutation((input: { id: string } & RateCardServicePricesWrite) =>
+    settings.setRateCardServicePrices(input.id, { prices: input.prices }),
   );
 }
 

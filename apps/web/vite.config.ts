@@ -456,6 +456,13 @@ export function createViteConfig(surface: ActiveSurface = 'all') {
             new URL('../../packages/shared/src/index.ts', import.meta.url),
           ),
         },
+        // Its own entry point, kept out of the root so ExcelJS stays lazy (16 Nov).
+        {
+          find: /^@plastago\/shared\/pickup-volumes-workbook$/,
+          replacement: fileURLToPath(
+            new URL('../../packages/shared/src/pickup-volumes-workbook.ts', import.meta.url),
+          ),
+        },
         {
           find: /^@plastago\/ui$/,
           replacement: fileURLToPath(new URL('../../packages/ui/src/index.ts', import.meta.url)),

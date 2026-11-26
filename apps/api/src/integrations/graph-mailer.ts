@@ -53,7 +53,15 @@ export function createGraphMailer(): Mailer {
   return {
     name: 'graph',
 
-    async send({ to, subject, text, html, attachments, mailbox }: OutboundEmail): Promise<void> {
+    async send({
+      to,
+      subject,
+      text,
+      html,
+      attachments,
+      mailbox,
+      keepCopy,
+    }: OutboundEmail): Promise<void> {
       /*
        * Per message: invoices and PO requests go from the accounts mailbox,
        * everything else from the default. Graph sends AS whichever mailbox is
@@ -119,13 +127,15 @@ export function createGraphMailer(): Mailer {
                 : {}),
             },
             /*
-             * A sign-in code is not correspondence. Keeping it out of Sent Items
-             * avoids filling the mailbox with thousands of one-time codes.
+             * Each email's own "Keep a copy" switch (Matt, 16 Nov), set by the
+             * Super Admin under Settings → Email templates. A sign-in code is
+             * never kept — it is not correspondence, and a copy could be used.
              *
-             * An invoice IS correspondence: the accounts team needs to see what
-             * went out, beside the replies it prompts.
+             * Without a choice, what it always did: an invoice IS
+             * correspondence, so the accounts mailbox keeps it beside the
+             * replies it prompts; nothing else is kept.
              */
-            saveToSentItems: fromAccounts,
+            saveToSentItems: keepCopy ?? fromAccounts,
           }),
           // Longer than the 10s a bare message gets: an invoice PDF has to
           // cross the wire, and a timeout here loses a send that would have

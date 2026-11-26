@@ -1,5 +1,6 @@
 import {
   JobAreaUpdateSchema,
+  JobWeightUpdateSchema,
   JobChargeDraftSchema,
   JobCommentDraftSchema,
   JobDraftSchema,
@@ -12,10 +13,12 @@ import { validate } from '../../middleware/validate.js';
 import { jobController } from './job.controller.js';
 import {
   CancelJobBodySchema,
+  JobChargeParamsSchema,
   JobIdParamsSchema,
   ListJobsQuerySchema,
   PurchaseOrderOptionsQuerySchema,
   RescheduleJobBodySchema,
+  UnofferedItemsQuerySchema,
 } from './job.schemas.js';
 
 /**
@@ -83,7 +86,46 @@ jobRouter.get(
   asyncHandler(jobController.purchaseOrders),
 );
 
+/**
+ * The items the booking form leaves out for an account, suburb and date
+ * (23 Nov). Before `/:id`, for the same reason as the orders above.
+ */
+jobRouter.get(
+  '/unoffered-items',
+  validate({ query: UnofferedItemsQuerySchema }),
+  asyncHandler(jobController.unofferedItems),
+);
+
 jobRouter.get('/:id', validate({ params: JobIdParamsSchema }), asyncHandler(jobController.get));
+
+/** "Set kg" (Matt, 16 Nov) — for a job charged per kg, like "Set m²" below. The office. */
+jobRouter.post(
+  '/:id/weight',
+  requireRole('super-admin', 'operations', 'office-staff'),
+  validate({ params: JobIdParamsSchema, body: JobWeightUpdateSchema }),
+  asyncHandler(jobController.setWeight),
+);
+
+/**
+ * Email an approved contamination or extra-bags charge again (Matt, 16 Nov:
+ * "an option to resend … additional charge job notifications"). The office.
+ */
+jobRouter.post(
+  '/:id/charges/:chargeId/email',
+  requireRole('super-admin', 'operations', 'office-staff'),
+  validate({ params: JobChargeParamsSchema }),
+  asyncHandler(jobController.resendChargeEmail),
+);
+
+/**
+ * The job's public link (Matt, 16 Nov: "Show public job link in job card").
+ * POST rather than GET: the first ask makes the link's token.
+ */
+jobRouter.post(
+  '/:id/public-link',
+  validate({ params: JobIdParamsSchema }),
+  asyncHandler(jobController.publicLink),
+);
 
 /**
  * Cancelling and rescheduling are not office-only: a customer administrator

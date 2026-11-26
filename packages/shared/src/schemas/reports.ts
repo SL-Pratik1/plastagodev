@@ -6,7 +6,7 @@ import {
   NonEmptyStringSchema,
   ObjectIdSchema,
 } from './primitives.js';
-import { BrandIdSchema, ZoneSchema } from './party.js';
+import { BrandIdSchema, CertificateTypeSchema, ZoneSchema } from './party.js';
 
 /**
  * Reporting (M9.1–M9.3, M9.6) and diversion certificates (M9.5 · F52 · W15).
@@ -87,6 +87,8 @@ export const MonthlyVolumeReportSchema = z
 
 /** How many customers one Pickup Volumes report can be run for at once. */
 export const PICKUP_VOLUME_MAX_CUSTOMERS = 50;
+/** How many freight items one Pickup Volumes report can be narrowed to at once. */
+export const PICKUP_VOLUME_MAX_FREIGHT_ITEMS = 50;
 /**
  * How many job rows one report returns. The charts and totals always cover
  * every matching job; past this the table stops and says so, because a
@@ -98,12 +100,17 @@ export const PICKUP_VOLUME_MAX_ROWS = 5000;
  * Matt's "Monthly Pickup Volumes" — the TransVirtual export he sends today,
  * run for one customer or several at once (*"filterable by multiple
  * customers"*). Empty `accountIds` means every customer.
+ *
+ * `freightItemIds` narrows it to what was collected (Matt, 16 Nov: "The
+ * pickup volume report needs to be Freight Item selectable"). Empty means
+ * every item.
  */
 export const PickupVolumeFiltersSchema = z
   .object({
     from: IsoDateSchema,
     to: IsoDateSchema,
     accountIds: z.array(ObjectIdSchema).max(PICKUP_VOLUME_MAX_CUSTOMERS),
+    freightItemIds: z.array(ObjectIdSchema).max(PICKUP_VOLUME_MAX_FREIGHT_ITEMS).default([]),
     suburb: z.string().nullable(),
     /* A plain string, for the same bookmark reason as `ReportFiltersSchema.zoneId`. */
     zoneId: z.string().trim().max(40).nullable(),
@@ -164,6 +171,81 @@ export const PickupVolumeReportSchema = z
     totalWeightKg: z.number().int().nonnegative().nullable(),
   })
   .meta({ id: 'PickupVolumeReport' });
+
+/* ── The monthly pickup report, emailed (Matt, 16 Nov) ────────────────────── */
+
+/**
+ * "Need a way to setup monthly pickup volumes reports to be automatically
+ * emailed to customers on the 1st of the month for the previous month."
+ *
+ * Off until the office turns it on for a customer. Blank addresses means the
+ * customer's sustainability contacts; no freight items means every item.
+ */
+export const PICKUP_REPORT_MAX_EMAILS = 5;
+
+export const PickupReportEmailWriteSchema = z
+  .object({
+    enabled: z.boolean(),
+    emails: z
+      .array(z.string().trim().toLowerCase().pipe(z.email('Enter a valid email address')))
+      .max(PICKUP_REPORT_MAX_EMAILS, `Up to ${String(PICKUP_REPORT_MAX_EMAILS)} email addresses`)
+      .default([]),
+    freightItemIds: z
+      .array(ObjectIdSchema)
+      .max(PICKUP_VOLUME_MAX_FREIGHT_ITEMS, 'That is more freight items than exist')
+      .default([]),
+  })
+  .meta({ id: 'PickupReportEmailWrite' });
+export type PickupReportEmailWrite = z.infer<typeof PickupReportEmailWriteSchema>;
+
+export const PICKUP_REPORT_SEND_STATUSES = [
+  'sending',
+  'sent',
+  'skipped',
+  'failed',
+  'switched-off',
+] as const;
+export const PickupReportSendStatusSchema = z
+  .enum(PICKUP_REPORT_SEND_STATUSES)
+  .meta({ id: 'PickupReportSendStatus' });
+
+/** One send, automatic (the 1st) or pressed by the office. */
+export const PickupReportSendSchema = z
+  .object({
+    /** The month the report covers, `2026-11`. */
+    month: z.string().regex(/^\d{4}-\d{2}$/),
+    trigger: z.enum(['schedule', 'office']),
+    status: PickupReportSendStatusSchema,
+    /** Who it reached. */
+    recipients: z.array(z.string()),
+    pickups: z.number().int().nonnegative(),
+    /** Who pressed "Send now", or `null` for the automatic send. */
+    by: z.string().nullable(),
+    /** What went wrong, or why nothing was sent. */
+    note: z.string().nullable(),
+    at: IsoDateTimeSchema,
+  })
+  .meta({ id: 'PickupReportSend' });
+export type PickupReportSend = z.infer<typeof PickupReportSendSchema>;
+
+export const PickupReportEmailSchema = z
+  .object({
+    accountId: ObjectIdSchema,
+    enabled: z.boolean(),
+    /** The addresses typed in — empty means the sustainability contacts below. */
+    emails: z.array(z.string()),
+    freightItemIds: z.array(ObjectIdSchema),
+    /** This customer's Accounts contact email, if any — used when `emails` is empty. */
+    contactEmails: z.array(z.string()),
+    /** Who it will actually go to. */
+    recipients: z.array(z.string()),
+    /** Whether the email itself is switched off under Settings → Emails. */
+    switchedOff: z.boolean(),
+    /** The last few sends, newest first. */
+    sends: z.array(PickupReportSendSchema),
+  })
+  .meta({ id: 'PickupReportEmail' });
+export type PickupReportEmail = z.infer<typeof PickupReportEmailSchema>;
 
 /** M9.3 — the Sydney / Wollongong / Newcastle split. */
 export const ZoneVolumeRowSchema = z
@@ -274,6 +356,23 @@ export const CertificateWeightBasisSchema = z
   .meta({ id: 'CertificateWeightBasis' });
 export type CertificateWeightBasis = z.infer<typeof CertificateWeightBasisSchema>;
 
+/**
+ * Which scale weighed the jobs on a certificate (Matt, 16 Nov) — frozen at
+ * preparation. `both` for one covering crane-weighed and weighbridge jobs.
+ */
+export const CERTIFICATE_WEIGHING_METHODS = ['crane-scale', 'weighbridge', 'both'] as const;
+export const CertificateWeighingMethodSchema = z
+  .enum(CERTIFICATE_WEIGHING_METHODS)
+  .meta({ id: 'CertificateWeighingMethod' });
+export type CertificateWeighingMethod = z.infer<typeof CertificateWeighingMethodSchema>;
+
+/** What the method line on the document reads, by weighing method (16 Nov). */
+export const CERTIFICATE_WEIGHING_METHOD_LABELS: Record<CertificateWeighingMethod, string> = {
+  'crane-scale': 'Weighed — calibrated crane scale on collection',
+  weighbridge: 'Weighed — weighbridge, with the truck carrying this load only',
+  both: 'Weighed — calibrated crane scale on collection, and weighbridge for loads carried alone',
+};
+
 /** What the method line on the document reads. */
 export const CERTIFICATE_WEIGHT_BASIS_LABELS: Record<CertificateWeightBasis, string> = {
   weighed: 'Weighed — calibrated crane scale on collection',
@@ -329,11 +428,19 @@ export const CertificateSchema = z
      * tonnes figure was rounded to 0.1 t, which turned 1,840 kg into "1.8".
      */
     kgDiverted: z.number().int().nonnegative(),
+    /**
+     * Which of the two certificates this is (Matt, 16 Nov) — the customer's
+     * choice, or kg only when a pickup it covers has no m²; frozen at
+     * preparation. `kg-only` prints no m².
+     */
+    certificateType: CertificateTypeSchema.default('m2-and-kg'),
 
     /* ── The audit trail, frozen at preparation ─────────────────────────── */
 
     /** How the tonnage was measured. See `CertificateWeightBasisSchema`. */
     weightBasis: CertificateWeightBasisSchema,
+    /** Crane scale or weighbridge (16 Nov). Certificates from before read as crane scale. */
+    weighingMethod: CertificateWeighingMethodSchema.default('crane-scale'),
     /**
      * The weighbridge docket the load was tipped against.
      *

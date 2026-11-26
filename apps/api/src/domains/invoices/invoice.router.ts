@@ -1,3 +1,8 @@
+import {
+  InvoiceChargeAddSchema,
+  InvoiceLineChangeSchema,
+  InvoiceLineRemoveSchema,
+} from '@plastago/shared';
 import { Router } from 'express';
 import { asyncHandler } from '../../lib/async-handler.js';
 import { requireAuth, requireRole } from '../../middleware/require-auth.js';
@@ -6,6 +11,7 @@ import { invoiceController } from './invoice.controller.js';
 import {
   InvoiceIdParamsSchema,
   InvoiceIdsSchema,
+  InvoiceLineParamsSchema,
   JobIdParamsSchema,
   ListInvoicesQuerySchema,
   RecordPoSchema,
@@ -108,6 +114,32 @@ invoiceRouter.post(
   '/:id/resend',
   validate({ params: InvoiceIdParamsSchema }),
   asyncHandler(invoiceController.resend),
+);
+
+/* ── Changing an unsent invoice (Matt, 16 Nov) ───────────────────────────── */
+
+/**
+ * A line's new quantity and price, a charge from the price list, or a
+ * hand-added charge taken off again — only while the invoice is unsent, and
+ * always with a reason. The service refuses a sent one.
+ */
+invoiceRouter.patch(
+  '/:id/lines/:lineId',
+  validate({ params: InvoiceLineParamsSchema, body: InvoiceLineChangeSchema }),
+  asyncHandler(invoiceController.changeLine),
+);
+
+invoiceRouter.post(
+  '/:id/lines',
+  validate({ params: InvoiceIdParamsSchema, body: InvoiceChargeAddSchema }),
+  asyncHandler(invoiceController.addCharge),
+);
+
+/** POST, not DELETE: it carries the reason in its body. */
+invoiceRouter.post(
+  '/:id/lines/:lineId/remove',
+  validate({ params: InvoiceLineParamsSchema, body: InvoiceLineRemoveSchema }),
+  asyncHandler(invoiceController.removeLine),
 );
 
 /* ── I1 · Xero ───────────────────────────────────────────────────────────── */

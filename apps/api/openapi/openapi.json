@@ -709,6 +709,107 @@
         }
       }
     },
+    "/api/v1/driver/jobs/{jobId}/unarrive": {
+      "post": {
+        "tags": [
+          "Driver"
+        ],
+        "operationId": "unarriveJob",
+        "summary": "Undo \"Arrived\" — the job could not be done",
+        "description": "Clears the arrival and stops the on-site timer. Nothing is charged: the job leaves the driver's run and goes back to the allocator, who is notified. Replay-safe — a second send after the job has left the run succeeds without doing anything.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "jobId",
+            "schema": {
+              "$ref": "#/components/schemas/ObjectId"
+            },
+            "required": true,
+            "description": "Mongo ObjectId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Unarrive"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Arrival cleared and the job returned to the allocator"
+          },
+          "400": {
+            "description": "Malformed request or failed validation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or expired credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated but not permitted for this role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource does not exist or is not visible to this role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with current state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Failed validation — `issues[]` names the offending fields",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/driver/jobs/{jobId}/complete": {
       "post": {
         "tags": [
@@ -1398,6 +1499,197 @@
         }
       }
     },
+    "/api/v1/driver/lists": {
+      "get": {
+        "tags": [
+          "Driver"
+        ],
+        "operationId": "getDriverLists",
+        "summary": "The options the driver picks from",
+        "description": "Site hazards, risk controls, \"can't collect\" reasons and contamination types. The office edits these in Settings, so the app must load them rather than keep its own copy. Offer only `active` options; keep the rest to show what an earlier report said. Send the option `key`. A switched-off key is still accepted, so a queued report never fails; a key the list never held is refused with 422 (futile reason, contamination type).",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The lists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriverLists"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or expired credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated but not permitted for this role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/driver/vehicles": {
+      "get": {
+        "tags": [
+          "Driver"
+        ],
+        "operationId": "listDriverVehicles",
+        "summary": "Today's vehicles, for the picker",
+        "description": "The in-service fleet, by rego. Drivers choose the vehicle they are driving each day before the pre-start. One driver per vehicle per day: a vehicle another driver chose has `takenBy` set, and the picker shows \"Taken by …\" instead of offering it. `mine` marks the driver's own choice.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Today's vehicles",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriverVehicleOptions"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or expired credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated but not permitted for this role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/driver/vehicle": {
+      "post": {
+        "tags": [
+          "Driver"
+        ],
+        "operationId": "chooseDriverVehicle",
+        "summary": "Choose the vehicle for today",
+        "description": "Sets the vehicle this driver is on today; choosing again moves them to the new one. The pre-start, defects and tip-off from then on are filed against it, and `preStartCompletedAt` on the run sheet is for this vehicle — a new vehicle needs its own pre-start.\n\nNOT queued offline: the driver needs the answer before the pre-start. 409 when another driver has it today (the message names them) or it is out of service.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChooseVehicle"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The vehicle chosen for today",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriverVehicleChoice"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request or failed validation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or expired credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated but not permitted for this role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource does not exist or is not visible to this role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with current state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Failed validation — `issues[]` names the offending fields",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/driver/pre-start": {
       "post": {
         "tags": [
@@ -1405,7 +1697,7 @@
         ],
         "operationId": "submitPreStart",
         "summary": "Daily vehicle check",
-        "description": "Ten checks, the odometer and a signed declaration. Under Chain of Responsibility this is an operator obligation as much as a driver one, so it is a record kept against the vehicle rather than a box ticked for the driver's benefit — which is why any item marked `fail` becomes a defect report (see `/driver/defects`) and carries a required note.\n\nScoped to the DAY, not the run: the vehicle does not change between the morning and afternoon trips.",
+        "description": "Ten checks, the odometer and a signed declaration. Under Chain of Responsibility this is an operator obligation as much as a driver one, so it is a record kept against the vehicle rather than a box ticked for the driver's benefit — which is why any item marked `fail` becomes a defect report (see `/driver/defects`) and carries a required note.\n\nOne per driver, day and VEHICLE: it is filed against the vehicle the driver chose for `date` (see `POST /driver/vehicle`), not against `vehicleRego` in the body. 409 when the driver has no vehicle for that day.",
         "security": [
           {
             "sessionCookie": []
@@ -2141,6 +2433,96 @@
           }
         }
       }
+    },
+    "/api/v1/driver/location": {
+      "post": {
+        "tags": [
+          "Driver"
+        ],
+        "operationId": "sendLocation",
+        "summary": "Where the truck is now — every 30 seconds while a run is started",
+        "description": "Feeds the office's live driver map. Send one every 30 seconds **only while a run is started**, and never otherwise.\n\nA run is started when at least one of its stops is `in-transit`, `arrived`, `completed` or `futile`, and still under way while at least one is `booked`, `assigned`, `in-transit` or `arrived`. So sharing begins at the first \"Start driving\" of the day and ends when the last stop is done.\n\n**409** when the driver has no started run today — nothing is stored. Stop sending until a stop is started again. A 409 just after \"Start driving\" can mean that status is still queued on the phone; carry on and the next ping lands once it has synced.\n\n**Do not queue these offline.** A failed ping is dropped; the next one replaces it. A ping older than 30 minutes is refused with 422. **429** above 12 a minute.\n\nPositions are deleted 7 days after they were recorded.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LocationPing"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Position recorded"
+          },
+          "400": {
+            "description": "Malformed request or failed validation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or expired credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated but not permitted for this role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with current state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Failed validation — `issues[]` names the offending fields",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2187,6 +2569,9 @@
           "code": {
             "type": "string",
             "pattern": "^\\d{6}$"
+          },
+          "trustDevice": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -2288,6 +2673,31 @@
           "in-transit",
           "arrived",
           "completed"
+        ]
+      },
+      "Unarrive": {
+        "$ref": "#/components/schemas/DriverActionEnvelope"
+      },
+      "DriverActionEnvelope": {
+        "type": "object",
+        "properties": {
+          "occurredAt": {
+            "$ref": "#/components/schemas/IsoDateTime"
+          },
+          "position": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GeoFix"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "occurredAt",
+          "position"
         ]
       },
       "Completion": {
@@ -2469,16 +2879,8 @@
       },
       "ExceptionReason": {
         "type": "string",
-        "enum": [
-          "site-not-ready",
-          "access-blocked",
-          "crane-unavailable",
-          "nobody-on-site",
-          "site-closed",
-          "weather",
-          "customer-request",
-          "other"
-        ]
+        "minLength": 1,
+        "maxLength": 60
       },
       "ContaminationReport": {
         "type": "object",
@@ -2525,14 +2927,8 @@
       },
       "ContaminationType": {
         "type": "string",
-        "enum": [
-          "timber",
-          "insulation",
-          "metal",
-          "general-waste",
-          "wet-board",
-          "other"
-        ]
+        "minLength": 1,
+        "maxLength": 60
       },
       "ContaminationExtent": {
         "type": "string",
@@ -2540,6 +2936,17 @@
           "light",
           "moderate",
           "heavy"
+        ]
+      },
+      "ChooseVehicle": {
+        "type": "object",
+        "properties": {
+          "vehicleId": {
+            "$ref": "#/components/schemas/ObjectId"
+          }
+        },
+        "required": [
+          "vehicleId"
         ]
       },
       "PreStartSubmission": {
@@ -2844,6 +3251,49 @@
           "body"
         ]
       },
+      "LocationPing": {
+        "type": "object",
+        "properties": {
+          "occurredAt": {
+            "$ref": "#/components/schemas/IsoDateTime"
+          },
+          "position": {
+            "type": "object",
+            "properties": {
+              "latitude": {
+                "type": "number",
+                "minimum": -90,
+                "maximum": 90
+              },
+              "longitude": {
+                "type": "number",
+                "minimum": -180,
+                "maximum": 180
+              },
+              "accuracyMetres": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "latitude",
+              "longitude",
+              "accuracyMetres"
+            ]
+          }
+        },
+        "required": [
+          "occurredAt",
+          "position"
+        ]
+      },
       "Liveness": {
         "type": "object",
         "properties": {
@@ -2975,6 +3425,13 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "purpose": {
+            "type": "string",
+            "enum": [
+              "sign-in",
+              "second-factor"
             ]
           }
         },
@@ -3182,6 +3639,17 @@
             "type": "string",
             "minLength": 1
           },
+          "vehicleId": {
+            "default": null,
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ObjectId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "vehicleRego": {
             "type": [
               "string",
@@ -3193,6 +3661,10 @@
               "string",
               "null"
             ]
+          },
+          "vehicleChosen": {
+            "default": false,
+            "type": "boolean"
           },
           "runs": {
             "type": "array",
@@ -3221,8 +3693,10 @@
           "date",
           "driverId",
           "driverName",
+          "vehicleId",
           "vehicleRego",
           "vehicleLabel",
+          "vehicleChosen",
           "runs",
           "stops",
           "preStartCompletedAt"
@@ -3374,6 +3848,17 @@
               }
             ]
           },
+          "freightItemName": {
+            "type": "string"
+          },
+          "itemQuantity": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "setPriceItem": {
+            "type": "boolean"
+          },
           "loadType": {
             "$ref": "#/components/schemas/LoadType"
           },
@@ -3434,6 +3919,9 @@
           "expectedAreaM2",
           "bagCount",
           "collectedBagCount",
+          "freightItemName",
+          "itemQuantity",
+          "setPriceItem",
           "loadType",
           "capturesWeight",
           "poNumber",
@@ -3552,6 +4040,17 @@
                 "type": "null"
               }
             ]
+          },
+          "freightItemName": {
+            "type": "string"
+          },
+          "itemQuantity": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "setPriceItem": {
+            "type": "boolean"
           },
           "loadType": {
             "$ref": "#/components/schemas/LoadType"
@@ -3800,6 +4299,9 @@
           "expectedAreaM2",
           "bagCount",
           "collectedBagCount",
+          "freightItemName",
+          "itemQuantity",
+          "setPriceItem",
           "loadType",
           "capturesWeight",
           "poNumber",
@@ -4056,6 +4558,155 @@
         ],
         "additionalProperties": false
       },
+      "DriverLists": {
+        "type": "object",
+        "properties": {
+          "siteHazards": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DriverListOption"
+            }
+          },
+          "riskControls": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DriverListOption"
+            }
+          },
+          "cantCollectReasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DriverListOption"
+            }
+          },
+          "contaminationTypes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DriverListOption"
+            }
+          }
+        },
+        "required": [
+          "siteHazards",
+          "riskControls",
+          "cantCollectReasons",
+          "contaminationTypes"
+        ],
+        "additionalProperties": false
+      },
+      "DriverListOption": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "minLength": 1
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "active": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "active"
+        ],
+        "additionalProperties": false
+      },
+      "DriverVehicleOptions": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "$ref": "#/components/schemas/IsoDate"
+          },
+          "vehicles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DriverVehicleOption"
+            }
+          }
+        },
+        "required": [
+          "date",
+          "vehicles"
+        ],
+        "additionalProperties": false
+      },
+      "DriverVehicleOption": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ObjectId"
+          },
+          "rego": {
+            "type": "string",
+            "minLength": 1
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "type": {
+            "$ref": "#/components/schemas/VehicleType"
+          },
+          "takenBy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mine": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "rego",
+          "label",
+          "type",
+          "takenBy",
+          "mine"
+        ],
+        "additionalProperties": false
+      },
+      "VehicleType": {
+        "type": "string",
+        "enum": [
+          "crane-truck",
+          "hooklift",
+          "ute",
+          "tipper"
+        ]
+      },
+      "DriverVehicleChoice": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "$ref": "#/components/schemas/IsoDate"
+          },
+          "vehicleId": {
+            "$ref": "#/components/schemas/ObjectId"
+          },
+          "rego": {
+            "type": "string",
+            "minLength": 1
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "date",
+          "vehicleId",
+          "rego",
+          "label"
+        ],
+        "additionalProperties": false
+      },
       "TipOffReconciliation": {
         "type": "object",
         "properties": {
@@ -4154,6 +4805,9 @@
                       "type": "null"
                     }
                   ]
+                },
+                "wholeLoad": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -4165,6 +4819,32 @@
                 "measuredKg",
                 "imputedKg",
                 "shareOfRemainder"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "openStops": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "jobId": {
+                  "$ref": "#/components/schemas/ObjectId"
+                },
+                "jobNumber": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "siteName": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "jobId",
+                "jobNumber",
+                "siteName"
               ],
               "additionalProperties": false
             }

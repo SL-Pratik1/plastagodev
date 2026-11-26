@@ -1,5 +1,13 @@
+import {
+  CHARGE_CODES,
+  type ChargeCode,
+  type Invoice,
+  type InvoiceChangeAction,
+  type InvoiceChargeAdd,
+  type InvoiceLineChange,
+  type InvoiceLineRemove,
+} from '@plastago/shared';
 import type {
-  Invoice,
   InvoiceDownload,
   InvoiceDownloads,
   InvoiceKind,
@@ -13,7 +21,7 @@ import type {
 import { AppError } from '../../lib/app-error.js';
 import { getStorage } from '../../integrations/storage.js';
 import { logger } from '../../lib/logger.js';
-import { centsToMoney, moneyToCents } from '../../lib/money.js';
+import { applyRate, centsToMoney, moneyToCents } from '../../lib/money.js';
 import { withTransaction } from '../../lib/transaction.js';
 import { buildInvoiceEmail } from '../../integrations/notice-messages.js';
 import { accountRepository } from '../accounts/account.repository.js';
@@ -28,6 +36,7 @@ import {
   setInvoiceStatus,
 } from '../jobs/job.repository.js';
 import { REQUIRED_PHOTOS } from '../jobs/photo-protocol.js';
+import { pricingService } from '../settings/pricing.service.js';
 import { settingsRepository } from '../settings/settings.repository.js';
 import { invoiceRenderService } from './invoice-render.service.js';
 import { xeroService } from '../xero/xero.service.js';
@@ -167,12 +176,27 @@ export const invoiceService = {
     // what somebody pays.
     if (!invoice) throw AppError.notFound('No such invoice');
 
-    // The office's question ("did it reach them?"), not the customer's.
-    if (isCustomer(caller)) return invoice;
+    // The office's question ("did it reach them?"), not the customer's — and
+    // nothing a customer can change, nor the office's reasons (16 Nov).
+    if (isCustomer(caller)) {
+      return {
+        ...invoice,
+        editable: false,
+        // How it went into OUR books is the office's business (25 Nov).
+        xeroSentAs: null,
+        xeroSentAsReason: null,
+        changes: [],
+        lines: invoice.lines.map((line) => ({ ...line, removable: false })),
+      };
+    }
 
-    const emails = await notificationRepository.sendsForInvoice(invoice.id, INVOICE_EMAIL_EVENT);
+    const [emails, changes] = await Promise.all([
+      notificationRepository.sendsForInvoice(invoice.id, INVOICE_EMAIL_EVENT),
+      invoiceRepository.changesFor(invoice.id),
+    ]);
     return {
       ...invoice,
+      changes,
       emails: emails.map((email) => ({
         to: email.toMasked,
         at: email.sentAt.toISOString(),
@@ -180,6 +204,220 @@ export const invoiceService = {
         detail: email.detail,
       })),
     };
+  },
+
+  /**
+   * Change one line's quantity and price on an UNSENT invoice (Matt, 16 Nov:
+   * "I need to be able to manually edit invoice pricing or add charges to an
+   * invoice").
+   *
+   * ── Why the change is made to the JOB's charge ────────────────────────────
+   * An unsent invoice is rebuilt from its job's charges whenever more of them
+   * are billed — so a figure typed onto the line alone would be undone by the
+   * next approval. The charge is re-priced and the invoice rebuilt from it:
+   * the job page, the reports, the Xero codes and the invoice all say one
+   * thing. A line with no job behind it (an imported invoice) is changed on
+   * the invoice alone.
+   *
+   * Sent invoices are refused: they are with the customer and in Xero.
+   */
+  async changeLine(
+    invoiceId: string,
+    lineId: string,
+    input: InvoiceLineChange,
+    caller: Caller,
+  ): Promise<Invoice> {
+    assertFinance(caller);
+    const invoice = await editableInvoice(invoiceId, caller);
+    const line = await invoiceRepository.findLine(invoiceId, lineId);
+    if (!line) throw AppError.notFound('That line is not on this invoice — reload and try again');
+
+    const before = { quantity: line.quantity, unitRate: line.unitRate, amount: line.amount };
+    const after = {
+      quantity: input.quantity,
+      unitRate: input.unitRate,
+      amount: centsToMoney(applyRate(input.unitRate, input.quantity)),
+    };
+    if (before.quantity === after.quantity && Number(before.unitRate) === Number(after.unitRate)) {
+      throw AppError.validation('Nothing has changed', [
+        { path: 'unitRate', message: 'Change the price or the quantity, or cancel' },
+      ]);
+    }
+
+    if (line.sourceChargeId && invoice.jobId) {
+      await assertBuiltFromCharges(invoice);
+      const previous = await jobRepository.repriceCharge(line.sourceChargeId, after);
+      if (!previous) {
+        throw AppError.conflict(
+          'The charge behind that line no longer exists — reload and try again',
+        );
+      }
+      try {
+        await rebillInvoice(invoice, caller);
+      } catch (error) {
+        // Never leave the job saying one thing and the invoice another.
+        await jobRepository.repriceCharge(line.sourceChargeId, previous);
+        throw error;
+      }
+    } else if (!(await invoiceRepository.repriceLooseLine(invoiceId, lineId, after))) {
+      throw sentWhileChanging();
+    }
+
+    await recordChange(invoice, caller, {
+      action: 'line-changed',
+      description: line.description,
+      before,
+      after,
+      reason: input.reason,
+    });
+    log.info({ invoiceId, lineId, before, after, by: caller.name }, 'invoice line changed');
+    return this.get(invoiceId, caller);
+  },
+
+  /**
+   * Add a charge from the price list to an UNSENT invoice (Matt, 16 Nov).
+   *
+   * It becomes a charge on the job — so it shows there, reaches the reports
+   * and carries its Xero codes — marked as added on this kind of invoice, so
+   * billing keeps it here (even on a futile job, which otherwise bills only
+   * its fee). The price is this customer's own unless one is typed.
+   *
+   * Charges that need approval are not added here: they go to Approvals, as
+   * when anybody else raises one. Contamination and a futile pickup come from
+   * the driver's report.
+   */
+  async addCharge(invoiceId: string, input: InvoiceChargeAdd, caller: Caller): Promise<Invoice> {
+    assertFinance(caller);
+    const invoice = await editableInvoice(invoiceId, caller);
+    if (!invoice.jobId) {
+      throw AppError.validation('This invoice has no job behind it, so a charge cannot be added', [
+        { path: 'code', message: 'Add the charge on the job instead' },
+      ]);
+    }
+    await assertBuiltFromCharges(invoice);
+
+    const service = (CHARGE_CODES as readonly string[]).includes(input.code)
+      ? await settingsRepository.findAdditionalService(input.code)
+      : null;
+    if (!service || service.systemGenerated || DRIVER_REPORTED.has(input.code)) {
+      throw AppError.validation('That charge cannot be added to an invoice', [
+        { path: 'code', message: 'Choose a charge from the list' },
+      ]);
+    }
+    if (service.requiresApproval) {
+      throw AppError.validation(`${service.label} needs approval first`, [
+        {
+          path: 'code',
+          message: 'Add it on the job — it is billed once it is approved',
+        },
+      ]);
+    }
+
+    // A percentage is a share of the invoice: one of it, whatever was typed.
+    const quantity = service.kind === 'percentage' ? 1 : input.quantity;
+    let unitRate: string;
+    let amount: string;
+    if (input.unitRate !== null) {
+      unitRate = input.unitRate;
+      amount = centsToMoney(applyRate(unitRate, quantity));
+    } else {
+      const priced = await pricingService.priceAdditionalService(input.code, {
+        quantity,
+        baseAmount: invoice.subtotalExGst,
+        jobId: invoice.jobId,
+      });
+      amount = priced.amountExGst;
+      unitRate = centsToMoney(Math.round(moneyToCents(amount) / quantity));
+    }
+
+    const chargeId = await jobRepository.addOfficeCharge({
+      jobId: invoice.jobId,
+      code: input.code as ChargeCode,
+      description: service.label,
+      quantity,
+      unitRate,
+      amount,
+      // The office is billing it, on purpose, to this invoice — nothing to approve.
+      approvalState: 'not-required',
+      raisedBy: caller.name,
+      note: input.reason,
+      addedOnInvoiceKind: invoice.kind,
+    });
+    try {
+      await rebillInvoice(invoice, caller);
+    } catch (error) {
+      await jobRepository.deleteAddedOnInvoice(chargeId);
+      throw error;
+    }
+
+    await recordChange(invoice, caller, {
+      action: 'charge-added',
+      description: service.label,
+      before: null,
+      after: { quantity, unitRate, amount },
+      reason: input.reason,
+    });
+    log.info({ invoiceId, code: input.code, amount, by: caller.name }, 'charge added to invoice');
+    return this.get(invoiceId, caller);
+  },
+
+  /**
+   * Take a hand-added charge off an UNSENT invoice again (16 Nov) — and off the
+   * job. Only those: any other line came from the job, and removing it would
+   * leave its charge looking unbilled, to be billed a second time. Those are
+   * re-priced instead.
+   */
+  async removeLine(
+    invoiceId: string,
+    lineId: string,
+    input: InvoiceLineRemove,
+    caller: Caller,
+  ): Promise<Invoice> {
+    assertFinance(caller);
+    const invoice = await editableInvoice(invoiceId, caller);
+    const line = await invoiceRepository.findLine(invoiceId, lineId);
+    if (!line) throw AppError.notFound('That line is not on this invoice — reload and try again');
+    if (!line.sourceChargeId || !(await jobRepository.isAddedOnInvoice(line.sourceChargeId))) {
+      throw AppError.conflict(
+        'Only a charge added on this invoice can be taken off. Change this line’s price instead.',
+      );
+    }
+    if (invoice.lines.length <= 1) {
+      throw AppError.conflict('An invoice needs at least one line');
+    }
+    await assertBuiltFromCharges(invoice);
+
+    const removed = await jobRepository.deleteAddedOnInvoice(line.sourceChargeId);
+    if (!removed) throw AppError.conflict('That charge has already gone — reload the invoice');
+    try {
+      await rebillInvoice(invoice, caller);
+    } catch (error) {
+      // Put it back exactly as it was.
+      await jobRepository.addOfficeCharge({
+        jobId: invoice.jobId ?? '',
+        code: removed.code,
+        description: line.description,
+        quantity: line.quantity,
+        unitRate: line.unitRate,
+        amount: line.amount,
+        approvalState: 'not-required',
+        raisedBy: removed.raisedBy ?? caller.name,
+        note: removed.note,
+        addedOnInvoiceKind: invoice.kind,
+      });
+      throw error;
+    }
+
+    const before = { quantity: line.quantity, unitRate: line.unitRate, amount: line.amount };
+    await recordChange(invoice, caller, {
+      action: 'line-removed',
+      description: line.description,
+      before,
+      after: null,
+      reason: input.reason,
+    });
+    log.info({ invoiceId, lineId, by: caller.name }, 'hand-added charge taken off an invoice');
+    return this.get(invoiceId, caller);
   },
 
   /**
@@ -215,12 +453,15 @@ export const invoiceService = {
       const evidence = await completionEvidence(jobId);
       // Priced per m² with no m² — its purchase order had none (23 Oct).
       const missingArea = lacksArea(job);
+      // Charged per kg with no kg (16 Nov) — held the same way.
+      const missingKg = lacksWeight(job);
       outcome.held = [
         ...REQUIRED_PHOTOS.filter(
           (slot) => slot.required && !evidence.uploadedSlots.includes(slot.key),
         ).map((slot) => `the ${slot.label.toLowerCase()} photo`),
         ...(evidence.weightsRecorded ? [] : ['what was collected']),
         ...(missingArea ? ['its m²'] : []),
+        ...(missingKg ? ['its kg'] : []),
       ];
 
       if (outcome.held.length > 0) {
@@ -231,7 +472,9 @@ export const invoiceService = {
           body:
             missingArea && outcome.held.length === 1
               ? 'It has no m², and this customer is charged per m². Set the m² on the job and it is invoiced straight away.'
-              : `It was completed without ${listOf(outcome.held)}. ${missingArea ? 'Set the m² on the job, then check' : 'Check'} the job and use Raise invoice.`,
+              : missingKg && outcome.held.length === 1
+                ? 'It has no kg, and it is charged per kg. Set the kg on the job and it is invoiced straight away.'
+                : `It was completed without ${listOf(outcome.held)}. ${missingArea ? 'Set the m² on the job, then check' : missingKg ? 'Set the kg on the job, then check' : 'Check'} the job and use Raise invoice.`,
           href: `/admin/jobs/${jobId}`,
           subjectKey: `auto-invoice-held:${jobId}`,
           jobId,
@@ -763,6 +1006,15 @@ interface BillingOutcome {
  * customer was under-billed and nothing said so. A futile job is exempt; it
  * bills only the attendance fee.
  */
+/** Charged per kg with no kg (Matt, 16 Nov) — held, like a per-m² job with no m². */
+function lacksWeight(job: BillableJob): boolean {
+  return (
+    job.status !== 'futile' &&
+    job.weightPriced &&
+    (job.expectedWeightKg === null || job.expectedWeightKg <= 0)
+  );
+}
+
 function lacksArea(job: BillableJob): boolean {
   return (
     job.status !== 'futile' &&
@@ -775,6 +1027,11 @@ async function billJob(job: BillableJob): Promise<BillingOutcome> {
   if (lacksArea(job)) {
     throw AppError.conflict(
       `Job #${String(job.jobNumber)} has no m², and this customer is charged per m². Set the m² on the job first.`,
+    );
+  }
+  if (lacksWeight(job)) {
+    throw AppError.conflict(
+      `Job #${String(job.jobNumber)} has no kg, and it is charged per kg. Set the kg on the job first.`,
     );
   }
 
@@ -795,8 +1052,16 @@ async function billJob(job: BillableJob): Promise<BillingOutcome> {
    * fee — $930 billed for a truck turned away at the gate, with the rebooked
    * job then billing the full price again. A waived fee leaves nothing to bill.
    */
+  /*
+   * …and anything the office added by hand on the invoice itself (16 Nov):
+   * that was a deliberate decision to bill it, futile or not.
+   */
   const billable =
-    job.status === 'futile' ? charges.filter((charge) => charge.code === FUTILE_FEE_CODE) : charges;
+    job.status === 'futile'
+      ? charges.filter(
+          (charge) => charge.code === FUTILE_FEE_CODE || charge.addedOnInvoiceKind !== null,
+        )
+      : charges;
 
   const requiresPo = account.poPolicy === 'required-before-invoice';
   const split = requiresPo && settings.invoicing.splitAdditionalCharges;
@@ -826,8 +1091,10 @@ async function billJob(job: BillableJob): Promise<BillingOutcome> {
      * area, the bags, anything the office added. `driver` charges are the
      * exceptions raised on site, and those are what need a second PO.
      */
+    // A charge added by hand on an invoice stays on that kind of invoice (16 Nov).
     const preferred: InvoiceKind =
-      split && charge.source === 'driver' ? 'additional-charges' : 'base';
+      charge.addedOnInvoiceKind ??
+      (split && charge.source === 'driver' ? 'additional-charges' : 'base');
     // The base invoice is already with the customer: a later charge goes on a second one.
     const kind: InvoiceKind =
       preferred === 'base' && hasGoneOut('base') ? 'additional-charges' : preferred;
@@ -1170,6 +1437,120 @@ async function deliverInvoices(
   await pushInvoicesToXero(ids, caller);
 
   return { changed, emails };
+}
+
+/* ── Changing an unsent invoice (Matt, 16 Nov) ───────────────────────────── */
+
+/** Charges that come from the driver's report, with its photos — never added by hand. */
+const DRIVER_REPORTED: ReadonlySet<string> = new Set(['contamination', 'futile-pickup']);
+
+/** The invoice, if its lines may still change — unsent, so with neither the customer nor Xero. */
+async function editableInvoice(id: string, caller: Caller): Promise<Invoice> {
+  const invoice = await invoiceRepository.findById(id, scopeFor(caller));
+  if (!invoice) throw AppError.notFound('No such invoice');
+  if (!invoice.editable) {
+    throw AppError.conflict(
+      'This invoice has been sent — it is with the customer and in Xero, so its lines cannot be changed here',
+    );
+  }
+  return invoice;
+}
+
+/**
+ * Adding, removing or re-pricing a job charge rebuilds the invoice from the
+ * job's charges — which would silently drop any line typed in by hand (an
+ * imported or demo invoice). Refuse instead; its prices can still be changed.
+ */
+async function assertBuiltFromCharges(invoice: Invoice): Promise<void> {
+  if (await invoiceRepository.hasLinesWithoutCharges(invoice.id)) {
+    throw AppError.conflict(
+      'Some lines on this invoice were typed in, not built from the job, so charges cannot be added or taken off here. Its lines’ prices can still be changed.',
+    );
+  }
+}
+
+function sentWhileChanging(): AppError {
+  return AppError.conflict(
+    'The invoice was sent while you were changing it, so nothing was changed. Reload it.',
+  );
+}
+
+/**
+ * Rebuilds an unsent invoice from its job's charges, after one of them
+ * changed — the same billing that runs on approval. Throws, so the caller can
+ * undo the charge, if the invoice went out in the meantime or could not be
+ * brought up to date.
+ */
+async function rebillInvoice(invoice: Invoice, caller: Caller): Promise<void> {
+  if (!invoice.jobId) return;
+  const job = await jobRepository.findById(invoice.jobId, {
+    accountId: null,
+    bookedByUserId: null,
+    driverId: null,
+  });
+  if (!job) throw AppError.notFound('The job behind this invoice no longer exists');
+
+  const outcome = await billJob(job);
+  const fresh = await invoiceRepository.findById(invoice.id, scopeFor(caller));
+  if (!fresh || !UNSENT_STATUSES.includes(fresh.status)) throw sentWhileChanging();
+  if (outcome.blocked.length > 0 && !outcome.invoices.some((raised) => raised.id === invoice.id)) {
+    throw AppError.conflict(outcome.blocked.join(' '));
+  }
+}
+
+/** "2 × $30.00 = $60.00" — a rate keeps its four places when it has them. */
+function figuresText(figures: { quantity: number; unitRate: string; amount: string }): string {
+  const rate = Number(figures.unitRate);
+  const shownRate = Number.isInteger(Math.round(rate * 10_000) / 100)
+    ? rate.toFixed(2)
+    : String(rate);
+  return `${figures.quantity.toLocaleString('en-AU')} × ${shownRate} = ${Number(figures.amount).toFixed(2)}`;
+}
+
+/**
+ * Writes the change to the invoice's trail and to its job's timeline: who,
+ * what, from what to what, and why.
+ */
+async function recordChange(
+  invoice: Invoice,
+  caller: Caller,
+  change: {
+    action: InvoiceChangeAction;
+    description: string;
+    before: { quantity: number; unitRate: string; amount: string } | null;
+    after: { quantity: number; unitRate: string; amount: string } | null;
+    reason: string;
+  },
+): Promise<void> {
+  await invoiceRepository.recordChange({
+    invoiceId: invoice.id,
+    jobId: invoice.jobId,
+    ...change,
+    byId: caller.userId,
+    by: caller.name,
+  });
+
+  if (!invoice.jobId) return;
+  const what =
+    change.action === 'line-changed' && change.before && change.after
+      ? `${change.description}: ${figuresText(change.before)} → ${figuresText(change.after)}`
+      : change.action === 'charge-added' && change.after
+        ? `${change.description} added: ${figuresText(change.after)}`
+        : `${change.description} taken off`;
+  await jobRepository
+    .appendEvent({
+      jobId: invoice.jobId,
+      label: 'Invoice changed',
+      actor: caller.name,
+      detail: `Invoice ${String(invoice.invoiceNumber)} — ${what}. Why: ${change.reason}`,
+    })
+    .catch((error: unknown) => {
+      // The trail on the invoice is written; a missing timeline line must not undo the change.
+      log.warn(
+        { err: error, invoiceId: invoice.id },
+        'could not note the invoice change on the job',
+      );
+    });
 }
 
 /* ── Xero (I1 · M7.8) ────────────────────────────────────────────────────── */

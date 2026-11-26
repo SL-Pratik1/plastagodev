@@ -18,6 +18,12 @@ export const ListUsersQuerySchema = z
     q: z.string().trim().max(120).optional(),
     /** The MAIN role, not the array — see the note in the repository. */
     role: RoleSchema.optional(),
+    /**
+     * Office and drivers, or the customers' own people (Matt, 16 Nov:
+     * "Customer users and staff users on separate tabs"). Decided by the main
+     * role, like `role`. None means everybody.
+     */
+    scope: z.enum(['staff', 'customers']).optional(),
     status: UserStatusSchema.optional(),
     brandId: BrandIdSchema.optional(),
     account: ObjectIdSchema.optional(),

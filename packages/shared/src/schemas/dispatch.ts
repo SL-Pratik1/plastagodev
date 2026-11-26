@@ -482,6 +482,81 @@ export const MapPinSchema = z
   })
   .meta({ id: 'MapPin' });
 
+/* ── Live driver map (25 Nov) ───────────────────────────────────────────── */
+
+/** A driver with nothing in for this long is greyed out on the live map. */
+export const LIVE_DRIVER_STALE_AFTER_SECONDS = 5 * 60;
+
+/** Positions are deleted this many days after they were recorded. */
+export const DRIVER_LOCATION_RETENTION_DAYS = 7;
+
+/** One point on a driver's route. */
+export const LiveRoutePointSchema = z
+  .object({
+    latitude: z.number(),
+    longitude: z.number(),
+    /** When the phone took the fix. */
+    recordedAt: IsoDateTimeSchema,
+  })
+  .meta({ id: 'LiveRoutePoint' });
+
+/**
+ * One driver on the live map: where they are, what they are driving and the
+ * way they came today.
+ */
+export const LiveDriverSchema = z
+  .object({
+    driverId: ObjectIdSchema,
+    driverName: NonEmptyStringSchema,
+    mobile: z.string().nullable(),
+    /** The truck they chose today, else the one paired with them. */
+    vehicleLabel: z.string().nullable(),
+    vehicleRego: z.string().nullable(),
+    /** The run the last position was sent from. */
+    runId: ObjectIdSchema.nullable(),
+    runName: z.string().nullable(),
+    /**
+     * When the server last HEARD from this driver today — what "last seen" and
+     * the greying go by. Null when nothing has come in today.
+     */
+    lastSeenAt: IsoDateTimeSchema.nullable(),
+    /** The newest fix today. Null when nothing has come in today. */
+    position: z
+      .object({
+        latitude: z.number(),
+        longitude: z.number(),
+        accuracyMetres: z.number().nonnegative().nullable(),
+        recordedAt: IsoDateTimeSchema,
+      })
+      .nullable(),
+    /**
+     * Today's route, oldest first — thinned: a truck parked on site for forty
+     * minutes is one point, not eighty, and a fix too rough to trust is left out.
+     */
+    route: z.array(LiveRoutePointSchema),
+  })
+  .meta({ id: 'LiveDriver' });
+
+/** The live driver map — every driver, today. */
+export const LiveDriverMapSchema = z
+  .object({
+    /** Today in Sydney — the day the routes cover. */
+    date: IsoDateSchema,
+    /**
+     * The server's clock when it answered, so a browser with a wrong clock still
+     * greys drivers out at the right time.
+     */
+    serverTime: IsoDateTimeSchema,
+    staleAfterSeconds: z.number().int().positive(),
+    /** Drivers seen today first (most recent first), then the rest by name. */
+    drivers: z.array(LiveDriverSchema),
+  })
+  .meta({ id: 'LiveDriverMap' });
+
+export type LiveRoutePoint = z.infer<typeof LiveRoutePointSchema>;
+export type LiveDriver = z.infer<typeof LiveDriverSchema>;
+export type LiveDriverMap = z.infer<typeof LiveDriverMapSchema>;
+
 export type Driver = z.infer<typeof DriverSchema>;
 export type RunStopSummary = z.infer<typeof RunStopSummarySchema>;
 export type RunTipOff = z.infer<typeof RunTipOffSchema>;

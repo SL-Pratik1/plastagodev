@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const store = vi.hoisted(() => ({
   rows: new Map<string, { key: string; body: string; updatedBy: string; updatedAt: Date }>(),
+  off: new Set<string>(),
   sent: [] as Array<{ to: string; body: string }>,
   smsFails: false,
   mobile: '0412345678' as string | null,
@@ -22,6 +23,12 @@ vi.mock('../src/domains/sms-templates/sms-template.repository.js', () => ({
     },
     remove: (key: string) => {
       store.rows.delete(key);
+      return Promise.resolve();
+    },
+    listSwitchedOff: () => Promise.resolve([...store.off]),
+    saveEnabled: (key: string, enabled: boolean) => {
+      if (enabled) store.off.delete(key);
+      else store.off.add(key);
       return Promise.resolve();
     },
   },
@@ -51,6 +58,7 @@ vi.mock('../src/domains/auth/auth.repository.js', () => ({
 
 const { smsTemplateService } = await import('../src/domains/sms-templates/sms-template.service.js');
 const { setSmsTemplateOverrides } = await import('../src/integrations/sms-templates/overrides.js');
+const { setSmsSwitchedOff } = await import('../src/integrations/sms-templates/send-settings.js');
 const { buildJobCancelledSms } = await import('../src/integrations/notice-messages.js');
 
 const ADMIN = { userId: 'admin1', name: 'Matt', roles: ['super-admin'] as Role[] };
@@ -61,6 +69,7 @@ const job = { jobNumber: 9, siteName: '12 Smith St', when: 'Thu', accountName: '
 
 beforeEach(() => {
   store.rows.clear();
+  store.off.clear();
   store.sent = [];
   store.smsFails = false;
   store.mobile = '0412345678';
@@ -68,6 +77,7 @@ beforeEach(() => {
 
 afterEach(() => {
   setSmsTemplateOverrides(new Map());
+  setSmsSwitchedOff(new Set());
 });
 
 describe('who may do what', () => {
@@ -138,6 +148,44 @@ describe('saving an edit', () => {
     expect(buildJobCancelledSms('0412345678', job).body).toBe(
       'PlastaGo: the pickup at 12 Smith St (job #9) has been cancelled. If this is wrong, call 1300 395 438.',
     );
+  });
+});
+
+describe('switching a text off (Matt, 16 Nov)', () => {
+  it('starts on, and the built text says so', async () => {
+    const list = await smsTemplateService.list(ADMIN);
+    expect(list.every((template) => template.enabled)).toBe(true);
+    expect(buildJobCancelledSms('0412345678', job).switchedOff).toBe(false);
+  });
+
+  it('marks the next text switched off at once — edited or built-in wording', async () => {
+    const off = await smsTemplateService.setEnabled('job-cancelled', false, ADMIN);
+    expect(off).toMatchObject({ enabled: false, enabledLocked: false });
+    expect(buildJobCancelledSms('0412345678', job).switchedOff).toBe(true);
+
+    await smsTemplateService.save('job-cancelled', { body: 'Sorry, {{siteName}} is off.' }, ADMIN);
+    expect(buildJobCancelledSms('0412345678', job)).toMatchObject({
+      body: 'Sorry, 12 Smith St is off.',
+      switchedOff: true,
+    });
+
+    await smsTemplateService.setEnabled('job-cancelled', true, ADMIN);
+    expect(buildJobCancelledSms('0412345678', job).switchedOff).toBe(false);
+  });
+
+  it('is a Super Admin’s switch', async () => {
+    await expect(
+      smsTemplateService.setEnabled('job-cancelled', false, OPERATIONS),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it.each(['sign-in-code', 'user-invite'] as const)('never switches off %s', async (key) => {
+    const listed = (await smsTemplateService.list(ADMIN)).find((t) => t.key === key);
+    expect(listed).toMatchObject({ enabled: true, enabledLocked: true });
+    await expect(smsTemplateService.setEnabled(key, false, ADMIN)).rejects.toMatchObject({
+      status: 422,
+    });
+    expect(store.off.size).toBe(0);
   });
 });
 

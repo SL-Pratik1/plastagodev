@@ -269,7 +269,8 @@ export function createHttpPortalService(api: ApiClient): CustomerPortalService {
 
     /* ── M5.15 · the account ──────────────────────────────────────────────── */
 
-    account: () => viaService(() => api.request(`${base}/account`, { schema: PortalAccountSchema })),
+    account: () =>
+      viaService(() => api.request(`${base}/account`, { schema: PortalAccountSchema })),
 
     updateAccount: (input: PortalAccountUpdate) =>
       viaService(() =>
@@ -299,4 +300,3 @@ export function createHttpPortalService(api: ApiClient): CustomerPortalService {
     },
   };
 }
-

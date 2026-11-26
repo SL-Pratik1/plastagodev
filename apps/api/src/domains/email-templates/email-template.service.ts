@@ -9,6 +9,13 @@ import {
 import { publicUrlFor } from '../../config/env.js';
 import { tagsOf, templateDefinition } from '../../integrations/email-templates/catalogue.js';
 import {
+  canKeepCopy,
+  canSwitchOff,
+  keepCopyDefault,
+  setSendChoices,
+  type SendChoice,
+} from '../../integrations/email-templates/send-settings.js';
+import {
   setTemplateOverrides,
   type TemplateOverride,
 } from '../../integrations/email-templates/overrides.js';
@@ -22,7 +29,11 @@ import { getMailer } from '../../integrations/messaging.js';
 import { AppError } from '../../lib/app-error.js';
 import { logger } from '../../lib/logger.js';
 import { authRepository } from '../auth/auth.repository.js';
-import { emailTemplateRepository, type StoredEmailTemplate } from './email-template.repository.js';
+import {
+  emailTemplateRepository,
+  type StoredEmailTemplate,
+  type StoredSendSetting,
+} from './email-template.repository.js';
 
 const log = logger.child({ module: 'email-templates' });
 
@@ -53,8 +64,8 @@ const REFRESH_MS = 60_000;
 export const emailTemplateService = {
   async list(caller: Caller): Promise<EmailTemplate[]> {
     assertSuperAdmin(caller);
-    const stored = byKey(await emailTemplateRepository.list());
-    return EMAIL_TEMPLATE_KEYS.map((key) => toTemplate(key, stored.get(key)));
+    const [stored, sending] = await readAll();
+    return EMAIL_TEMPLATE_KEYS.map((key) => toTemplate(key, stored.get(key), sending.get(key)));
   },
 
   async save(
@@ -73,6 +84,61 @@ export const emailTemplateService = {
     assertSuperAdmin(caller);
     await emailTemplateRepository.remove(key);
     log.info({ key, by: caller.name }, 'email template reset to its default');
+    return this.reloadAndRead(key);
+  },
+
+  /**
+   * The "Keep a copy" switch (Matt, 16 Nov): whether each one sent is saved
+   * in the Sent Items of the mailbox it goes from. Separate from the wording —
+   * "Reset to default" never touches it.
+   */
+  async setKeepCopy(
+    key: EmailTemplateKey,
+    keepCopy: boolean,
+    caller: Caller,
+  ): Promise<EmailTemplate> {
+    assertSuperAdmin(caller);
+    if (keepCopy && !canKeepCopy(key)) {
+      throw AppError.validation(
+        key === 'footer'
+          ? 'The footer is part of every email, not an email of its own'
+          : 'This email carries a one-time sign-in code or link, so a copy is never kept',
+        [{ path: 'keepCopy', message: 'A copy of this email cannot be kept' }],
+      );
+    }
+    await emailTemplateRepository.saveSendSetting(
+      key,
+      { keepCopy },
+      { userId: caller.userId, name: caller.name },
+    );
+    log.info({ key, keepCopy, by: caller.name }, 'email keep-a-copy changed');
+    return this.reloadAndRead(key);
+  },
+
+  /**
+   * The On/Off switch (Matt, 16 Nov: "turn notifications on and off using a
+   * toggle switch"). Off means nothing is sent — the sending service records
+   * each one as skipped, so "why did they not hear?" has an answer.
+   *
+   * The sign-in and access emails cannot be switched off: people would be
+   * locked out, or not told that somebody else had changed their password.
+   */
+  async setEnabled(key: EmailTemplateKey, enabled: boolean, caller: Caller): Promise<EmailTemplate> {
+    assertSuperAdmin(caller);
+    if (!enabled && !canSwitchOff(key)) {
+      throw AppError.validation(
+        key === 'footer'
+          ? 'The footer is part of every email, not an email of its own'
+          : 'This email lets people sign in or keeps their account safe, so it is always sent',
+        [{ path: 'enabled', message: 'This email cannot be switched off' }],
+      );
+    }
+    await emailTemplateRepository.saveSendSetting(
+      key,
+      { enabled },
+      { userId: caller.userId, name: caller.name },
+    );
+    log.info({ key, enabled, by: caller.name }, enabled ? 'email switched on' : 'email switched off');
     return this.reloadAndRead(key);
   },
 
@@ -105,6 +171,8 @@ export const emailTemplateService = {
         subject: `[Test] ${email.subject || templateDefinition(key).label}`,
         text: email.text,
         html: email.html,
+        // A test is never kept, whatever the email's own switch says.
+        keepCopy: false,
       });
     } catch (error) {
       log.warn({ key, err: error }, 'test email failed');
@@ -117,9 +185,17 @@ export const emailTemplateService = {
     return { sentTo: user.email };
   },
 
-  /** Loads every edit into memory, where the email builders read it. */
+  /** Loads every edit — and every "Keep a copy" choice — into memory, where the builders read them. */
   async loadOverrides(): Promise<void> {
-    const stored = await emailTemplateRepository.list();
+    const [stored, sending] = await Promise.all([
+      emailTemplateRepository.list(),
+      emailTemplateRepository.listSendSettings(),
+    ]);
+    setSendChoices(
+      new Map<EmailTemplateKey, SendChoice>(
+        sending.map((row) => [row.key, { keepCopy: row.keepCopy, enabled: row.enabled }]),
+      ),
+    );
     setTemplateOverrides(
       new Map<EmailTemplateKey, TemplateOverride>(
         stored.map((row) => [
@@ -146,8 +222,8 @@ export const emailTemplateService = {
 
   async reloadAndRead(key: EmailTemplateKey): Promise<EmailTemplate> {
     await this.loadOverrides();
-    const stored = byKey(await emailTemplateRepository.list());
-    return toTemplate(key, stored.get(key));
+    const [stored, sending] = await readAll();
+    return toTemplate(key, stored.get(key), sending.get(key));
   },
 };
 
@@ -177,14 +253,34 @@ function normalised(key: EmailTemplateKey, input: EmailTemplateWrite): EmailTemp
 }
 
 function renderSample(key: EmailTemplateKey, text: EmailTemplateWrite): EmailPreview {
-  return renderTemplate(key, sampleFill(key, `${publicUrlFor('portal')}/portal`), text);
+  // The words only: whether a copy is kept is not part of what the email says.
+  const { subject, html, text: plainText } = renderTemplate(
+    key,
+    sampleFill(key, `${publicUrlFor('portal')}/portal`),
+    text,
+  );
+  return { subject, html, text: plainText };
+}
+
+async function readAll(): Promise<
+  [Map<EmailTemplateKey, StoredEmailTemplate>, Map<EmailTemplateKey, StoredSendSetting>]
+> {
+  const [stored, sending] = await Promise.all([
+    emailTemplateRepository.list(),
+    emailTemplateRepository.listSendSettings(),
+  ]);
+  return [byKey(stored), new Map(sending.map((row) => [row.key, row]))];
 }
 
 function byKey(rows: StoredEmailTemplate[]): Map<EmailTemplateKey, StoredEmailTemplate> {
   return new Map(rows.map((row) => [row.key, row]));
 }
 
-function toTemplate(key: EmailTemplateKey, stored: StoredEmailTemplate | undefined): EmailTemplate {
+function toTemplate(
+  key: EmailTemplateKey,
+  stored: StoredEmailTemplate | undefined,
+  sending: StoredSendSetting | undefined,
+): EmailTemplate {
   const definition = templateDefinition(key);
   const defaults = defaultTextOf(definition);
   return {
@@ -209,5 +305,10 @@ function toTemplate(key: EmailTemplateKey, stored: StoredEmailTemplate | undefin
     edited: stored !== undefined,
     updatedAt: stored ? stored.updatedAt.toISOString() : null,
     updatedBy: stored?.updatedBy ?? null,
+    keepCopy: canKeepCopy(key) ? (sending?.keepCopy ?? keepCopyDefault(key)) : false,
+    keepCopyDefault: keepCopyDefault(key),
+    keepCopyLocked: !canKeepCopy(key),
+    enabled: canSwitchOff(key) ? (sending?.enabled ?? true) : true,
+    enabledLocked: !canSwitchOff(key),
   };
 }

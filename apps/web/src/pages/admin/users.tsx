@@ -13,6 +13,9 @@ import {
   MenuItem,
   MenuSeparator,
   Pagination,
+  Tabs,
+  TabsList,
+  TabsTrigger,
   useToast,
 } from '@plastago/ui';
 import {
@@ -25,6 +28,7 @@ import {
   UsersIcon,
 } from 'lucide-react';
 import { useState } from 'react';
+import { useSearchParams } from 'react-router';
 import { DataTable } from '@/components/data-table/data-table';
 import { DataTableToolbar } from '@/components/data-table/data-table-toolbar';
 import type { DataTableColumn, FilterDefinition } from '@/components/data-table/types';
@@ -33,7 +37,7 @@ import { UserStatusBadge } from '@/components/domain-badges';
 import { PageHeader } from '@/components/page-header';
 import { useAuth } from '@/features/auth/auth-context';
 import { UserFormDialog } from '@/features/users/components/user-form-dialog';
-import { assignableRoles, isCustomerRole } from '@/features/users/roles';
+import { CUSTOMER_ROLES, assignableRoles, isCustomerRole } from '@/features/users/roles';
 import { useAccountOptions } from '@/features/lookups/queries';
 import {
   useResendInvite,
@@ -73,6 +77,13 @@ import { formatDateTime, formatMobile } from '@/lib/format';
  */
 const FILTER_KEYS = ['role', 'status', 'account'] as const;
 
+/**
+ * Staff and customers on separate tabs (Matt, 16 Nov: "Customer users and staff
+ * users on separate tabs/pages"). Staff = office roles and drivers; customers =
+ * the portal's two roles. The server applies the same split (`scope`).
+ */
+type UserTab = 'staff' | 'customers';
+
 export function AdminUsersPage() {
   const toast = useToast();
   const { can } = useAuth();
@@ -80,11 +91,33 @@ export function AdminUsersPage() {
   const canManageAll = can('users:manage');
 
   const controller = useListQuery({ filterKeys: FILTER_KEYS, defaultSort: 'name' });
-  const { data, error, isPending, isFetching, refetch } = useUserList(
-    canManageAll
-      ? controller.query
-      : { ...controller.query, filters: { ...controller.query.filters, scope: 'customers' } },
-  );
+  const [params, setParams] = useSearchParams();
+  /*
+   * A seat that manages customers only has no Staff tab: it sees the
+   * customers' people and nothing else, as before.
+   */
+  const tab: UserTab = !canManageAll
+    ? 'customers'
+    : params.get('tab') === 'customers'
+      ? 'customers'
+      : 'staff';
+  const setTab = (next: string) => {
+    setParams((current) => {
+      const target = new URLSearchParams(current);
+      if (next === 'staff') target.delete('tab');
+      else target.set('tab', next);
+      // The other tab's roles and accounts mean nothing here, and page 3 of
+      // one list is not page 3 of the other.
+      target.delete('page');
+      target.delete('role');
+      target.delete('account');
+      return target;
+    });
+  };
+  const { data, error, isPending, isFetching, refetch } = useUserList({
+    ...controller.query,
+    filters: { ...controller.query.filters, scope: tab },
+  });
   const accounts = useAccountOptions();
 
   const [formOpen, setFormOpen] = useState(false);
@@ -96,14 +129,20 @@ export function AdminUsersPage() {
   const resendInvite = useResendInvite();
   const sendPasswordLink = useSendPasswordLink();
 
+  /*
+   * Only the roles on this tab. Offering the other side's roles would be a
+   * filter whose every result is "no users found".
+   */
+  const tabRoles = assignableRoles(canManageAll).filter(
+    (role) => isCustomerRole(role) === (tab === 'customers'),
+  );
+
   const filters: readonly FilterDefinition[] = [
     {
       key: 'role',
       label: 'Role',
-      // Offering the other five to a seat that cannot see them would be a
-      // filter whose every result is "no users found".
-      allLabel: canManageAll ? 'All roles' : 'All customer roles',
-      options: assignableRoles(canManageAll).map((role) => ({
+      allLabel: tab === 'customers' ? 'All customer roles' : 'All staff roles',
+      options: tabRoles.map((role) => ({
         value: role,
         label: ROLE_LABELS[role],
       })),
@@ -117,15 +156,20 @@ export function AdminUsersPage() {
         label: USER_STATUS_LABELS[status],
       })),
     },
-    {
-      key: 'account',
-      label: 'Account',
-      allLabel: 'All accounts',
-      options: (accounts.data ?? []).map((option) => ({
-        value: option.value,
-        label: option.label,
-      })),
-    },
+    // A staff account has no customer account, so the filter is the customers' only.
+    ...(tab === 'customers'
+      ? [
+          {
+            key: 'account',
+            label: 'Account',
+            allLabel: 'All accounts',
+            options: (accounts.data ?? []).map((option) => ({
+              value: option.value,
+              label: option.label,
+            })),
+          },
+        ]
+      : []),
   ];
 
   const changeStatus = async (user: UserListItem, status: UserListItem['status']) => {
@@ -184,7 +228,7 @@ export function AdminUsersPage() {
     }
   };
 
-  const columns: readonly DataTableColumn<UserListItem>[] = [
+  const allColumns: readonly DataTableColumn<UserListItem>[] = [
     {
       id: 'name',
       header: 'Name',
@@ -309,6 +353,10 @@ export function AdminUsersPage() {
     },
   ];
 
+  // Every staff row would read "Not applicable" — the column is the customers' only.
+  const columns =
+    tab === 'customers' ? allColumns : allColumns.filter((column) => column.id !== 'account');
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -326,20 +374,29 @@ export function AdminUsersPage() {
             }}
           >
             <UserPlusIcon aria-hidden />
-            {canManageAll ? 'Invite user' : 'Invite customer user'}
+            {tab === 'customers' ? 'Invite customer user' : 'Invite staff member'}
           </Button>
         }
       />
 
+      {canManageAll && (
+        <Tabs value={tab} onValueChange={setTab}>
+          <TabsList label="Which users">
+            <TabsTrigger value="staff">Staff</TabsTrigger>
+            <TabsTrigger value="customers">Customers</TabsTrigger>
+          </TabsList>
+        </Tabs>
+      )}
+
       <Card className="overflow-hidden p-0">
         <DataTableToolbar
           controller={controller}
-          searchPlaceholder="Search name, email, mobile or account…"
+          searchPlaceholder="Search name, email or mobile…"
           filters={filters}
         />
 
         <DataTable
-          caption={canManageAll ? 'Users and roles' : 'Customer users and roles'}
+          caption={tab === 'customers' ? 'Customer users and roles' : 'Staff and roles'}
           columns={columns}
           rows={data?.data ?? []}
           getRowId={(row) => row.id}
@@ -354,10 +411,11 @@ export function AdminUsersPage() {
           rowHref={(row) => `/admin/users/${row.id}`}
           empty={{
             icon: UsersIcon,
-            title: canManageAll ? 'No users yet' : 'No customer users yet',
-            description: canManageAll
-              ? 'Invite your first user to get started.'
-              : 'Invite a customer administrator or a site supervisor to get started.',
+            title: tab === 'customers' ? 'No customer users yet' : 'No staff yet',
+            description:
+              tab === 'customers'
+                ? 'Invite a customer administrator or a site supervisor to get started.'
+                : 'Invite your first staff member to get started.',
           }}
         />
 
@@ -380,6 +438,8 @@ export function AdminUsersPage() {
           setEditingId(null);
         }}
         user={editingId ? (editing.data ?? null) : null}
+        // The Customers tab invites a customer; the Staff tab, office staff.
+        defaultRole={tab === 'customers' ? CUSTOMER_ROLES[0] : 'office-staff'}
       />
 
       <ConfirmDialog

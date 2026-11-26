@@ -43,6 +43,8 @@ import { describeError } from '@/lib/error-message';
 import { formatMoney } from '@/lib/format';
 import { isServiceError } from '@/services/service-error';
 import { useNow } from '@/lib/use-now';
+import { useDebouncedValue } from '@/lib/use-debounced-value';
+import { OutOfAreaNotice } from '@/features/jobs/components/out-of-area-notice';
 
 /**
  * Book a pickup (M5.1 · F9, F21, W88 + M5.2 · W86).
@@ -128,6 +130,13 @@ const FormSchema = z.object({
     .positive('Enter the exact square metres')
     .max(100000, 'That is larger than any job on record — check the figure')
     .refine(hasAtMostTwoDecimals, 'At most two decimal places, e.g. 972.62')
+    .nullable(),
+  /** Asked only where the pickup is charged per kg (Matt, 16 Nov) — see `kgPriced`. */
+  expectedWeightKg: z.coerce
+    .number()
+    .positive('Enter the kg')
+    .max(1_000_000, 'That looks too large — check the figure')
+    .refine(hasAtMostTwoDecimals, 'At most two decimal places')
     .nullable(),
   bagCount: z.coerce
     .number()
@@ -217,6 +226,7 @@ export function PortalBookPage() {
        * `submit`, against an input the person can see.
        */
       expectedAreaM2: null,
+      expectedWeightKg: null,
       bagCount: 0,
       serviceLevel: 'standard',
       poNumber: '',
@@ -230,6 +240,11 @@ export function PortalBookPage() {
   // `useWatch` rather than `watch()`: the latter reads outside React's data flow
   // and defeats the compiler's memoisation of this component.
   const watched = useWatch({ control });
+  /*
+   * The street, once typing pauses (25 Nov): it decides whether the pickup is
+   * out of area, and each new street is a Google lookup on the server.
+   */
+  const quoteAddress = useDebouncedValue((watched.addressLine ?? '').trim(), 700);
 
   /*
    * Whether the m² is REQUIRED — everyone, unless their rate card charges a
@@ -237,8 +252,18 @@ export function PortalBookPage() {
    * it is still asked, as optional, and kept for the record (23 Oct). The
    * server makes the final call on the booking's own date.
    */
-  const fixedPrice = place !== null && (scope.data?.fixedPriceZoneIds ?? []).includes(place.zoneId);
-  const areaRequired = !fixedPrice;
+  // A bagged booking is its own freight item, which may be priced differently (16 Nov).
+  const bagged = isContractor && (Number(watched.bagCount ?? 0) || 0) > 0;
+  const fixedZones = bagged
+    ? (scope.data?.baggedFixedPriceZoneIds ?? [])
+    : (scope.data?.fixedPriceZoneIds ?? []);
+  const fixedPrice = place !== null && fixedZones.includes(place.zoneId);
+  // Charged per kg here (16 Nov): the kg is asked instead, and the m² is optional.
+  const kgZones = bagged
+    ? (scope.data?.baggedKgPricedZoneIds ?? [])
+    : (scope.data?.kgPricedZoneIds ?? []);
+  const kgPriced = place !== null && kgZones.includes(place.zoneId);
+  const areaRequired = !fixedPrice && !kgPriced;
 
   const builtName = pickupName(watched.lotNumber ?? '', watched.addressLine ?? '');
 
@@ -249,10 +274,12 @@ export function PortalBookPage() {
   const quoteDraft = useMemo<PortalBookingDraft | null>(() => {
     const placeId = watched.placeId ?? '';
     const area = Number(watched.expectedAreaM2 ?? 0) || 0;
+    const kg = Number(watched.expectedWeightKg ?? 0) || 0;
     const bags = isContractor ? Number(watched.bagCount ?? 0) || 0 : 0;
     // The suburb carries the zone, and the zone is the price. No suburb, no
-    // quote — and no area yet, no quote, where the area is the price.
+    // quote — and no area (or kg) yet, no quote, where it is the price.
     if (!placeId || !Number.isFinite(area) || (areaRequired && area <= 0)) return null;
+    if (kgPriced && kg <= 0) return null;
 
     return {
       // Only the fields that move the figure are real here; the rest are
@@ -260,7 +287,9 @@ export function PortalBookPage() {
       // every time somebody types a note.
       siteName: 'quote',
       lotNumber: '',
-      addressLine: 'quote',
+      // Real when typed — it decides out of area (25 Nov). The server reads
+      // "quote" as "no street yet" and uses the suburb.
+      addressLine: quoteAddress || 'quote',
       placeId,
       builderName: '',
       accessNotes: '',
@@ -272,6 +301,7 @@ export function PortalBookPage() {
       siteContactEmail: '',
       readyDate: watched.readyDate || today,
       expectedAreaM2: area > 0 ? area : null,
+      expectedWeightKg: kgPriced && kg > 0 ? kg : null,
       bagCount: bags,
       serviceLevel: watched.serviceLevel ?? 'standard',
       poNumber: '',
@@ -283,7 +313,10 @@ export function PortalBookPage() {
     };
   }, [
     watched.placeId,
+    quoteAddress,
     watched.expectedAreaM2,
+    watched.expectedWeightKg,
+    kgPriced,
     watched.bagCount,
     watched.serviceLevel,
     watched.readyDate,
@@ -308,6 +341,10 @@ export function PortalBookPage() {
       setError('expectedAreaM2', { message: 'Enter the exact square metres, e.g. 972.62' });
       return;
     }
+    if (kgPriced && !values.expectedWeightKg) {
+      setError('expectedWeightKg', { message: 'Enter the kg — this pickup is charged per kg' });
+      return;
+    }
 
     try {
       const created = await book.mutateAsync({
@@ -328,6 +365,8 @@ export function PortalBookPage() {
         readyDate: values.readyDate,
         // Optional on a fixed price: sent when given, kept for the record.
         expectedAreaM2: Number(values.expectedAreaM2) > 0 ? Number(values.expectedAreaM2) : null,
+        expectedWeightKg:
+          kgPriced && Number(values.expectedWeightKg) > 0 ? Number(values.expectedWeightKg) : null,
         // Bags decide bagged or hand load on the server, so a builder sends 0.
         bagCount: isContractor ? Number(values.bagCount) : 0,
         serviceLevel: values.serviceLevel,
@@ -509,6 +548,31 @@ export function PortalBookPage() {
                 {(control) => <DatePicker {...control} min={today} {...register('readyDate')} />}
               </Field>
 
+              {/* Charged per kg here (Matt, 16 Nov): the kg, required. */}
+              {kgPriced && (
+                <Field
+                  id="book-kg"
+                  label="Weight (kg)"
+                  required
+                  error={errors.expectedWeightKg?.message}
+                  hint="This pickup is charged per kg — it is what you are invoiced on."
+                >
+                  {(control) => (
+                    <Input
+                      {...control}
+                      type="number"
+                      inputMode="decimal"
+                      min={0.01}
+                      step={0.01}
+                      placeholder="e.g. 1840"
+                      {...register('expectedWeightKg', {
+                        setValueAs: (value: unknown) => (value === '' ? null : value),
+                      })}
+                    />
+                  )}
+                </Field>
+              )}
+
               {/* Required unless the price is fixed — see `areaRequired` above. */}
               <Field
                 id="book-area"
@@ -518,7 +582,9 @@ export function PortalBookPage() {
                 hint={
                   areaRequired
                     ? 'The exact figure, e.g. 972.62 — it is what you are invoiced on.'
-                    : 'Optional — your price here is fixed, so this is for the record only.'
+                    : kgPriced
+                      ? 'Optional — this pickup is charged per kg, so this is for the record only.'
+                      : 'Optional — your price here is fixed, so this is for the record only.'
                 }
               >
                 {(control) => (
@@ -822,7 +888,9 @@ export function PortalBookPage() {
                 <p className="text-sm text-muted-foreground">
                   {areaRequired
                     ? 'Choose the suburb and enter the square metres for an estimate.'
-                    : 'Choose the suburb for an estimate.'}
+                    : kgPriced
+                      ? 'Choose the suburb and enter the kg for an estimate.'
+                      : 'Choose the suburb for an estimate.'}
                 </p>
               ) : quote.isPending ? (
                 <Spinner label="Pricing" />
@@ -833,6 +901,7 @@ export function PortalBookPage() {
                 </p>
               ) : quote.data ? (
                 <div className="space-y-2">
+                  <OutOfAreaNotice outOfArea={quote.data.outOfArea} />
                   <dl className="space-y-1 text-sm">
                     {quote.data.lines.map((line) => (
                       <div key={line.code} className="flex justify-between gap-4">

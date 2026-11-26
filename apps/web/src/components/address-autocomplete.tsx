@@ -34,6 +34,8 @@ export interface AddressAutocompleteProps {
   onBlur?: () => void;
   /** A suggestion was picked and looked up. */
   onPick: (address: AddressDetails) => void;
+  /** A suggestion was picked but could not be looked up. Optional: the booking forms keep the typing. */
+  onPickFailed?: () => void;
   name?: string;
   placeholder?: string;
   disabled?: boolean;
@@ -49,6 +51,7 @@ export function AddressAutocomplete({
   onChange,
   onBlur,
   onPick,
+  onPickFailed,
   name,
   placeholder,
   disabled,
@@ -92,7 +95,11 @@ export function AddressAutocomplete({
         onSuccess: (address) => {
           onPick(address);
         },
-        // Nothing to say: what was picked is already in the box, as typed text.
+        // The booking forms have nothing to say: what was picked is already in
+        // the box, as typed text. A caller that needs the lookup can listen.
+        onError: () => {
+          onPickFailed?.();
+        },
       },
     );
     // The pick closes Google's session; the next address starts a new one.

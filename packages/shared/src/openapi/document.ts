@@ -22,6 +22,7 @@ import {
   DriverListsSchema,
   DriverVehicleOptionsSchema,
   FutileReportSchema,
+  LocationPingSchema,
   PhotoUploadTicketSchema,
   PresignDocketPhotoSchema,
   PresignDefectPhotoSchema,
@@ -773,6 +774,34 @@ export function buildOpenApiDocument(): ReturnType<typeof createDocument> {
         path: JobIdPathSchema,
         success: 'Message sent',
       }),
+
+      [`${API_PREFIX}/driver/location`]: {
+        post: {
+          tags: ['Driver'],
+          operationId: 'sendLocation',
+          summary: 'Where the truck is now — every 30 seconds while a run is started',
+          description:
+            'Feeds the office\'s live driver map. Send one every 30 seconds **only while a run ' +
+            'is started**, and never otherwise.\n\n' +
+            'A run is started when at least one of its stops is `in-transit`, `arrived`, ' +
+            '`completed` or `futile`, and still under way while at least one is `booked`, ' +
+            '`assigned`, `in-transit` or `arrived`. So sharing begins at the first "Start ' +
+            'driving" of the day and ends when the last stop is done.\n\n' +
+            '**409** when the driver has no started run today — nothing is stored. Stop ' +
+            'sending until a stop is started again. A 409 just after "Start driving" can mean ' +
+            'that status is still queued on the phone; carry on and the next ping lands once ' +
+            'it has synced.\n\n' +
+            '**Do not queue these offline.** A failed ping is dropped; the next one replaces ' +
+            'it. A ping older than 30 minutes is refused with 422. **429** above 12 a minute.\n\n' +
+            'Positions are deleted 7 days after they were recorded.',
+          security: signedIn,
+          requestBody: jsonBody(LocationPingSchema),
+          responses: {
+            '204': { description: 'Position recorded' },
+            ...errorResponses('400', '422', '401', '403', '409', '429'),
+          },
+        },
+      },
     },
   };
 

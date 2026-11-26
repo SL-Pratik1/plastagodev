@@ -79,7 +79,7 @@ export function SetQuantityDialog({
       open={open}
       onClose={close}
       title={`Change the quantity on job #${String(job.jobNumber)}`}
-      description={`${job.freightItemName} is charged per item at its set price, so the job is re-priced from the new count.`}
+      description={`${job.freightItemName} is a Single Rate item, charged per item, so the job is re-priced from the new count.`}
       footer={
         <>
           <Button variant="outline" onClick={close} className="w-full sm:w-auto">

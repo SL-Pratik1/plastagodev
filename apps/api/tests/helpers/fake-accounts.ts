@@ -1,10 +1,17 @@
-import type { Account, AccountListItem, AccountType, PageMeta } from '@plastago/shared';
+import type {
+  Account,
+  AccountListItem,
+  AccountType,
+  CertificateType,
+  PageMeta,
+} from '@plastago/shared';
 import { BRAND } from './fake-brands.js';
 import { ZONE } from './fake-settings.js';
 import type {
   AccountScope,
   CreateAccountInput,
   ListAccountsQuery,
+  UpdateAccountInput,
 } from '../../src/domains/accounts/account.repository.js';
 
 /**
@@ -26,6 +33,8 @@ interface SeedOptions {
   id?: string | null;
   /** Which journey the account starts on. Defaults to `contractor`. */
   accountType?: AccountType;
+  /** What their certificates show (16 Nov). Defaults to m² and kg. */
+  certificateType?: CertificateType;
 }
 
 /** What the fake stores per account. */
@@ -33,6 +42,7 @@ interface StoredAccount {
   code: string;
   riskAssessmentRequired: boolean;
   accountType: AccountType;
+  certificateType: CertificateType;
 }
 
 let counter = 0;
@@ -68,6 +78,7 @@ function accountOf(id: string, row: StoredAccount): Account {
     certificateEmails: [],
     receivesCertificates: false,
     certificateDelivery: 'email',
+    certificateType: row.certificateType,
     termsRequired: false,
     termsSignature: null,
     termsPending: false,
@@ -98,6 +109,7 @@ export function createFakeAccountRepository() {
   const state = {
     lastScope: null as AccountScope | null,
     lastCreate: null as CreateAccountInput | null,
+    lastUpdate: null as UpdateAccountInput | null,
     /** Recorded so a facet cannot be silently dropped on its way down. */
     lastQuery: null as ListAccountsQuery | null,
 
@@ -108,6 +120,7 @@ export function createFakeAccountRepository() {
         code: options.code,
         riskAssessmentRequired: false,
         accountType: options.accountType ?? 'contractor',
+        certificateType: options.certificateType ?? 'm2-and-kg',
       });
       takenCodes.add(options.code);
       return id;
@@ -181,9 +194,20 @@ export function createFakeAccountRepository() {
           code: input.code,
           riskAssessmentRequired: false,
           accountType: input.accountType,
+          certificateType: input.certificateType,
         });
         takenCodes.add(input.code);
         return listItemOf(id, input.code, input.accountType);
+      },
+
+      /** Keeps only what the fake can show back; records the whole request. */
+      async update(id: string, input: UpdateAccountInput): Promise<boolean> {
+        state.lastUpdate = input;
+        const row = accounts.get(id);
+        if (!row) return false;
+        // Left out keeps what is stored — the real repository's rule.
+        if (input.certificateType !== undefined) row.certificateType = input.certificateType;
+        return true;
       },
 
       async setRiskAssessmentRequired(id: string, required: boolean): Promise<boolean> {

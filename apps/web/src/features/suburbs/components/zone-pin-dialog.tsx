@@ -15,8 +15,9 @@ import {
   Spinner,
   useToast,
 } from '@plastago/ui';
-import { MapPinIcon } from 'lucide-react';
+import { MapPinIcon, XIcon } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { AddressAutocomplete } from '@/components/address-autocomplete';
 import { describeError } from '@/lib/error-message';
 import {
   GOOGLE_MAPS_ENABLED,
@@ -34,8 +35,8 @@ import { useApplyZonePin, useLocalitySearch, useZonePinPreview } from '../querie
  * say, within 25 kilometres of that area, I want to put all those suburbs into
  * a zone… because that's a lot of data entry."*
  *
- * Choose the centre (a suburb, or a click on the map where the map can load),
- * the distance, then "Find suburbs" — every NSW suburb inside the circle, and
+ * Choose the centre (a suburb, a typed street address — Matt, 16 Nov — or a
+ * click on the map where the map can load), the distance, then "Find suburbs" — every NSW suburb inside the circle, and
  * what adding it would do. New suburbs start ticked; a suburb another zone
  * already has is only moved if it is ticked. Nothing is saved until "Add".
  */
@@ -72,10 +73,21 @@ export function ZonePinDialog({ zone, onClose }: { zone: ZoneSummary; onClose: (
   const apply = useApplyZonePin();
 
   const [centre, setCentre] = useState<Centre | null>(
-    zone.pin ? { ...zone.pin, label: `The pin saved on ${zone.label}` } : null,
+    zone.pin ? { ...zone.pin, label: zone.pinLabel ?? `the pin saved on ${zone.label}` } : null,
   );
   const [radiusRaw, setRadiusRaw] = useState(String(zone.pin?.radiusKm ?? DEFAULT_RADIUS_KM));
-  const [search, setSearch] = useState('');
+  /*
+   * The Centre box shows the suburb that was picked (23 Nov) — it used to empty
+   * itself and leave only the small "Centred on…" line, which read as if the
+   * pick had not taken. A saved area opens with its suburb's name in the box.
+   */
+  const [search, setSearch] = useState(zone.pin ? (zone.pinLabel ?? '') : '');
+  const [centreFrom, setCentreFrom] = useState<'suburb' | 'address' | 'map' | 'saved' | null>(
+    zone.pin ? 'saved' : null,
+  );
+  const [suggesting, setSuggesting] = useState(false);
+  const [active, setActive] = useState(0);
+  const [address, setAddress] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [found, setFound] = useState<ZonePinPreview | null>(null);
   const [add, setAdd] = useState<ReadonlySet<string>>(new Set());
@@ -100,9 +112,32 @@ export function ZonePinDialog({ zone, onClose }: { zone: ZoneSummary; onClose: (
     forget();
   };
 
+  /* One centre at a time: picking a suburb empties the address box, and the other way round. */
+  const suggestions = search.trim().length >= 2 ? (results.data ?? []) : [];
+  const pickSuburb = (locality: { latitude: number; longitude: number; label: string }) => {
+    chooseCentre({
+      latitude: locality.latitude,
+      longitude: locality.longitude,
+      label: locality.label,
+    });
+    setCentreFrom('suburb');
+    setSearch(locality.label);
+    setAddress('');
+    setSuggesting(false);
+  };
+  const clearCentre = () => {
+    setSearch('');
+    setSuggesting(false);
+    if (centreFrom === 'suburb' || centreFrom === 'saved') {
+      setCentre(null);
+      setCentreFrom(null);
+      forget();
+    }
+  };
+
   const find = async () => {
     if (!centre) {
-      setError('Choose the centre first — a suburb, or a click on the map');
+      setError('Choose the centre first — a suburb, an address, or a click on the map');
       return;
     }
     if (radiusKm === null) return;
@@ -142,10 +177,17 @@ export function ZonePinDialog({ zone, onClose }: { zone: ZoneSummary; onClose: (
         ...(result.moved > 0 ? [`${String(result.moved)} moved here`] : []),
         ...(result.skipped > 0 ? [`${String(result.skipped)} already there`] : []),
       ];
-      toast.success(
-        `${zone.label}: ${parts.join(', ')}`,
-        'New bookings in these suburbs are priced in this zone.',
-      );
+      if (result.added === 0 && result.moved === 0 && ticked === 0) {
+        toast.success(
+          `${zone.label}: area saved`,
+          `${String(radiusKm)} km around ${centre.label}.`,
+        );
+      } else {
+        toast.success(
+          `${zone.label}: ${parts.join(', ')}`,
+          'New bookings in these suburbs are priced in this zone.',
+        );
+      }
       onClose();
     } catch (caught) {
       const described = describeError(caught);
@@ -181,8 +223,8 @@ export function ZonePinDialog({ zone, onClose }: { zone: ZoneSummary; onClose: (
       open
       onClose={onClose}
       size="lg"
-      title={`Add suburbs to ${zone.label} from a pin`}
-      description="Every NSW suburb whose centre is within the distance of the pin. New ones are ticked; a suburb another zone already has moves only if you tick it. Moving a suburb prices its next booking in this zone — jobs already booked keep theirs."
+      title={`Area — ${zone.label}`}
+      description="Choose a centre and a distance. Suburbs inside the circle can be added to this zone (new ones are ticked; one in another zone moves only if you tick it), and the out-of-area charge measures from the circle's edge."
       footer={
         <>
           <Button variant="outline" onClick={onClose} className="w-full sm:w-auto">
@@ -190,32 +232,124 @@ export function ZonePinDialog({ zone, onClose }: { zone: ZoneSummary; onClose: (
           </Button>
           <Button
             onClick={() => void save()}
-            disabled={!found || ticked === 0 || apply.isPending}
+            disabled={!found || apply.isPending}
             className="w-full sm:w-auto"
           >
             {apply.isPending && <Spinner className="text-current" />}
-            {move.size > 0
-              ? `Add ${String(add.size)} and move ${String(move.size)}`
-              : `Add ${String(add.size)} suburb${add.size === 1 ? '' : 's'}`}
+            {/*
+              Nothing ticked still saves the AREA (20 Nov): a zone whose suburbs
+              are all in already needs its circle for the out-of-area charge.
+            */}
+            {ticked === 0
+              ? 'Save area'
+              : move.size > 0
+                ? `Add ${String(add.size)} and move ${String(move.size)}`
+                : `Add ${String(add.size)} suburb${add.size === 1 ? '' : 's'}`}
           </Button>
         </>
       }
     >
       <div className="space-y-4">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_8rem_auto] sm:items-end">
-          <Field id="pin-centre" label="Centre">
-            {(aria) => (
-              <Input
-                {...aria}
-                value={search}
-                placeholder="Start typing a suburb or postcode"
-                autoComplete="off"
-                onChange={(event) => {
-                  setSearch(event.target.value);
-                }}
-              />
+          {/* The suggestions open right under this box, over what follows (23 Nov). */}
+          <div className="relative">
+            <Field id="pin-centre" label="Centre">
+              {(aria) => (
+                <div className="relative">
+                  <Input
+                    {...aria}
+                    value={search}
+                    placeholder="Start typing a suburb or postcode"
+                    autoComplete="off"
+                    role="combobox"
+                    aria-expanded={suggesting && suggestions.length > 0}
+                    aria-controls="pin-centre-suggestions"
+                    aria-autocomplete="list"
+                    className={search === '' ? undefined : 'pr-9'}
+                    onChange={(event) => {
+                      setSearch(event.target.value);
+                      setSuggesting(true);
+                      setActive(0);
+                      // Typing a new suburb drops the one that was picked.
+                      if (centreFrom === 'suburb' || centreFrom === 'saved') {
+                        setCentre(null);
+                        setCentreFrom(null);
+                        forget();
+                      }
+                    }}
+                    onFocus={() => {
+                      if (centreFrom !== 'suburb' && centreFrom !== 'saved') setSuggesting(true);
+                    }}
+                    onBlur={() => {
+                      setSuggesting(false);
+                    }}
+                    onKeyDown={(event) => {
+                      if (!suggesting || suggestions.length === 0) return;
+                      if (event.key === 'ArrowDown') {
+                        event.preventDefault();
+                        setActive((current) => Math.min(current + 1, suggestions.length - 1));
+                      } else if (event.key === 'ArrowUp') {
+                        event.preventDefault();
+                        setActive((current) => Math.max(current - 1, 0));
+                      } else if (event.key === 'Enter') {
+                        event.preventDefault();
+                        const chosen = suggestions[active];
+                        if (chosen) pickSuburb(chosen);
+                      } else if (event.key === 'Escape') {
+                        // Closes the list, not the whole popup.
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setSuggesting(false);
+                      }
+                    }}
+                  />
+                  {search !== '' && (
+                    <button
+                      type="button"
+                      aria-label="Clear the centre"
+                      className="focus-ring absolute top-1/2 right-2 grid size-6 -translate-y-1/2 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+                      onMouseDown={(event) => {
+                        event.preventDefault();
+                      }}
+                      onClick={clearCentre}
+                    >
+                      <XIcon aria-hidden className="size-4" />
+                    </button>
+                  )}
+                </div>
+              )}
+            </Field>
+            {suggesting && suggestions.length > 0 && (
+              <div
+                id="pin-centre-suggestions"
+                role="listbox"
+                aria-label="Suburbs to centre on"
+                className="absolute top-full right-0 left-0 z-30 mt-1 max-h-56 overflow-y-auto rounded-md border border-border bg-popover text-popover-foreground shadow-lg"
+              >
+                {suggestions.map((locality, index) => (
+                  <button
+                    key={locality.id}
+                    type="button"
+                    role="option"
+                    aria-selected={index === active}
+                    className={`block w-full px-3 py-2 text-left text-sm hover:bg-muted focus-visible:outline-none ${index === active ? 'bg-muted' : ''}`}
+                    // Keeps the box focused, so the blur does not close the list first.
+                    onMouseDown={(event) => {
+                      event.preventDefault();
+                    }}
+                    onMouseEnter={() => {
+                      setActive(index);
+                    }}
+                    onClick={() => {
+                      pickSuburb(locality);
+                    }}
+                  >
+                    {locality.label}
+                  </button>
+                ))}
+              </div>
             )}
-          </Field>
+          </div>
           <Field id="pin-radius" label="Within (km)" error={radiusError ?? undefined}>
             {(aria) => (
               <Input
@@ -244,36 +378,46 @@ export function ZonePinDialog({ zone, onClose }: { zone: ZoneSummary; onClose: (
         </div>
         {/* Under the row, not inside the field — so the three controls stay in line. */}
         <p className="-mt-2 text-xs text-muted-foreground">
-          {centre ? `Centred on ${centre.label}` : 'Type a suburb or postcode, or click the map'}
+          {centre
+            ? `Centred on ${centre.label}`
+            : 'Type a suburb or postcode, type an address below, or click the map'}
         </p>
 
-        {search.trim().length >= 2 && (results.data ?? []).length > 0 && (
-          <div
-            role="listbox"
-            aria-label="Suburbs to centre on"
-            className="max-h-40 overflow-y-auto rounded-md border border-border"
-          >
-            {(results.data ?? []).map((locality) => (
-              <button
-                key={locality.id}
-                type="button"
-                role="option"
-                aria-selected={false}
-                className="block w-full px-3 py-1.5 text-left text-sm hover:bg-muted focus-visible:bg-muted focus-visible:outline-none"
-                onClick={() => {
-                  chooseCentre({
-                    latitude: locality.latitude,
-                    longitude: locality.longitude,
-                    label: locality.label,
-                  });
-                  setSearch('');
-                }}
-              >
-                {locality.label}
-              </button>
-            ))}
-          </div>
-        )}
+        {/*
+          Matt, 16 Nov: "type an address". Google's suggestions, through our
+          API; the picked address's point becomes the centre. Where Google is
+          not set up, it is a plain box and the suburb list or the map still work.
+        */}
+        <Field id="pin-address" label="Or a street address">
+          {(aria) => (
+            <AddressAutocomplete
+              {...aria}
+              value={address}
+              onChange={setAddress}
+              placeholder="Start typing an address, e.g. 46 Allambie Circuit"
+              onPick={(picked) => {
+                if (picked.latitude === null || picked.longitude === null) {
+                  setError(
+                    'Google could not place that address on the map — choose a suburb, or click the map',
+                  );
+                  return;
+                }
+                chooseCentre({
+                  latitude: picked.latitude,
+                  longitude: picked.longitude,
+                  label: `${picked.addressLine}, ${picked.suburb} ${picked.state} ${picked.postcode}`,
+                });
+                // The address is the centre now, so the suburb box empties.
+                setCentreFrom('address');
+                setSearch('');
+                setSuggesting(false);
+              }}
+              onPickFailed={() => {
+                setError('That address could not be looked up — try again, or choose a suburb');
+              }}
+            />
+          )}
+        </Field>
 
         <PinMap
           centre={centre}
@@ -284,6 +428,9 @@ export function ZonePinDialog({ zone, onClose }: { zone: ZoneSummary; onClose: (
               longitude,
               label: `the map pin (${latitude.toFixed(4)}, ${longitude.toFixed(4)})`,
             });
+            setCentreFrom('map');
+            setSearch('');
+            setAddress('');
           }}
         />
 

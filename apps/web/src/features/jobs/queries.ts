@@ -1,4 +1,9 @@
-import type { JobCommentDraft, JobDraft, OfficeCancelReason } from '@plastago/shared';
+import type {
+  JobChargeDraft,
+  JobCommentDraft,
+  JobDraft,
+  OfficeCancelReason,
+} from '@plastago/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { LIVE_REFRESH } from '@/lib/live-refresh';
 import { queryKeys } from '@/lib/query-keys';
@@ -11,6 +16,19 @@ export function useJobList(query: ListQuery) {
     queryKey: queryKeys.jobs.list(query),
     queryFn: () => jobs.list(query),
     placeholderData: (previous) => previous,
+  });
+}
+
+/**
+ * The job's public link (Matt, 16 Nov). Asked once per job and kept — the
+ * link never changes once made.
+ */
+export function useJobPublicLink(id: string) {
+  const { jobs } = useServices();
+  return useQuery({
+    queryKey: [...queryKeys.jobs.detail(id), 'public-link'] as const,
+    queryFn: () => jobs.publicLink(id),
+    staleTime: Number.POSITIVE_INFINITY,
   });
 }
 
@@ -63,6 +81,23 @@ export function useBookablePurchaseOrders(accountId: string | undefined, search 
     queryKey: queryKeys.jobs.purchaseOrders(accountId ?? '', search),
     queryFn: () => jobs.purchaseOrders(accountId as string, search || undefined),
     enabled: Boolean(accountId),
+    staleTime: 30_000,
+  });
+}
+
+/**
+ * The Single Rate items this account's rate card does not offer in the
+ * suburb's zone on the ready date (23 Nov) — the booking form leaves them out.
+ * Asked only once an account and a suburb are chosen; until then, and while it
+ * loads, nothing is left out.
+ */
+export function useUnofferedItems(accountId: string, placeId: string, readyDate: string) {
+  const { jobs } = useServices();
+
+  return useQuery({
+    queryKey: queryKeys.jobs.unofferedItems(accountId, placeId, readyDate),
+    queryFn: () => jobs.unofferedItems(accountId, placeId, readyDate),
+    enabled: accountId !== '' && placeId !== '' && readyDate !== '',
     staleTime: 30_000,
   });
 }
@@ -129,6 +164,22 @@ export function useSetJobArea() {
   });
 }
 
+/** "Set kg" (16 Nov) — the price moves, and a held invoice may go out. */
+export function useSetJobWeight() {
+  const { jobs } = useServices();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ id, expectedWeightKg }: { id: string; expectedWeightKg: number }) =>
+      jobs.setWeight(id, expectedWeightKg),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.jobs.all });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.invoices.all });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.notifications.all });
+    },
+  });
+}
+
 /** "Change quantity" (6 Nov) — two hook bins where one was booked; the price moves. */
 export function useSetJobQuantity() {
   const { jobs } = useServices();
@@ -174,6 +225,37 @@ export function useAddJobComment() {
       jobs.addComment(id, draft),
     onSuccess: (_comment, variables) => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.jobs.detail(variables.id) });
+    },
+  });
+}
+
+/**
+ * Add a charge from the price list to a job (Matt, 16 Nov).
+ *
+ * Invalidates more than the job, unlike a comment: a charge is money. It
+ * changes the job's total, it may land in the Approvals queue (a badge in the
+ * sidebar), and it changes what the job's invoice would come to. A screen
+ * still showing the old total reads as the click having failed.
+ */
+/** "Resend email" on an approved contamination or extra-bags charge (16 Nov). Changes nothing on screen. */
+export function useResendChargeEmail() {
+  const { jobs } = useServices();
+  return useMutation({
+    mutationFn: ({ jobId, chargeId }: { jobId: string; chargeId: string }) =>
+      jobs.resendChargeEmail(jobId, chargeId),
+  });
+}
+
+export function useAddJobCharge() {
+  const { jobs } = useServices();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ id, draft }: { id: string; draft: JobChargeDraft }) => jobs.addCharge(id, draft),
+    onSuccess: (_charge, variables) => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.jobs.detail(variables.id) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.jobs.all });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.queues.all });
     },
   });
 }

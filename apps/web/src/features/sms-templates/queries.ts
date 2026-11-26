@@ -39,6 +39,14 @@ export function useSaveSmsTemplate() {
   );
 }
 
+/** The On/Off switch (Matt, 16 Nov). */
+export function useSetSmsEnabled() {
+  const { smsTemplates } = useServices();
+  return useTemplateMutation(({ key, enabled }: { key: SmsTemplateKey; enabled: boolean }) =>
+    smsTemplates.setEnabled(key, enabled),
+  );
+}
+
 export function useResetSmsTemplate() {
   const { smsTemplates } = useServices();
   return useTemplateMutation((key: SmsTemplateKey) => smsTemplates.reset(key));

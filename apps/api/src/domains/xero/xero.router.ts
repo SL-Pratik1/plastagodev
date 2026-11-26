@@ -1,3 +1,4 @@
+import { XeroInvoiceSettingSchema } from '@plastago/shared';
 import { Router } from 'express';
 import { asyncHandler } from '../../lib/async-handler.js';
 import { requireAuth, requireRole } from '../../middleware/require-auth.js';
@@ -40,5 +41,11 @@ xeroRouter.use(requireAuth);
 xeroRouter.use(requireRole('super-admin'));
 
 xeroRouter.get('/status', asyncHandler(xeroController.status));
+/** "Send invoices as: Draft / Approved" (25 Nov). */
+xeroRouter.put(
+  '/invoice-status',
+  validate({ body: XeroInvoiceSettingSchema }),
+  asyncHandler(xeroController.setInvoiceStatus),
+);
 xeroRouter.post('/connect', asyncHandler(xeroController.connect));
 xeroRouter.delete('/connection', asyncHandler(xeroController.disconnect));

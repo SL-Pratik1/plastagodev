@@ -8,6 +8,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./pickup-volumes-workbook": {
+      "types": "./dist/pickup-volumes-workbook.d.ts",
+      "default": "./dist/pickup-volumes-workbook.js"
     }
   },
   "files": [
@@ -21,6 +25,7 @@
     "clean": "rm -rf dist .turbo *.tsbuildinfo"
   },
   "dependencies": {
+    "exceljs": "4.4.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {

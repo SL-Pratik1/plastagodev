@@ -159,6 +159,41 @@ export const PlaceSchema = z
 export type Place = z.infer<typeof PlaceSchema>;
 
 /**
+ * One zone's suburbs, a page at a time (20 Nov) — the Zones & suburbs screen.
+ * `GET /places/all` still returns every suburb at once for anything else.
+ *
+ * `status`: `active` is what the booking picker offers; `off` is what was taken
+ * off it but kept because jobs stand behind it.
+ */
+export const PLACE_PAGE_SIZE = 50;
+
+export const PlacePageQuerySchema = z
+  .object({
+    zoneId: ZoneSchema.optional(),
+    q: z.string().trim().max(80).optional(),
+    status: z.enum(['active', 'off']).default('active'),
+    page: z.coerce.number().int().min(1).default(1),
+    pageSize: z.coerce.number().int().min(1).max(200).default(PLACE_PAGE_SIZE),
+  })
+  .meta({ id: 'PlacePageQuery' });
+
+export type PlacePageQuery = z.infer<typeof PlacePageQuerySchema>;
+
+export const PlacePageSchema = z
+  .object({
+    data: z.array(PlaceSchema),
+    meta: z.object({
+      page: z.number().int(),
+      pageSize: z.number().int(),
+      total: z.number().int(),
+      totalPages: z.number().int(),
+    }),
+  })
+  .meta({ id: 'PlacePage' });
+
+export type PlacePage = z.infer<typeof PlacePageSchema>;
+
+/**
  * Street address suggestions while typing (Matt, 2 Nov: "Address Auto Complete").
  *
  * A HELPER on the street address box, never a gate: a street in a new estate
@@ -205,6 +240,13 @@ export const AddressDetailsSchema = z
      * service it (or has stopped) — the form says so rather than guessing.
      */
     place: PlaceSchema.nullable(),
+    /**
+     * Where the address is (Matt, 16 Nov) — a zone pin can be dropped by
+     * typing an address. Null when Google gave no point. The booking forms do
+     * not use it: a job is still geocoded after it is booked.
+     */
+    latitude: z.number().min(-90).max(90).nullable().default(null),
+    longitude: z.number().min(-180).max(180).nullable().default(null),
   })
   .meta({ id: 'AddressDetails' });
 
@@ -544,6 +586,22 @@ export const CERTIFICATE_DELIVERY_LABELS: Record<CertificateDelivery, string> = 
 };
 
 /**
+ * The two recycling certificates (Matt, 16 Nov: "There needs to be 2 different
+ * types of recycling certificates: m² & kg / kg only"), chosen on each customer
+ * (24 Nov — it was on the freight item before). Whatever the customer chose, a
+ * certificate covering a pickup with no m² prints kg only: an m² total that
+ * leaves out some of the pickups would not be true of the kilograms beside it.
+ */
+export const CERTIFICATE_TYPES = ['m2-and-kg', 'kg-only'] as const;
+export const CertificateTypeSchema = z.enum(CERTIFICATE_TYPES).meta({ id: 'CertificateType' });
+export type CertificateType = z.infer<typeof CertificateTypeSchema>;
+
+export const CERTIFICATE_TYPE_LABELS: Record<CertificateType, string> = {
+  'm2-and-kg': 'm² and kg',
+  'kg-only': 'kg only',
+};
+
+/**
  * Creating an account directly, with no lead behind it.
  *
  * ── Why this exists ───────────────────────────────────────────────────────
@@ -615,6 +673,8 @@ export const AccountDraftSchema = z
     /** Matt, 2 Nov — emailed, or portal only. Needs an address only when emailed. */
     certificateDelivery: CertificateDeliverySchema.default('email'),
     certificateEmails: CertificateEmailsSchema.default([]),
+    /** Matt, 16 Nov — what their certificates show: m² and kg, or kg only. */
+    certificateType: CertificateTypeSchema.default('m2-and-kg'),
   })
   .meta({ id: 'AccountDraft' });
 
@@ -677,6 +737,11 @@ export const AccountSchema = AccountListItemSchema.extend({
    * `certificateEmails` as each is issued, or only in the portal.
    */
   certificateDelivery: CertificateDeliverySchema.default('email'),
+  /**
+   * Matt, 16 Nov — what this customer's certificates show: m² and kg, or kg
+   * only. A certificate covering a pickup with no m² prints kg only either way.
+   */
+  certificateType: CertificateTypeSchema.default('m2-and-kg'),
   /**
    * Matt, 21 Oct — the onboarding tick when the account was opened. On: their
    * administrator completes the details, the director's guarantee and signs the
@@ -790,6 +855,8 @@ export const AccountUpdateSchema = z
     receivesCertificates: z.boolean().optional(),
     /** Matt, 2 Nov. Left out keeps the current setting, for older clients. */
     certificateDelivery: CertificateDeliverySchema.optional(),
+    /** Matt, 16 Nov. Left out keeps the current setting, for older clients. */
+    certificateType: CertificateTypeSchema.optional(),
     notes: z.string().trim().max(500),
   })
   .meta({ id: 'AccountUpdate' });

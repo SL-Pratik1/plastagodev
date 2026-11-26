@@ -1,9 +1,12 @@
 import type { Response } from 'express';
 import { AppError } from '../../lib/app-error.js';
 import type { ValidatedRequest } from '../../middleware/validate.js';
+import type { PickupReportEmailWriteSchema } from '@plastago/shared';
+import { pickupReportEmailService } from './pickup-report-email.service.js';
 import { reportService, type Caller } from './report.service.js';
 import type {
   CertificateIdParamsSchema,
+  PickupReportAccountParamsSchema,
   CertificatePreviewSchema,
   ListCertificatesQuerySchema,
   PickupVolumeQuerySchema,
@@ -30,6 +33,40 @@ export const reportController = {
     res: Response,
   ): Promise<void> => {
     res.json(await reportService.pickupVolumes(req.validated.query, callerFrom(req)));
+  },
+
+  /* ── The monthly pickup report email (Matt, 16 Nov) ───────────────────── */
+
+  pickupReportEmail: async (
+    req: ValidatedRequest<{ params: typeof PickupReportAccountParamsSchema }>,
+    res: Response,
+  ): Promise<void> => {
+    res.json(await pickupReportEmailService.get(req.validated.params.accountId, callerFrom(req)));
+  },
+
+  savePickupReportEmail: async (
+    req: ValidatedRequest<{
+      params: typeof PickupReportAccountParamsSchema;
+      body: typeof PickupReportEmailWriteSchema;
+    }>,
+    res: Response,
+  ): Promise<void> => {
+    res.json(
+      await pickupReportEmailService.save(
+        req.validated.params.accountId,
+        req.validated.body,
+        callerFrom(req),
+      ),
+    );
+  },
+
+  sendPickupReportEmail: async (
+    req: ValidatedRequest<{ params: typeof PickupReportAccountParamsSchema }>,
+    res: Response,
+  ): Promise<void> => {
+    res.json(
+      await pickupReportEmailService.sendNow(req.validated.params.accountId, callerFrom(req)),
+    );
   },
 
   monthlyVolume: async (
@@ -65,7 +102,9 @@ export const reportController = {
     req: ValidatedRequest<{ body: typeof PrepareCertificateSchema }>,
     res: Response,
   ): Promise<void> => {
-    res.status(201).json(await reportService.prepareCertificate(req.validated.body, callerFrom(req)));
+    res
+      .status(201)
+      .json(await reportService.prepareCertificate(req.validated.body, callerFrom(req)));
   },
 
   /** `{ url, fileName }` — a sample on one brand, never stored against a record. */

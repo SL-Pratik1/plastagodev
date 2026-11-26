@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PlastaGo changes, 16 November</title>
+<style>
+@page { size: A4; margin: 16mm 16mm 18mm; }
+:root { --green: #1d3a28; --green-2: #2f5a3f; --tint: #eef4ef; --line: #d8e0da; --muted: #5d6b62; --ink: #1b221e; --amber: #8a5a00; --amber-tint: #fdf5e6; --red: #8f2d22; --red-tint: #fbeeec; }
+* { box-sizing: border-box; }
+html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body { margin: 0 auto; max-width: 190mm; background: #fff; color: var(--ink); font: 10.5pt/1.45 "Segoe UI", "Helvetica Neue", Arial, sans-serif; }
+@media screen { body { padding: 10mm 6mm; } }
+.cover { border-left: 5px solid var(--green); padding: 2mm 0 2mm 6mm; margin-bottom: 7mm; }
+.cover .brand { font-weight: 700; color: var(--green); letter-spacing: .02em; font-size: 12pt; }
+h1 { font-size: 21pt; line-height: 1.2; margin: 1.5mm 0 3mm; }
+.lede { font-size: 11.5pt; margin: 0 0 2mm; }
+.note { color: var(--muted); margin: 0 0 1mm; font-size: 9.5pt; }
+h2 { font-size: 13pt; color: var(--green); margin: 0 0 3mm; }
+h3 { font-size: 14pt; margin: 6mm 0 2.5mm; display: flex; align-items: center; gap: 3mm; break-after: avoid; }
+.num { display: inline-flex; align-items: center; justify-content: center; width: 8mm; height: 8mm; border-radius: 50%; background: var(--green); color: #fff; font-size: 11pt; flex: none; }
+p { margin: 0 0 2mm; }
+ul, ol { margin: 0 0 3mm; padding-left: 6mm; }
+li { margin: 0 0 1mm; }
+table.summary { width: 100%; border-collapse: collapse; font-size: 9.5pt; }
+table.summary th { text-align: left; background: var(--green); color: #fff; font-weight: 600; padding: 2mm 2.5mm; }
+table.summary td { padding: 2mm 2.5mm; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.summary td:first-child { font-weight: 700; color: var(--green); width: 6mm; }
+table.summary tr:nth-child(even) td { background: #f7faf7; }
+.quote { border-left: 3px solid var(--line); padding: 1mm 0 1mm 4mm; margin: 0 0 3mm; color: #33403a; font-style: italic; }
+.quote p { margin: 0 0 1mm; }
+.result { background: var(--tint); border-left: 4px solid var(--green-2); border-radius: 0 2mm 2mm 0; padding: 3mm 4mm; margin: 3mm 0; break-inside: avoid; }
+.result .label { font-size: 8.5pt; text-transform: uppercase; letter-spacing: .07em; font-weight: 700; color: var(--green-2); margin-bottom: 1.2mm; }
+.result p:last-child, .result ul:last-child { margin-bottom: 0; }
+.confirm { background: var(--amber-tint); border-left: 4px solid var(--amber); border-radius: 0 2mm 2mm 0; padding: 3mm 4mm; margin: 3mm 0; break-inside: avoid; }
+.confirm .label { font-size: 8.5pt; text-transform: uppercase; letter-spacing: .07em; font-weight: 700; color: var(--amber); margin-bottom: 1.2mm; }
+.confirm p:last-child, .confirm ul:last-child { margin-bottom: 0; }
+.notdone { background: var(--red-tint); border-left: 4px solid var(--red); border-radius: 0 2mm 2mm 0; padding: 3mm 4mm; margin: 3mm 0; break-inside: avoid; }
+.notdone .label { font-size: 8.5pt; text-transform: uppercase; letter-spacing: .07em; font-weight: 700; color: var(--red); margin-bottom: 1.2mm; }
+.notdone p:last-child { margin-bottom: 0; }
+table.mini { border-collapse: collapse; width: 100%; font-size: 9.5pt; margin-top: 1mm; }
+table.mini th { text-align: left; font-weight: 600; color: var(--muted); padding: 1mm 2mm; border-bottom: 1px solid var(--line); }
+table.mini td { padding: 1.2mm 2mm; border-bottom: 1px solid var(--line); }
+.where { margin: 0 0 4mm; }
+.where span { display: inline-block; background: var(--green); color: #fff; font-size: 8pt; font-weight: 700; text-transform: uppercase; letter-spacing: .07em; border-radius: 1mm; padding: .4mm 1.8mm; margin-right: 2mm; }
+.status { display: inline-block; font-size: 8pt; font-weight: 700; border-radius: 1mm; padding: .3mm 1.6mm; white-space: nowrap; }
+.s-done { background: #e3efe6; color: var(--green); }
+.s-confirm { background: var(--amber-tint); color: var(--amber); }
+.s-no { background: var(--red-tint); color: var(--red); }
+figure { margin: 0 0 4mm; break-inside: avoid; }
+.crop { overflow: hidden; border: 1px solid var(--line); border-radius: 1.5mm; background: #fff; }
+.crop img { display: block; width: 100%; height: auto; }
+figcaption { font-size: 9pt; color: var(--muted); margin-top: 1.5mm; line-height: 1.35; }
+.row { display: flex; gap: 5mm; align-items: flex-start; justify-content: center; break-inside: avoid; margin-bottom: 1mm; }
+.row figure { flex: none; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 4mm 5mm; }
+.grid2 figure { margin: 0; }
+.grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4mm 4mm; }
+.grid3 figure { margin: 0; }
+.todo { border: 1.5px dashed var(--amber); border-radius: 2mm; padding: 4mm; color: var(--amber); font-size: 9.5pt; margin: 0 0 4mm; background: #fffaf0; break-inside: avoid; }
+h3, .lbl { break-after: avoid; }
+.lbl { margin-bottom: 1mm; }
+.break { break-before: page; }
+section { margin-bottom: 2mm; }
+</style>
+</head>
+<body>
+
+<header class="cover">
+  <div class="brand">PlastaGo</div>
+  <h1>Your 16 November changes</h1>
+  <p class="lede">Your document listed changes in 14 sections. This goes through them in the same order. For each one you'll find your words, what we built, how it works with sample figures, where you'll see it, and whether it's done.</p>
+  <p class="note">The screenshots come from a test copy with sample data, not your live data: two zones called <b>20test Sydney</b> and <b>20test Central Coast</b>, a customer called <b>20test Builders</b>, and a rate card called <b>Standard</b>. Central Coast stands in for Newcastle in your examples, using your Newcastle figures.</p>
+  <p class="note">Updated 25 November: sections 4, 11, 12 and 14.</p>
+</header>
+
+<h2>Summary</h2>
+<table class="summary">
+  <thead><tr><th>#</th><th>Your section</th><th>Status</th><th>Where to find it</th></tr></thead>
+  <tbody>
+    <tr><td>1</td><td><b>Freight Items</b>: name, brand, Multi or Single Rate, Xero codes</td><td><span class="status s-done">Done</span></td><td>Settings → Pricing → Freight items</td></tr>
+    <tr><td>2</td><td><b>Additional Charges</b>: name, Xero ledger account, Xero item code</td><td><span class="status s-done">Done</span></td><td>Settings → Pricing → Additional charges</td></tr>
+    <tr><td>3</td><td><b>Rate Cards</b>: by m², by kg, fixed, Single Rate × quantity, charges on the card</td><td><span class="status s-done">Done</span> <span class="status s-confirm">kg: please confirm</span></td><td>Settings → Pricing → Rate cards</td></tr>
+    <tr><td>4</td><td><b>Branding</b>: brands belong to freight items only</td><td><span class="status s-done">Done</span></td><td>Freight items → Brand</td></tr>
+    <tr><td>5</td><td><b>Recycling Certificates</b>: two types, two weighing methods</td><td><span class="status s-done">Done</span> <span class="status s-confirm">set per customer, weighbridge: please confirm</span></td><td>Customers → a customer → Edit details → Certificate shows</td></tr>
+    <tr><td>6</td><td><b>Email and SMS</b>: on/off, new emails, keep a copy, resend</td><td><span class="status s-done">Done</span></td><td>Settings → Email templates / SMS templates</td></tr>
+    <tr><td>7</td><td><b>Dispatch</b>: live driver locations on a map</td><td><span class="status s-no">Not done yet</span></td><td>—</td></tr>
+    <tr><td>8</td><td><b>Job Creation/Editing</b>: search, m²/kg/quantity, charges, public link, add to run</td><td><span class="status s-done">Done</span></td><td>Jobs → Create job, and the job page</td></tr>
+    <tr><td>9</td><td><b>Invoicing</b>: edit prices and add charges; export as Approved</td><td><span class="status s-done">Edit: done</span> <span class="status s-no">Approved: not yet</span></td><td>Invoices → an invoice</td></tr>
+    <tr><td>10</td><td><b>Zones</b>: a pin or an address, and a radius in km</td><td><span class="status s-done">Done</span></td><td>Settings → Pricing → Zones &amp; suburbs → Set area</td></tr>
+    <tr><td>11</td><td><b>Out of Area</b>: road distance from the zone edge × price per km, shown in the estimate before booking</td><td><span class="status s-done">Done</span> <span class="status s-confirm">one way: please confirm</span></td><td>The estimate on Create job and Book pickup, then the job</td></tr>
+    <tr><td>12</td><td><b>Reports</b>: monthly email on the 1st, on for every new customer, goes to the Accounts contact unless you type an email, freight item filter</td><td><span class="status s-done">Done</span></td><td>Customer → Preferences, and Reports</td></tr>
+    <tr><td>13</td><td><b>Extractor</b>: read a shared mailbox only</td><td><span class="status s-no">Not done yet</span></td><td>—</td></tr>
+    <tr><td>14</td><td><b>Users</b>: staff and customers on separate tabs, and on the customer; Invite offers only that side's roles</td><td><span class="status s-done">Done</span></td><td>Users, and Customer → Users</td></tr>
+  </tbody>
+</table>
+<p class="note" style="margin-top:2mm"><span class="status s-confirm">Please confirm</span> means it's built and working the way we describe below. Tell us if it should work differently.</p>
+
+<!-- ───────────────────────────── 1 ───────────────────────────── -->
+<section class="break">
+<h3><span class="num">1</span>Freight Items</h3>
+<div class="quote"><p>“Freight Items should have the following options: Name, Brand, How it is priced (Multi Rate / Single Rate), Xero ledger account, Xero Item Code (For Multi Rate, there will need to be 2: one for Service Charge and one for Weight Charge).”</p></div>
+<p class="lbl"><b>What we built:</b></p>
+<ul>
+  <li>Every freight item has a <b>Name</b>, a <b>Brand</b>, <b>How it is priced</b> (<b>Multi Rate</b> or <b>Single Rate</b>), a <b>Xero account code</b> and a <b>Xero item code</b>.</li>
+  <li>A <b>Multi Rate</b> item has <b>two item codes</b>, one for the service charge and one for the weight charge. A <b>Single Rate</b> item has one.</li>
+  <li>The list shows each item's pricing, brand, Xero codes and how many rate cards price it.</li>
+  <li>The two plasterboard items the portal books (bagged and hand load) are always Multi Rate. Other items can be either, and can be switched off.</li>
+  <li>Each invoice line is sent to Xero with the codes of the item or charge it came from.</li>
+</ul>
+<p class="where"><span>Where</span>Settings → Pricing → Freight items.</p>
+<div class="row"><figure style="width:178mm"><div class="crop"><img src="screenshots/s01-freight-list.png" alt=""></div><figcaption>The freight items list. Hook bin 10 m³ and Brick pallet are Single Rate. Skip bag 1 m³ is a third Multi Rate item.</figcaption></figure></div>
+<div class="row">
+  <figure style="width:56mm"><div class="crop"><img src="screenshots/s01-edit-multi-rate.png" alt=""></div><figcaption>A Multi Rate item: one account code and two item codes.</figcaption></figure>
+  <figure style="width:56mm"><div class="crop"><img src="screenshots/s01-edit-single-rate.png" alt=""></div><figcaption>A Single Rate item: one account code and one item code.</figcaption></figure>
+  <figure style="width:56mm"><div class="crop"><img src="screenshots/s01-add-pricing-options.png" alt=""></div><figcaption>Adding an item: choose Multi Rate or Single Rate.</figcaption></figure>
+</div>
+</section>
+
+<!-- ───────────────────────────── 2 ───────────────────────────── -->
+<section>
+<h3><span class="num">2</span>Additional Charges</h3>
+<div class="quote"><p>“Additional Charge items should have the following options: Name, Xero ledger account, Xero Item Code.”</p></div>
+<p class="lbl"><b>What we built:</b></p>
+<ul>
+  <li>Each additional charge has a <b>Name</b>, a <b>standard price</b>, whether it <b>needs approval</b>, a <b>Xero account code</b> and a <b>Xero item code</b>.</li>
+  <li>The list shows the price, the approval rule and the Xero codes. <b>Edit</b> opens all of them in one place.</li>
+  <li>Contamination and Extra bags need approval before they're invoiced. Fuel levy, Futile pickup and Recycling bags don't.</li>
+</ul>
+<p class="where"><span>Where</span>Settings → Pricing → Additional charges. A rate card can set its own price for each charge (see section 3).</p>
+<div class="row"><figure style="width:178mm"><div class="crop"><img src="screenshots/s02-charges-list.png" alt=""></div><figcaption>The additional charges, each with its price, approval rule and Xero codes.</figcaption></figure></div>
+<div class="row"><figure style="width:70mm"><div class="crop"><img src="screenshots/s02-edit-charge.png" alt=""></div><figcaption>Editing a charge: name, price, approval and Xero codes.</figcaption></figure></div>
+</section>
+
+<!-- ───────────────────────────── 3 ───────────────────────────── -->
+<section class="break">
+<h3><span class="num">3</span>Rate Cards</h3>
+<div class="quote">
+  <p>“Multi Rate – Each Multi Rate Freight Item should have its own Service Charge based on Zone, Weight Charge based on Zone and: By m2 (EG Sydney: $220 + $0.16/m2, Newcastle: $250 + $0.20/m2), By KG (EG Sydney: $220 + $0.16/kg, Newcastle: $250 + $0.20/kg), Fixed Price (EG Sydney: $220 + $160, Newcastle: $250 + $200).”</p>
+  <p>“Single Rate – Each Single Rate Freight Item should have its own Fixed Price based on Zone &amp; Quantity (EG Sydney: $1500 × 1 = $1500, $1500 × 2 = $3000; Newcastle: $1800 × 1 = $1800, $1800 × 2 = $3600).”</p>
+  <p>“Additional Charges need to be on the rate card so they can be different for different customers.”</p>
+</div>
+<p class="lbl"><b>What we built:</b></p>
+<ul>
+  <li>A rate card has one row per zone: the <b>service fee</b> and the <b>weight charge</b>, either <b>per m²</b>, <b>per kg</b> or <b>fixed</b>. Every Multi Rate item uses this row by default.</li>
+  <li><b>Items with their own price:</b> any Multi Rate item can have its own service fee and weight charge in a zone (per m², per kg or fixed). That's how each item gets its own price, as you asked, without retyping every item in every zone.</li>
+  <li>Each <b>Single Rate</b> item has its own column: one price per zone, charged × the quantity, with <b>no service fee</b>. Leave it empty and that card doesn't offer the item in that zone.</li>
+  <li>The card's <b>Additional charges</b> tab sets this card's own price for each charge. An empty box means the standard price.</li>
+  <li>Each customer is put on a rate card. <b>Change prices</b> starts new prices from a date, and <b>Price history</b> keeps the old ones. Jobs already booked keep their price.</li>
+</ul>
+<div class="result"><div class="label">Your examples, on the Standard rate card</div>
+<table class="mini">
+  <tr><th>How it is charged</th><th>Item in the test</th><th>Sydney</th><th>Central Coast (your Newcastle figures)</th></tr>
+  <tr><td>Multi Rate, by m² (zone price)</td><td>Hand load, 100 m²</td><td>$220 + 100 × $0.16 = <b>$236</b></td><td>$250 + 100 × $0.20 = <b>$270</b></td></tr>
+  <tr><td>Multi Rate, by kg (own price)</td><td>Bagged, 1,000 kg</td><td>$220 + 1,000 × $0.16 = <b>$380</b></td><td>$250 + 1,000 × $0.20 = <b>$450</b></td></tr>
+  <tr><td>Multi Rate, fixed (own price)</td><td>Skip bag 1 m³</td><td>$220 + $160 = <b>$380</b></td><td>$250 + $200 = <b>$450</b></td></tr>
+  <tr><td>Single Rate × 1</td><td>Hook bin 10 m³</td><td><b>$1,500</b></td><td><b>$1,800</b></td></tr>
+  <tr><td>Single Rate × 2</td><td>Hook bin 10 m³ × 2</td><td><b>$3,000</b></td><td><b>$3,600</b></td></tr>
+  <tr><td>Charge on the card</td><td>Recycling bags</td><td colspan="2"><b>$25</b> each on this card (standard price $30)</td></tr>
+</table>
+<p style="margin-top:2mm">Every figure above was taken from Create job in the test copy, and each one matches your document exactly. All amounts are ex GST.</p></div>
+<p class="where"><span>Where</span>Settings → Pricing → Rate cards → a card. The prices show up on Jobs → Create job (the Estimate), on the job and on its invoice.</p>
+</section>
+
+<section>
+<div class="row"><figure style="width:178mm"><div class="crop"><img src="screenshots/s03-card-prices.png" alt=""></div><figcaption>The Standard rate card. Each zone has a service fee and a weight charge, the Single Rate items have their own columns, and the items with their own price are listed underneath.</figcaption></figure></div>
+<div class="row"><figure style="width:150mm"><div class="crop"><img src="screenshots/s03-own-prices.png" alt=""></div><figcaption>Change prices → Items with their own price: Bagged per kg, and Skip bag fixed, in each zone.</figcaption></figure></div>
+<div class="row">
+  <figure style="width:110mm"><div class="crop"><img src="screenshots/s03-card-charges.png" alt=""></div><figcaption>The card's Additional charges tab: Recycling bags at $25 on this card.</figcaption></figure>
+  <figure style="width:62mm"><div class="crop"><img src="screenshots/s03-customer-rate-card.png" alt=""></div><figcaption>The customer is on the Standard rate card.</figcaption></figure>
+</div>
+</section>
+
+<section class="break">
+<h2>Every case on Create job, for 20test Builders (Standard card)</h2>
+<p class="note">The Estimate on Create job for each of your examples. Sydney first, then Central Coast with your Newcastle figures.</p>
+<div class="grid3">
+  <figure><div class="crop"><img src="screenshots/s03-case-syd-m2-est.png" alt=""></div><figcaption><b>Sydney, by m²:</b> Hand load, 100 m² = $220 + $16 = <b>$236</b>.</figcaption></figure>
+  <figure><div class="crop"><img src="screenshots/s03-case-syd-kg-est.png" alt=""></div><figcaption><b>Sydney, by kg:</b> Bagged, 1,000 kg = $220 + $160 = <b>$380</b>.</figcaption></figure>
+  <figure><div class="crop"><img src="screenshots/s03-case-syd-fixed-est.png" alt=""></div><figcaption><b>Sydney, fixed:</b> Skip bag = $220 + $160 = <b>$380</b>, whatever the m².</figcaption></figure>
+  <figure><div class="crop"><img src="screenshots/s03-case-cc-m2-est.png" alt=""></div><figcaption><b>Central Coast, by m²:</b> Hand load, 100 m² = $250 + $20 = <b>$270</b>.</figcaption></figure>
+  <figure><div class="crop"><img src="screenshots/s03-case-cc-kg-est.png" alt=""></div><figcaption><b>Central Coast, by kg:</b> Bagged, 1,000 kg = $250 + $200 = <b>$450</b>.</figcaption></figure>
+  <figure><div class="crop"><img src="screenshots/s03-case-cc-fixed-est.png" alt=""></div><figcaption><b>Central Coast, fixed:</b> Skip bag = $250 + $200 = <b>$450</b>.</figcaption></figure>
+  <figure><div class="crop"><img src="screenshots/s03-case-syd-single-1-est.png" alt=""></div><figcaption><b>Sydney, Single Rate × 1:</b> Hook bin = <b>$1,500</b>. No service fee.</figcaption></figure>
+  <figure><div class="crop"><img src="screenshots/s03-case-syd-single-2-est.png" alt=""></div><figcaption><b>Sydney, Single Rate × 2:</b> 2 × $1,500 = <b>$3,000</b>.</figcaption></figure>
+  <figure><div class="crop"><img src="screenshots/s03-case-cc-single-1-est.png" alt=""></div><figcaption><b>Central Coast, Single Rate × 1:</b> Hook bin = <b>$1,800</b>.</figcaption></figure>
+  <figure><div class="crop"><img src="screenshots/s03-case-cc-single-2-est.png" alt=""></div><figcaption><b>Central Coast, Single Rate × 2:</b> 2 × $1,800 = <b>$3,600</b>.</figcaption></figure>
+  <figure><div class="crop"><img src="screenshots/s03-case-syd-m2-bags-est.png" alt=""></div><figcaption><b>A charge at the card price:</b> 2 recycling bags at the card’s <b>$25</b> = $50, on top of the $236.</figcaption></figure>
+</div>
+<div class="confirm"><div class="label">Please confirm: charging by kg</div>
+<ul>
+  <li>When an item is charged by kg, Create job asks for the <b>expected kg</b>, and the estimate uses it.</li>
+  <li>The real kg can be set later on the job with <b>Set kg</b>. The invoice waits until a kg is entered.</li>
+  <li>A share of a truck's weighed load is never billed as a job's kg.</li>
+</ul></div>
+</section>
+
+<!-- ───────────────────────────── 4 ───────────────────────────── -->
+<section class="break">
+<h3><span class="num">4</span>Branding</h3>
+<div class="quote"><p>“Brands need to be linked to freight items, not to customers. … It is one business with multiple brands of products or services. Multi-brand is, I suppose, what I would call it if it needed a label, not multi-tenant.”</p></div>
+<p class="lbl"><b>What we built:</b></p>
+<ul>
+  <li>Each freight item has a <b>Brand</b>. A job takes its brand from its freight item when it's booked.</li>
+  <li>That's the only place a brand is chosen. Customers and users have no brand to pick.</li>
+  <li>That brand's logo, company name, ABN, invoice prefix and bank details go on the job's invoice and recycling certificate.</li>
+  <li>Customers, drivers, staff and the Xero file are shared across brands. Any customer can book any item.</li>
+  <li>Settings → Brands shows how many freight items use each brand.</li>
+</ul>
+<p class="where"><span>Where</span>Settings → Pricing → Freight items → Brand, and Settings → Brands.</p>
+<div class="row">
+  <figure style="width:62mm"><div class="crop"><img src="screenshots/s04-item-brand.png" alt=""></div><figcaption>Brick pallet is invoiced as Test Brand (a test brand).</figcaption></figure>
+  <figure style="width:110mm"><div class="crop"><img src="screenshots/s04-brands.png" alt=""></div><figcaption>Settings → Brands.</figcaption></figure>
+</div>
+</section>
+
+<!-- ───────────────────────────── 5 ───────────────────────────── -->
+<section>
+<h3><span class="num">5</span>Recycling Certificates</h3>
+<div class="quote"><p>“There needs to be 2 different types of recycling certificates: m2 &amp; kg; kg only. There need to be 2 different types of weighing methods: Crane Scale (For jobs weighed by crane scales); Weighbridge (For jobs weighed by weighbridge only).”</p></div>
+<p class="lbl"><b>What we built:</b></p>
+<ul>
+  <li>Each customer says what their certificates show: <b>m² and kg</b>, or <b>kg only</b>. It's chosen next to <b>Receives certificates</b> when the customer is set up, and can be changed at any time. Every existing customer starts on m² and kg.</li>
+  <li>A kg-only certificate prints the weight without an m² figure.</li>
+  <li>Whatever the customer chose, a certificate covering a pickup with no m², such as a hook bin, prints <b>kg only</b>. An m² total that leaves some pickups out wouldn't match the kilograms beside it.</li>
+  <li>Each job records how it was weighed: <b>crane scale</b> when the driver weighs it on the crane, or <b>weighbridge</b>.</li>
+  <li>The certificate prints the weighing method: crane scale, weighbridge, or both when it covers jobs weighed both ways.</li>
+</ul>
+<div class="confirm"><div class="label">Please confirm: when a job counts as weighbridge</div>
+<p>A job is weighed by weighbridge when it was the <b>only job</b> on the truck's load at tip-off, so the weighbridge weight is that job's own weight. When a load holds several jobs, the weighbridge figure can't be split fairly, so it isn't used as any one job's weight.</p></div>
+<div class="confirm"><div class="label">Please confirm: the choice is made on the customer</div>
+<p>Your note didn't say where the choice is made, so it's on each customer: each builder gets the certificate they report with. Tell us if it should be decided another way, for example on each job.</p></div>
+<p class="where"><span>Where</span>Customers → a customer → Edit details → Certificate shows. It's also on New customer, and when a lead becomes a customer. The certificate is issued from the job.</p>
+<div class="row"><figure style="width:110mm"><div class="crop"><img src="screenshots/s05-certificate-type.png" alt=""></div><figcaption>Certificate shows, on a customer, under Receives certificates.</figcaption></figure></div>
+<div class="result"><div class="label">The three cases in the test</div>
+<table class="mini">
+  <tr><th>Job</th><th>Certificate shows</th><th>Weighed by</th><th>Certificate</th></tr>
+  <tr><td>#61311 Hand load, 100 m²</td><td>m² and kg</td><td>Weighbridge, only job on the load</td><td>PG-CERT-2026-0001: 100 m², 860 kg</td></tr>
+  <tr><td>#61314 Hook bin</td><td>kg only: a hook bin has no m²</td><td>Weighbridge, only job on the load</td><td>PG-CERT-2026-0002: 1,240 kg</td></tr>
+  <tr><td>#61315 Bagged, 4 bags</td><td>m² and kg</td><td>Crane scale, 410 kg</td><td>PG-CERT-2026-0003: 60 m², 410 kg</td></tr>
+</table>
+<p style="margin-top:2mm">20test Builders is set to m² and kg. Each certificate was issued and emailed by itself when the driver tipped off. A hand-loaded job isn't crane-weighed: its weight comes from the weighbridge.</p></div>
+<div class="row"><figure style="width:178mm"><div class="crop"><img src="screenshots/s05-certificates.png" alt=""></div><figcaption>Reports → Certificates: the three certificates, with View and Resend.</figcaption></figure></div>
+<div class="row"><figure style="width:86mm"><div class="crop" style="aspect-ratio:952/760"><img src="screenshots/s05-cert-0001.png" alt=""></div><figcaption><b>m² and kg</b>, weighed by <b>weighbridge</b>: the hand load job.</figcaption></figure><figure style="width:86mm"><div class="crop" style="aspect-ratio:952/760"><img src="screenshots/s05-cert-0002.png" alt=""></div><figcaption><b>kg only</b>, weighed by <b>weighbridge</b>: the hook bin. No m² is shown.</figcaption></figure></div>
+<div class="row"><figure style="width:86mm"><div class="crop" style="aspect-ratio:952/760"><img src="screenshots/s05-cert-0003.png" alt=""></div><figcaption><b>m² and kg</b>, weighed by <b>crane scale</b>: the bagged job.</figcaption></figure><figure style="width:45mm"><div class="crop"><img src="screenshots/s05-driver-crane-weight.png" alt=""></div><figcaption>The driver app: 4 bags, 410 kg weighed on the crane.</figcaption></figure></div>
+</section>
+
+<!-- ───────────────────────────── 6 ───────────────────────────── -->
+<section class="break">
+<h3><span class="num">6</span>Email and SMS</h3>
+<div class="quote"><p>“I need the ability to turn notifications on and off using a toggle switch. Need more email templates (eg Contamination Charge Email, Additional Bag email). I need a toggle switch for each email notification as to whether to keep a copy of the sent email. I need an option to resend invoices and additional charge job notifications.”</p></div>
+<p class="lbl"><b>What we built:</b></p>
+<ul>
+  <li><b>Send this email / Send this text:</b> an on/off switch on every email and every SMS. A switched-off message is logged as skipped, not sent. Sign-in codes and password emails can't be switched off.</li>
+  <li><b>Two new emails</b>, <b>Contamination charge</b> and <b>Additional bags</b>, are sent when the office approves the charge. They go to the job's site contact, or to the customer's accounts contact if the job has none. Their wording can be edited like any other email.</li>
+  <li><b>Keep a copy:</b> a switch on each email saves the sent email in the mailbox it was sent from. Invoices and purchase order requests keep a copy by default. Sign-in codes and password emails are never kept.</li>
+  <li><b>Resend:</b> invoices can be resent from the invoice, and an approved contamination or extra bags charge has <b>Resend email</b>.</li>
+</ul>
+<p class="where"><span>Where</span>Settings → Email templates, and Settings → SMS templates (Super Admin).</p>
+<div class="row"><figure style="width:80mm"><div class="crop"><img src="screenshots/s06-email-switches.png" alt=""></div><figcaption>The two switches on each email.</figcaption></figure></div>
+<div class="grid2">
+  <figure><div class="crop"><img src="screenshots/s06-email-contamination.png" alt=""></div><figcaption>The new Contamination charge email, with a preview.</figcaption></figure>
+  <figure><div class="crop"><img src="screenshots/s06-email-extra-bags.png" alt=""></div><figcaption>The new Additional bags email.</figcaption></figure>
+</div>
+<div class="row" style="margin-top:4mm"><figure style="width:150mm"><div class="crop"><img src="screenshots/s06-sms.png" alt=""></div><figcaption>SMS templates, each with its own on/off switch.</figcaption></figure></div>
+<div class="row"><figure style="width:178mm"><div class="crop"><img src="screenshots/s06-approvals.png" alt=""></div><figcaption>Approvals: the driver's contamination charge, waiting for the office.</figcaption></figure></div>
+<div class="row"><figure style="width:178mm"><div class="crop" style="aspect-ratio:1126/488"><img src="screenshots/s06-resend-email.png" alt=""></div><figcaption>Once approved, the <b>Contamination charge</b> email goes to the customer by itself. <b>Resend email</b> sends it again.</figcaption></figure></div>
+<div class="row"><figure style="width:130mm"><div class="crop" style="aspect-ratio:1174/560"><img src="screenshots/s06-resend-invoice.png" alt=""></div><figcaption>A sent invoice has <b>Resend invoice</b>.</figcaption></figure></div>
+</section>
+
+<!-- ───────────────────────────── 7 ───────────────────────────── -->
+<section>
+<h3><span class="num">7</span>Dispatch</h3>
+<div class="quote"><p>“Need a place where I can see live driver locations on a map.”</p></div>
+<div class="notdone"><div class="label">Not done yet</div>
+<p>A live map needs the driver app to keep sending each driver's location while they work. That's part of the driver app, which is built separately. Once it sends locations, we'll add the map to Dispatch.</p></div>
+</section>
+
+<!-- ───────────────────────────── 8 ───────────────────────────── -->
+<section class="break">
+<h3><span class="num">8</span>Job Creation/Editing</h3>
+<div class="quote"><p>“Customer dropdown needs to be searchable by name or customer code. When a Multi Rate Freight Item is selected, then m2 or kg is entered depending on what that Freight Item calls for. When a Single Rate Freight Item is selected, the m2/kg changes to ask for a quantity instead. A place to add Additional Charges to a job (eg Fuel Levy). Show public job link in job card. Ability to add a job to a run from the job card.”</p></div>
+<p class="lbl"><b>What we built:</b></p>
+<ul>
+  <li><b>Customer search:</b> type part of the name or the customer code (e.g. TBS) and pick from the matches. The keyboard works too.</li>
+  <li><b>m², kg or quantity:</b> Create job asks for the <b>Expected m²</b> or the <b>Expected kg</b>, whichever the item is charged by in that zone. A Single Rate item asks for a <b>Quantity</b> instead (see the cases in section 3).</li>
+  <li><b>Add charge</b> on the job's Charges tab picks a charge from your price list at the customer's price, with a quantity and a note. Contamination and futile pickups still come from the driver's report.</li>
+  <li><b>Public job link</b> on the job page, with <b>Copy</b> and <b>Open</b>. It opens the job's public photos page.</li>
+  <li><b>Add to run</b> on the job page puts an open job on a run.</li>
+</ul>
+<p class="where"><span>Where</span>Jobs → Create job, and Jobs → a job.</p>
+<div class="row"><figure style="width:110mm"><div class="crop"><img src="screenshots/s08-customer-search.png" alt=""></div><figcaption>The customer box, searched by the code “TBS”.</figcaption></figure></div>
+<div class="grid2">
+  <figure><div class="crop"><img src="screenshots/s08-fields-m2.png" alt=""></div><figcaption>Hand load (charged per m²): <b>Expected m²</b>.</figcaption></figure>
+  <figure><div class="crop"><img src="screenshots/s08-fields-kg.png" alt=""></div><figcaption>Bagged (charged per kg on this card): <b>Expected kg</b>, with the m² kept for the record only.</figcaption></figure>
+  <figure><div class="crop"><img src="screenshots/s08-fields-qty.png" alt=""></div><figcaption>Hook bin (Single Rate): <b>Quantity</b> instead of m² or kg.</figcaption></figure>
+</div>
+<div class="row"><figure style="width:150mm"><div class="crop"><img src="screenshots/s08-job-page.png" alt=""></div><figcaption>The job page: <b>Add to run</b> at the top, and the <b>public job link</b> with Copy and Open. (In the test copy the link starts with localhost. On the live site it starts with erp.plastago.com.au.)</figcaption></figure></div>
+<div class="row">
+  <figure style="width:62mm"><div class="crop"><img src="screenshots/s08-add-charge-fuel.png" alt=""></div><figcaption>Add charge: Fuel levy, $15.</figcaption></figure>
+  <figure style="width:62mm"><div class="crop"><img src="screenshots/s08-add-charge-bags.png" alt=""></div><figcaption>Add charge: 2 recycling bags at this customer's card price, $25 each.</figcaption></figure>
+</div>
+<div class="row"><figure style="width:178mm"><div class="crop" style="aspect-ratio:1136/388"><img src="screenshots/s08-job-charges.png" alt=""></div><figcaption>The job's charges: the fuel levy and the 2 bags sit with the pickup's own lines, and go on its invoice.</figcaption></figure></div>
+<div class="row">
+  <figure style="width:66mm"><div class="crop"><img src="screenshots/s08-add-to-run-new.png" alt=""></div><figcaption>Add to run: start a new run from the job.</figcaption></figure>
+  <figure style="width:66mm"><div class="crop"><img src="screenshots/s08-add-to-run.png" alt=""></div><figcaption>The next job goes onto that run.</figcaption></figure>
+  <figure style="width:40mm"><div class="crop"><img src="screenshots/s08-driver-run-done.png" alt=""></div><figcaption>The driver's phone: the day's jobs, done.</figcaption></figure>
+</div>
+</section>
+
+<!-- ───────────────────────────── 9 ───────────────────────────── -->
+<section class="break">
+<h3><span class="num">9</span>Invoicing</h3>
+<div class="quote"><p>“I need to be able to manually edit invoice pricing or add charges to an invoice. Invoices should export to Xero as approved not draft.”</p></div>
+<p class="lbl"><b>What we built:</b></p>
+<ul>
+  <li>On an invoice that hasn't been sent yet (a draft, or one waiting for a PO), you can:
+    <ul>
+      <li><b>change the price or quantity</b> of a line</li>
+      <li><b>add a charge</b> from the price list, with the customer's price filled in and editable</li>
+      <li><b>remove</b> a line that was added by hand</li>
+    </ul></li>
+  <li>Each change asks for a <b>reason</b>. It's recorded with who and when, and shows on the job's timeline as <b>Invoice changed</b>.</li>
+  <li>Super Admin, Operations and Office staff can make these changes.</li>
+  <li>Once an invoice has been sent, it can't be changed this way.</li>
+</ul>
+<div class="notdone"><div class="label">Not done yet: export to Xero as Approved</div>
+<p>Invoices still go to Xero as <b>Draft</b>. To send them as <b>Approved</b>, every line needs a Xero account code your accountant has confirmed, because Xero won't approve a line without one. Each item and charge now carries its codes (sections 1 and 2). Once your accountant confirms the codes, we'll switch the export to Approved.</p></div>
+<div class="result"><div class="label">Example</div><p>20test Builders needs a PO before it's invoiced, so the invoice for job #61311 waited for one. Before it was sent, the fuel levy was changed from <b>$15 to $18</b> and <b>1 more recycling bag</b> ($25) was added, each with a reason. The invoice went from $301.00 to <b>$329.00</b> ex GST.</p></div>
+<p class="where"><span>Where</span>Invoices → an invoice that hasn't been sent: the pencil on a line, and Add charge.</p>
+<div class="row">
+  <figure style="width:76mm"><div class="crop"><img src="screenshots/s09-change-line.png" alt=""></div><figcaption>Changing the fuel levy price, with the reason.</figcaption></figure>
+  <figure style="width:76mm"><div class="crop"><img src="screenshots/s09-add-charge.png" alt=""></div><figcaption>Adding a charge from the price list, at the customer's price.</figcaption></figure>
+</div>
+<div class="row"><figure style="width:160mm"><div class="crop"><img src="screenshots/s09-invoice-after.png" alt=""></div><figcaption>The invoice afterwards: the new price, the added line, and <b>Changes</b> listing who changed what, when and why.</figcaption></figure></div>
+<div class="row"><figure style="width:178mm"><div class="crop"><img src="screenshots/s09-job-timeline.png" alt=""></div><figcaption>The job's timeline: both changes show as <b>Invoice changed</b>, with the reason.</figcaption></figure></div>
+</section>
+
+<!-- ───────────────────────────── 10 ───────────────────────────── -->
+<section>
+<h3><span class="num">10</span>Zones</h3>
+<div class="quote"><p>“Drop a pin on a map or type an address and select a radius in km to specify an area.”</p></div>
+<p class="lbl"><b>What we built:</b></p>
+<ul>
+  <li>Each zone has an <b>Area</b>: a centre and a distance in km.</li>
+  <li>Choose the centre by typing a suburb, typing a <b>street address</b>, or clicking the <b>map</b>.</li>
+  <li><b>Find suburbs</b> lists every suburb inside the circle, nearest first, and marks each one as new, already in the zone, or in another zone. Add the ones you want, or just save the area.</li>
+  <li>The area is also what the out-of-area charge measures from (section 11).</li>
+</ul>
+<p class="where"><span>Where</span>Settings → Pricing → Zones &amp; suburbs → a zone → Set area / Change area.</p>
+<div class="row">
+  <figure style="width:82mm"><div class="crop"><img src="screenshots/s10-area-dialog.png" alt=""></div><figcaption>20test Sydney: 8 km around Wyong. 28 suburbs inside, 27 of them already in the zone.</figcaption></figure>
+  <figure style="width:90mm"><div class="crop"><img src="screenshots/s10-zone-area.png" alt=""></div><figcaption>The zone shows its area.</figcaption></figure>
+</div>
+</section>
+
+<!-- ───────────────────────────── 11 ───────────────────────────── -->
+<section class="break">
+<h3><span class="num">11</span>Out of Area</h3>
+<div class="quote"><p>“If a job is out of area, the on-road distance from the edge of the nearest zone needs to be calculated and added to the job at the Out of Area price per km.”</p></div>
+<p class="lbl"><b>What we built:</b></p>
+<ul>
+  <li>While a job is being booked, PlastaGo checks whether its address is inside any zone's area.</li>
+  <li>If it's outside every area, PlastaGo works out the <b>road distance</b> from the nearest zone's centre and takes off that zone's radius, which gives the distance from the zone's <b>edge</b>. It rounds to whole km, one way.</li>
+  <li>The charge is km × the <b>Out of area price per km</b>. The customer's rate card price is used if it has one, otherwise the standard price.</li>
+  <li><b>It shows in the estimate before the job is booked</b>, with a warning bar, and the estimate total includes it. This works on both booking screens:
+    <ul>
+      <li><b>Create job</b> (office): “Outside all zones — Out of area charge”</li>
+      <li><b>Book pickup</b> (customer portal): “This address is outside our standard service area”</li>
+    </ul></li>
+  <li>When the job is booked, the <b>Out of area</b> charge is added to the job and goes on the invoice. The job's timeline says how far and how much.</li>
+  <li>If the road distance can't be found, the warning says so and the estimate leaves the charge out. The office adds it by hand: Job → Charges → Add charge → Out of area.</li>
+</ul>
+<div class="result"><div class="label">Example</div>
+<p>20test Sydney's area is 8 km around Wyong. A job on Pacific Highway, <b>Doyalson</b> is 12 km by road beyond the edge, so <b>12 km × $2.00 = $24.00</b> ex GST is added. For 50 m² of plasterboard the estimate is $252.00 ex GST ($277.20 inc GST), with the $24.00 included.</p></div>
+<div class="confirm"><div class="label">Please confirm</div>
+<ul>
+  <li>The distance is <b>one way</b>, from the edge of the nearest zone, rounded to whole km.</li>
+</ul></div>
+<p class="where"><span>Where</span>Set the price per km under Settings → Pricing → Additional charges → Out of area. The charge shows in the estimate on Jobs → Create job and on the customer portal's Book pickup, then on the job and the invoice.</p>
+<div class="row">
+  <figure style="width:40mm"><div class="crop"><img src="screenshots/s11-out-of-area-charge.png" alt=""></div><figcaption>The Out of area charge: $2.00 per km.</figcaption></figure>
+  <figure style="width:84mm"><div class="crop"><img src="screenshots/s11-create-job-address.png" alt=""></div><figcaption>Create job: 20test Builders, Pacific Highway, Doyalson.</figcaption></figure>
+</div>
+<div class="row">
+  <figure style="width:52mm"><div class="crop"><img src="screenshots/s11-estimate-office.png" alt=""></div><figcaption>Create job, before booking: the warning, and “Out of area — 12 km beyond 20test Sydney” $24.00 in the total.</figcaption></figure>
+  <figure style="width:74mm"><div class="crop"><img src="screenshots/s11-estimate-portal.png" alt=""></div><figcaption>The customer portal, Book pickup, same address: the customer sees the charge before booking.</figcaption></figure>
+</div>
+<div class="row"><figure style="width:150mm"><div class="crop"><img src="screenshots/s11-job-charges.png" alt=""></div><figcaption>Once booked, the Doyalson job: “Out of area, 12 km beyond 20test Sydney”, 12 × $2.00 = $24.00.</figcaption></figure></div>
+<div class="row"><figure style="width:150mm"><div class="crop"><img src="screenshots/s11-job-timeline.png" alt=""></div><figcaption>The job's timeline says what was added.</figcaption></figure></div>
+</section>
+
+<!-- ───────────────────────────── 12 ───────────────────────────── -->
+<section class="break">
+<h3><span class="num">12</span>Reports</h3>
+<div class="quote"><p>“Need a way to setup monthly pickup volumes reports to be automatically emailed to customers on the 1st of the month for the previous month. The pickup volume report needs to be Freight Item selectable.”</p></div>
+<p class="lbl"><b>What we built:</b></p>
+<ul>
+  <li>A <b>Monthly pickup report</b> card on each customer's <b>Preferences</b> tab:
+    <ul>
+      <li>an on/off switch. <b>Every new customer starts with it on.</b></li>
+      <li>a line under the switch saying who gets it, e.g. “On — goes to the Accounts contact, …, on the 1st.”</li>
+      <li>up to 5 email addresses. Left blank, it goes to the customer's <b>Accounts contact</b> email, which shows greyed out in the box.</li>
+      <li>which freight items to include</li>
+      <li><b>Send … now</b>, which sends last month's report straight away</li>
+      <li>a list of recent sends</li>
+    </ul></li>
+  <li>If there's no email at all (none typed and no Accounts contact email), a warning bar says <b>Nobody will get this report</b> and asks for an email address, or an Accounts contact email on the customer (Edit details). Nothing is sent until one is added.</li>
+  <li>On the 1st of each month (from 7 am Sydney time), PlastaGo emails last month's pickup volumes report to every customer who has it on, with the Excel file attached. A month with no pickups is never sent, and the automatic email never goes twice for the same month.</li>
+  <li>The Pickup volumes report has a <b>Freight items</b> filter. The Excel file lists the items chosen.</li>
+  <li>The email's wording is in Settings → Email templates → Monthly pickup report.</li>
+</ul>
+<p class="where"><span>Where</span>Customers → a customer → Preferences, and Reports → Pickup volumes.</p>
+<div class="row"><figure style="width:178mm"><div class="crop"><img src="screenshots/s12-report-accounts.png" alt=""></div><figcaption>A new customer, 20test Report On: on from the start. No email is typed, so it goes to the Accounts contact, whose email shows greyed out in the box.</figcaption></figure></div>
+<div class="row"><figure style="width:178mm"><div class="crop"><img src="screenshots/s12-report-no-email.png" alt=""></div><figcaption>20test No Email has no email anywhere, so the warning shows and nothing is sent.</figcaption></figure></div>
+<div class="row"><figure style="width:178mm"><div class="crop"><img src="screenshots/s12-pickup-volumes.png" alt=""></div><figcaption>Reports → Pickup volumes, with the Freight items filter.</figcaption></figure></div>
+<div class="row"><figure style="width:120mm"><div class="crop"><img src="screenshots/s12-email-monthly-report.png" alt=""></div><figcaption>The monthly report email, with a preview.</figcaption></figure></div>
+</section>
+
+<!-- ───────────────────────────── 13 ───────────────────────────── -->
+<section>
+<h3><span class="num">13</span>Extractor</h3>
+<div class="quote"><p>“Pull emails from a Shared Mailbox only, not the user's email.”</p></div>
+<div class="notdone"><div class="label">Not done yet</div>
+<p>Reading purchase orders from your email is done by the Extractor service, which is run by its own provider. We've asked them whether it can read a shared mailbox only. We'll set it up as soon as they confirm.</p></div>
+</section>
+
+<!-- ───────────────────────────── 14 ───────────────────────────── -->
+<section class="break">
+<h3><span class="num">14</span>Users</h3>
+<div class="quote"><p>“Customer users and staff users on separate tabs/pages. Customer users should also be on a tab in the customers card file.”</p></div>
+<p class="lbl"><b>What we built:</b></p>
+<ul>
+  <li>The Users page has two tabs, <b>Staff</b> and <b>Customers</b>. The filters fit the tab you're on.</li>
+  <li>Inviting someone offers only the roles that fit where you started:
+    <ul>
+      <li><b>Users → Staff → Invite staff member</b>: staff roles only (Super admin, Operations, Office staff, Allocator, Driver). There's no Account box.</li>
+      <li><b>Users → Customers → Invite customer user</b>: Customer administrator or Site supervisor. You choose the customer.</li>
+      <li><b>A customer's page → Users → Invite user</b>: the same two roles. The customer is already filled in and can't be changed.</li>
+      <li>Editing someone offers only roles from their own side, staff or customer.</li>
+    </ul></li>
+  <li>There's no brand to tick on a user. The brand comes from the freight item (section 4).</li>
+  <li>Each customer's page has a <b>Users</b> tab listing the people from that customer who can sign in to the customer portal, with <b>Invite user</b>.</li>
+  <li>Operations staff see customer users only, and the tab is shown only to roles that may manage users.</li>
+</ul>
+<p class="where"><span>Where</span>Users, and Customers → a customer → Users.</p>
+<div class="grid2">
+  <figure><div class="crop"><img src="screenshots/s14-users-staff.png" alt=""></div><figcaption>Users → Staff.</figcaption></figure>
+  <figure><div class="crop"><img src="screenshots/s14-users-customers.png" alt=""></div><figcaption>Users → Customers.</figcaption></figure>
+</div>
+<div class="row" style="margin-top:4mm">
+  <figure style="width:80mm"><div class="crop"><img src="screenshots/s14-invite-user.png" alt=""></div><figcaption>Invite user from the customer's page. The account is filled in and locked, and there's no brand to tick.</figcaption></figure>
+  <figure style="width:92mm"><div class="crop"><img src="screenshots/s14-customer-users.png" alt=""></div><figcaption>20test Builders → Users.</figcaption></figure>
+</div>
+<div class="row" style="margin-top:2mm">
+  <figure style="width:56mm"><div class="crop"><img src="screenshots/s14-roles-staff.png" alt=""></div><figcaption>Invite staff member: staff roles only.</figcaption></figure>
+  <figure style="width:56mm"><div class="crop"><img src="screenshots/s14-roles-customer.png" alt=""></div><figcaption>Invite customer user, or from a customer's page: the two customer roles.</figcaption></figure>
+</div>
+</section>
+
+</body>
+</html>

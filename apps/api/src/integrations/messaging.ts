@@ -46,6 +46,18 @@ export interface OutboundEmail {
    * new path that sends an invoice cannot forget it.
    */
   mailbox?: SendingMailbox;
+  /**
+   * Save a copy in the sending mailbox's Sent Items (Matt, 16 Nov). Set from
+   * the email's own "Keep a copy" switch by `renderTemplate`. Omitted: kept only
+   * when it goes from the accounts mailbox — what happened before the switch.
+   */
+  keepCopy?: boolean;
+  /**
+   * Switched off under Settings → Email templates (Matt, 16 Nov). Set by
+   * `renderTemplate`; whoever sends checks it first and sends nothing — see
+   * `outbound.service.ts` and the certificate email.
+   */
+  switchedOff?: boolean;
 }
 
 export type SendingMailbox = 'default' | 'accounts';
@@ -84,6 +96,12 @@ export interface OutboundSms {
    */
   to: string;
   body: string;
+  /**
+   * Switched off under Settings → SMS templates (Matt, 16 Nov). Set by the
+   * text's builder; the sending service records it as skipped and sends
+   * nothing.
+   */
+  switchedOff?: boolean;
 }
 
 /**
@@ -181,19 +199,22 @@ function extractCode(text: string): string | null {
 function createStubMailer(): Mailer {
   return {
     name: 'stub',
-    send({ to, subject, text, attachments, mailbox }) {
+    send({ to, subject, text, attachments, mailbox, keepCopy }) {
       // Printed so "which mailbox would this have come from?" is answerable on
       // a laptop — it is the whole point of the accounts mailbox.
       const from = `${mailbox ?? 'default'} mailbox (${senderAddress(mailbox) ?? 'MS_GRAPH_MAIL_SENDER unset'})`;
+      // What Microsoft 365 would be told — the same rule as the Graph mailer.
+      const kept = keepCopy ?? mailbox === 'accounts';
 
       log.info(
-        { to, from, subject, provider: 'stub', attachments: attachments?.length ?? 0 },
+        { to, from, subject, keepCopy: kept, provider: 'stub', attachments: attachments?.length ?? 0 },
         'email not sent (MAIL_PROVIDER=stub)',
       );
       printBox('EMAIL — not sent (MAIL_PROVIDER=stub)', [
         `from    : ${from}`,
         `to      : ${to}`,
         `subject : ${subject}`,
+        `copy    : ${kept ? 'kept in Sent Items' : 'not kept'}`,
         /*
          * Attachments are NAMED in the stub output, not silently dropped.
          *

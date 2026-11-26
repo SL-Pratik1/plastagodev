@@ -348,6 +348,8 @@ export interface XeroInvoiceLine {
   /** Unit price EXCLUDING GST, as a decimal string. */
   unitAmount: string;
   accountCode?: string | undefined;
+  /** Xero's item code (Matt, 16 Nov) — the item must exist in Xero. */
+  itemCode?: string | undefined;
 }
 
 export interface XeroInvoicePayload {
@@ -360,6 +362,11 @@ export interface XeroInvoicePayload {
   dueDate: string;
   reference: string | null;
   lines: readonly XeroInvoiceLine[];
+  /**
+   * What it becomes in Xero (25 Nov) — chosen per invoice by the service from
+   * the Super Admin's setting, not read from the environment here.
+   */
+  status: 'DRAFT' | 'AUTHORISED';
 }
 
 function buildInvoiceBody(payload: XeroInvoicePayload): Record<string, unknown> {
@@ -378,12 +385,13 @@ function buildInvoiceBody(payload: XeroInvoicePayload): Record<string, unknown> 
      * disagrees with the invoice the customer was already emailed.
      */
     LineAmountTypes: 'Exclusive',
-    Status: env.XERO_INVOICE_STATUS,
+    Status: payload.status,
     LineItems: payload.lines.map((line) => ({
       Description: line.description,
       Quantity: line.quantity,
       UnitAmount: line.unitAmount,
       ...(line.accountCode ? { AccountCode: line.accountCode } : {}),
+      ...(line.itemCode ? { ItemCode: line.itemCode } : {}),
     })),
   };
 }

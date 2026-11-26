@@ -1,16 +1,38 @@
 import type {
   BrandId,
   Invoice,
+  InvoiceChange,
+  InvoiceChangeAction,
   InvoiceKind,
   InvoiceLine,
   InvoiceListItem,
   InvoiceStatus,
   PageMeta,
+  XeroInvoiceStatus,
   XeroSyncState,
 } from '@plastago/shared';
 import mongoose from 'mongoose';
-import { fromDecimal128, toDecimal128 } from '../../lib/money.js';
-import { InvoiceLineModel, InvoiceModel } from './invoice.model.js';
+import { centsToMoney, fromDecimal128, moneyToCents, toDecimal128 } from '../../lib/money.js';
+import { InvoiceChangeModel, InvoiceLineModel, InvoiceModel } from './invoice.model.js';
+import { FreightItemModel } from '../freight-items/freight-item.model.js';
+import { JobChargeModel, JobModel } from '../jobs/job.model.js';
+import { AdditionalServiceModel } from '../settings/settings.model.js';
+
+/** A line's Xero codes (16 Nov). Null: sent without one. */
+export interface XeroLineCodes {
+  accountCode: string | null;
+  itemCode: string | null;
+}
+
+/*
+ * Which of a freight item's codes a priced line takes (Matt, 16 Nov: "Xero
+ * Item Code (For Multi Rate, there will need to be 2: one for Service Charge
+ * and one for Weight Charge)"). Every other code is an additional charge, and
+ * takes that charge's own codes.
+ */
+const SERVICE_CHARGE_CODES: ReadonlySet<string> = new Set(['service-fee']);
+const WEIGHT_CHARGE_CODES: ReadonlySet<string> = new Set(['area-charge', 'weight-charge']);
+const ITEM_PRICE_CODES: ReadonlySet<string> = new Set(['freight-item', 'hook-bin']);
 
 /**
  * Repository layer — the ONLY file in this domain that touches Mongoose
@@ -125,6 +147,10 @@ interface RawInvoice {
   xeroState: XeroSyncState;
   xeroLastSyncAt: Date | null;
   xeroMessage: string | null;
+  xeroInvoiceId?: string | null;
+  /** Absent on an invoice sent before 25 Nov — read as null. */
+  xeroSentAs?: XeroInvoiceStatus | null;
+  xeroSentAsReason?: string | null;
 }
 
 /**
@@ -159,6 +185,101 @@ interface InvoiceFilter {
 }
 
 export const invoiceRepository = {
+  /**
+   * Each line's Xero account and item code (Matt, 16 Nov), by line id —
+   * found through the job charge the line was billed from: a priced line
+   * takes its freight item's codes, an extra takes its charge's. A line with
+   * no charge behind it, or a code nobody has filled in, gets none.
+   *
+   * Read when the invoice is SENT to Xero, not frozen on the line: the codes
+   * are bookkeeping, not what the customer was billed, and a code corrected
+   * after a failed send must be the one the retry carries.
+   */
+  async xeroCodesForLines(invoiceId: string): Promise<Map<string, XeroLineCodes>> {
+    const result = new Map<string, XeroLineCodes>();
+    if (!mongoose.isValidObjectId(invoiceId)) return result;
+
+    const lines = await InvoiceLineModel.find(
+      { invoiceId: new mongoose.Types.ObjectId(invoiceId) },
+      { _id: 1, sourceChargeId: 1 },
+    ).lean<
+      Array<{ _id: mongoose.Types.ObjectId; sourceChargeId?: mongoose.Types.ObjectId | null }>
+    >();
+
+    const chargeIds = lines.flatMap((line) => (line.sourceChargeId ? [line.sourceChargeId] : []));
+    if (chargeIds.length === 0) return result;
+
+    const charges = await JobChargeModel.find(
+      { _id: { $in: chargeIds } },
+      { code: 1, jobId: 1 },
+    ).lean<Array<{ _id: mongoose.Types.ObjectId; code: string; jobId: mongoose.Types.ObjectId }>>();
+    const chargeById = new Map(charges.map((charge) => [charge._id.toHexString(), charge]));
+
+    const jobs = await JobModel.find(
+      { _id: { $in: [...new Set(charges.map((charge) => charge.jobId.toHexString()))] } },
+      { freightItemId: 1 },
+    ).lean<Array<{ _id: mongoose.Types.ObjectId; freightItemId: mongoose.Types.ObjectId }>>();
+    const itemOfJob = new Map(
+      jobs.map((job) => [job._id.toHexString(), job.freightItemId.toHexString()]),
+    );
+
+    const [items, services] = await Promise.all([
+      FreightItemModel.find(
+        { _id: { $in: [...new Set(itemOfJob.values())] } },
+        { pricing: 1, xeroAccountCode: 1, xeroItemCode: 1, xeroWeightItemCode: 1 },
+      ).lean<
+        Array<{
+          _id: mongoose.Types.ObjectId;
+          pricing: string;
+          xeroAccountCode?: string | null;
+          xeroItemCode?: string | null;
+          xeroWeightItemCode?: string | null;
+        }>
+      >(),
+      AdditionalServiceModel.find(
+        { code: { $in: [...new Set(charges.map((charge) => charge.code))] } },
+        { code: 1, xeroAccountCode: 1, xeroItemCode: 1 },
+      ).lean<
+        Array<{ code: string; xeroAccountCode?: string | null; xeroItemCode?: string | null }>
+      >(),
+    ]);
+    const itemById = new Map(items.map((item) => [item._id.toHexString(), item]));
+    const serviceByCode = new Map(services.map((service) => [service.code, service]));
+
+    for (const line of lines) {
+      const charge = line.sourceChargeId
+        ? chargeById.get(line.sourceChargeId.toHexString())
+        : undefined;
+      if (!charge) continue;
+
+      const pricedLine =
+        SERVICE_CHARGE_CODES.has(charge.code) ||
+        WEIGHT_CHARGE_CODES.has(charge.code) ||
+        ITEM_PRICE_CODES.has(charge.code);
+
+      if (pricedLine) {
+        const item = itemById.get(itemOfJob.get(charge.jobId.toHexString()) ?? '');
+        if (!item) continue;
+        result.set(line._id.toHexString(), {
+          accountCode: item.xeroAccountCode ?? null,
+          itemCode: WEIGHT_CHARGE_CODES.has(charge.code)
+            ? (item.xeroWeightItemCode ?? null)
+            : (item.xeroItemCode ?? null),
+        });
+        continue;
+      }
+
+      const service = serviceByCode.get(charge.code);
+      if (!service) continue;
+      result.set(line._id.toHexString(), {
+        accountCode: service.xeroAccountCode ?? null,
+        itemCode: service.xeroItemCode ?? null,
+      });
+    }
+
+    return result;
+  },
+
   async list(
     query: ListInvoicesQuery,
     scope: InvoiceScope,
@@ -254,6 +375,19 @@ export const invoiceRepository = {
 
     const lines = await InvoiceLineModel.find({ invoiceId: row._id }).sort({ position: 1 }).lean();
 
+    // Which lines are hand-added charges (16 Nov) — the only ones that may come off.
+    const sourceIds = lines.flatMap((line) => (line.sourceChargeId ? [line.sourceChargeId] : []));
+    const handAdded = new Set(
+      sourceIds.length === 0
+        ? []
+        : (
+            await JobChargeModel.find(
+              { _id: { $in: sourceIds }, addedOnInvoiceKind: { $type: 'string' } },
+              { _id: 1 },
+            ).lean<Array<{ _id: mongoose.Types.ObjectId }>>()
+          ).map((charge) => charge._id.toHexString()),
+    );
+
     return {
       ...toListItem(row),
       lines: lines.map((line): InvoiceLine => ({
@@ -263,7 +397,11 @@ export const invoiceRepository = {
         unitRate: fromDecimal128(line.unitRate),
         amount: fromDecimal128(line.amount),
         raisedBy: line.raisedBy ?? null,
+        removable: line.sourceChargeId ? handAdded.has(line.sourceChargeId.toHexString()) : false,
       })),
+      // Not sent: with neither the customer nor Xero (16 Nov). The service hides it from customers.
+      editable: UNSENT_STATUSES.includes(row.status) && !row.xeroInvoiceId,
+      changes: [],
       templateName: row.templateName,
       // Coalesced for the reason on the raw shape above: absent means "no PDF
       // yet", which the contract expresses as null.
@@ -272,6 +410,8 @@ export const invoiceRepository = {
       xeroState: row.xeroState,
       xeroLastSyncAt: row.xeroLastSyncAt ? row.xeroLastSyncAt.toISOString() : null,
       xeroMessage: row.xeroMessage,
+      xeroSentAs: row.xeroSentAs ?? null,
+      xeroSentAsReason: row.xeroSentAsReason ?? null,
       paymentTermsDays: row.paymentTermsDays,
       notes: row.notes,
       // Read from the send log by the service, for the office only.
@@ -326,6 +466,153 @@ export const invoiceRepository = {
     }
 
     return toListItem(created.toObject() as unknown as RawInvoice);
+  },
+
+  /** One line of one invoice, with the charge it was billed from (16 Nov). */
+  async findLine(
+    invoiceId: string,
+    lineId: string,
+  ): Promise<{
+    id: string;
+    description: string;
+    quantity: number;
+    unitRate: string;
+    amount: string;
+    sourceChargeId: string | null;
+  } | null> {
+    if (!mongoose.isValidObjectId(invoiceId) || !mongoose.isValidObjectId(lineId)) return null;
+    const line = await InvoiceLineModel.findOne({
+      _id: new mongoose.Types.ObjectId(lineId),
+      invoiceId: new mongoose.Types.ObjectId(invoiceId),
+    }).lean();
+    return line
+      ? {
+          id: line._id.toHexString(),
+          description: line.description,
+          quantity: line.quantity,
+          unitRate: fromDecimal128(line.unitRate),
+          amount: fromDecimal128(line.amount),
+          sourceChargeId: line.sourceChargeId ? line.sourceChargeId.toHexString() : null,
+        }
+      : null;
+  },
+
+  /**
+   * Whether any line was typed in rather than built from a job charge (an
+   * imported or demo invoice). Rebuilding the invoice from its job's charges
+   * would drop those lines, so the changes that rebuild it are refused (16 Nov).
+   */
+  async hasLinesWithoutCharges(invoiceId: string): Promise<boolean> {
+    if (!mongoose.isValidObjectId(invoiceId)) return false;
+    const found = await InvoiceLineModel.exists({
+      invoiceId: new mongoose.Types.ObjectId(invoiceId),
+      sourceChargeId: null,
+    });
+    return found !== null;
+  },
+
+  /**
+   * Re-prices a line that has no job charge behind it — an imported invoice's
+   * (16 Nov) — and recomputes the totals from every line. Only while unsent:
+   * the status is in the filter, so a send in between writes nothing.
+   */
+  async repriceLooseLine(
+    invoiceId: string,
+    lineId: string,
+    figures: { quantity: number; unitRate: string; amount: string },
+  ): Promise<boolean> {
+    if (!mongoose.isValidObjectId(invoiceId) || !mongoose.isValidObjectId(lineId)) return false;
+    const _id = new mongoose.Types.ObjectId(invoiceId);
+    const still = await InvoiceModel.exists({ _id, status: { $in: UNSENT_STATUSES } });
+    if (!still) return false;
+
+    await InvoiceLineModel.updateOne(
+      { _id: new mongoose.Types.ObjectId(lineId), invoiceId: _id },
+      {
+        $set: {
+          quantity: figures.quantity,
+          unitRate: toDecimal128(figures.unitRate),
+          amount: toDecimal128(figures.amount),
+        },
+      },
+    );
+    const lines = await InvoiceLineModel.find({ invoiceId: _id }, { amount: 1 }).lean();
+    const subtotalCents = lines.reduce(
+      (sum, line) => sum + moneyToCents(fromDecimal128(line.amount)),
+      0,
+    );
+    const gstCents = Math.round(subtotalCents / 10);
+    const updated = await InvoiceModel.updateOne(
+      { _id, status: { $in: UNSENT_STATUSES } },
+      {
+        $set: {
+          subtotalExGst: toDecimal128(centsToMoney(subtotalCents)),
+          gst: toDecimal128(centsToMoney(gstCents)),
+          totalIncGst: toDecimal128(centsToMoney(subtotalCents + gstCents)),
+          // The stored PDF shows the old figures; an unsent one re-renders on demand.
+          pdfKey: null,
+          pdfRenderedAt: null,
+        },
+      },
+    );
+    return updated.matchedCount === 1;
+  },
+
+  /** Writes one change to the trail (16 Nov). */
+  async recordChange(input: {
+    invoiceId: string;
+    jobId: string | null;
+    action: InvoiceChangeAction;
+    description: string;
+    before: { quantity: number; unitRate: string; amount: string } | null;
+    after: { quantity: number; unitRate: string; amount: string } | null;
+    reason: string;
+    byId: string;
+    by: string;
+  }): Promise<void> {
+    await InvoiceChangeModel.create({
+      invoiceId: new mongoose.Types.ObjectId(input.invoiceId),
+      jobId: input.jobId ? new mongoose.Types.ObjectId(input.jobId) : null,
+      action: input.action,
+      description: input.description,
+      beforeQuantity: input.before?.quantity ?? null,
+      beforeUnitRate: input.before ? toDecimal128(input.before.unitRate) : null,
+      beforeAmount: input.before ? toDecimal128(input.before.amount) : null,
+      afterQuantity: input.after?.quantity ?? null,
+      afterUnitRate: input.after ? toDecimal128(input.after.unitRate) : null,
+      afterAmount: input.after ? toDecimal128(input.after.amount) : null,
+      reason: input.reason,
+      byId: new mongoose.Types.ObjectId(input.byId),
+      by: input.by,
+    });
+  },
+
+  /** An invoice's changes, newest first (16 Nov). */
+  async changesFor(invoiceId: string): Promise<InvoiceChange[]> {
+    if (!mongoose.isValidObjectId(invoiceId)) return [];
+    const rows = await InvoiceChangeModel.find({
+      invoiceId: new mongoose.Types.ObjectId(invoiceId),
+    })
+      .sort({ createdAt: -1 })
+      .lean();
+    const figures = (
+      quantity: number | null | undefined,
+      unitRate: mongoose.Types.Decimal128 | null | undefined,
+      amount: mongoose.Types.Decimal128 | null | undefined,
+    ) =>
+      quantity === null || quantity === undefined || !unitRate || !amount
+        ? null
+        : { quantity, unitRate: fromDecimal128(unitRate), amount: fromDecimal128(amount) };
+    return rows.map((row) => ({
+      id: row._id.toHexString(),
+      action: row.action,
+      description: row.description,
+      before: figures(row.beforeQuantity, row.beforeUnitRate, row.beforeAmount),
+      after: figures(row.afterQuantity, row.afterUnitRate, row.afterAmount),
+      reason: row.reason,
+      by: row.by,
+      at: (row as unknown as { createdAt: Date }).createdAt.toISOString(),
+    }));
   },
 
   /** Removes an invoice and its lines. Compensation for a failed create. */
@@ -635,6 +922,12 @@ export const invoiceRepository = {
     state: XeroSyncState;
     message: string | null;
     xeroInvoiceId?: string | null;
+    /**
+     * What it went in as and why (25 Nov). Only on a successful push — a
+     * failure leaves the last successful one standing, because that is what
+     * Xero still holds.
+     */
+    sentAs?: { status: XeroInvoiceStatus; reason: string | null };
   }): Promise<boolean> {
     if (!mongoose.isValidObjectId(input.id)) return false;
 
@@ -646,6 +939,9 @@ export const invoiceRepository = {
           xeroMessage: input.message,
           xeroLastSyncAt: new Date(),
           ...(input.xeroInvoiceId === undefined ? {} : { xeroInvoiceId: input.xeroInvoiceId }),
+          ...(input.sentAs === undefined
+            ? {}
+            : { xeroSentAs: input.sentAs.status, xeroSentAsReason: input.sentAs.reason }),
         },
       },
     );

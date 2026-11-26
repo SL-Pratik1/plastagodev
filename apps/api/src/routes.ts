@@ -11,6 +11,7 @@ import { dashboardRouter } from './domains/dashboard/dashboard.router.js';
 import { dispatchRouter } from './domains/dispatch/dispatch.router.js';
 import { driverRouter } from './domains/driver/driver.router.js';
 import { termsRouter } from './domains/terms/terms.router.js';
+import { driverLocationRouter, liveDriverMapRouter } from './domains/tracking/tracking.router.js';
 import { extractorRouter } from './domains/extractor/extractor.router.js';
 import { xeroRouter } from './domains/xero/xero.router.js';
 import { vehicleRouter } from './domains/fleet/vehicle.router.js';
@@ -77,6 +78,9 @@ export function mountRoutes(app: Express): void {
   // M3 — dispatch. Runs, the allocation board and the map. Internal only:
   // the router gates the whole domain, because a customer has no scoped view
   // of a run.
+  // The live driver map (25 Nov) — mounted before `/dispatch` so its path is
+  // never mistaken for one of the board's.
+  v1.use('/dispatch/live-drivers', liveDriverMapRouter);
   v1.use('/dispatch', dispatchRouter);
 
   // M2 — jobs. The centre of the system: everything else either feeds it or
@@ -85,6 +89,9 @@ export function mountRoutes(app: Express): void {
 
   // M4 — the driver's phone. Everything under here is scoped to the signed-in
   // driver's own work; see the note on the router.
+  // The phone's position while a run is started (25 Nov). Its own router: a
+  // ping is never queued, so it skips the replay protection `/driver` applies.
+  v1.use('/driver/location', driverLocationRouter);
   v1.use('/driver', driverRouter);
 
   // M7 — invoicing. Reads are scoped so a customer sees their own; the acts

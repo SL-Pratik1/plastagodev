@@ -1,4 +1,8 @@
-import type { EmailTemplateWriteSchema } from '@plastago/shared';
+import type {
+  EmailEnabledWriteSchema,
+  EmailKeepCopyWriteSchema,
+  EmailTemplateWriteSchema,
+} from '@plastago/shared';
 import type { Request, Response } from 'express';
 import { AppError } from '../../lib/app-error.js';
 import type { ValidatedRequest } from '../../middleware/validate.js';
@@ -17,6 +21,14 @@ type WithKeyAndBody = ValidatedRequest<{
   params: typeof EmailTemplateKeyParamsSchema;
   body: typeof EmailTemplateWriteSchema;
 }>;
+type WithKeyAndEnabled = ValidatedRequest<{
+  params: typeof EmailTemplateKeyParamsSchema;
+  body: typeof EmailEnabledWriteSchema;
+}>;
+type WithKeyAndKeepCopy = ValidatedRequest<{
+  params: typeof EmailTemplateKeyParamsSchema;
+  body: typeof EmailKeepCopyWriteSchema;
+}>;
 
 export const emailTemplateController = {
   list: async (req: Request, res: Response): Promise<void> => {
@@ -26,6 +38,18 @@ export const emailTemplateController = {
   save: async (req: WithKeyAndBody, res: Response): Promise<void> => {
     const { key } = req.validated.params;
     res.json(await emailTemplateService.save(key, req.validated.body, callerOf(req)));
+  },
+
+  setKeepCopy: async (req: WithKeyAndKeepCopy, res: Response): Promise<void> => {
+    const { key } = req.validated.params;
+    res.json(
+      await emailTemplateService.setKeepCopy(key, req.validated.body.keepCopy, callerOf(req)),
+    );
+  },
+
+  setEnabled: async (req: WithKeyAndEnabled, res: Response): Promise<void> => {
+    const { key } = req.validated.params;
+    res.json(await emailTemplateService.setEnabled(key, req.validated.body.enabled, callerOf(req)));
   },
 
   reset: async (req: WithKey, res: Response): Promise<void> => {

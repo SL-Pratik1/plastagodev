@@ -3,6 +3,7 @@ import {
   ACCOUNT_TYPE_DESCRIPTIONS,
   ACCOUNT_TYPE_LABELS,
   CAPTURE_MODE_LABELS,
+  CERTIFICATE_TYPE_LABELS,
   CONTACT_ROLE_LABELS,
   PO_POLICY_LABELS,
   type Account,
@@ -53,6 +54,8 @@ import { AccountTypeBadge, InvoiceStatusBadge, JobStatusBadge } from '@/componen
 import { PageHeader } from '@/components/page-header';
 import { TermsSignatureLine } from '@/features/terms/components/terms-signature-line';
 import { useAuth } from '@/features/auth/auth-context';
+import { CustomerUsersTab } from '@/features/customers/components/customer-users-tab';
+import { PickupReportEmailCard } from '@/features/reports/components/pickup-report-email-card';
 import { CommercialTermsDialog } from '@/features/customers/components/commercial-terms-dialog';
 import { CustomerEditDialog } from '@/features/customers/components/customer-edit-dialog';
 import {
@@ -75,7 +78,7 @@ import {
   formatMoney,
 } from '@/lib/format';
 
-const TABS = ['overview', 'sites', 'contacts', 'jobs', 'invoices', 'preferences'] as const;
+const TABS = ['overview', 'sites', 'contacts', 'users', 'jobs', 'invoices', 'preferences'] as const;
 type TabKey = (typeof TABS)[number];
 
 /**
@@ -137,10 +140,18 @@ export function AdminCustomerDetailPage() {
       : (settings?.invoicing.templates.find((template) => template.id === account.invoiceTemplateId)
           ?.name ?? null);
 
+  /*
+   * The customer's portal users (Matt, 16 Nov) — for a seat that may manage
+   * them, the same grant that opens Users. A typed `?tab=users` from anyone
+   * else falls back to the overview.
+   */
+  const { can } = useAuth();
+  const seesUsers = can('users:manage-customers');
   const rawTab = params.get('tab');
-  const tab: TabKey = (TABS as readonly string[]).includes(rawTab ?? '')
-    ? (rawTab as TabKey)
-    : 'overview';
+  const tab: TabKey =
+    (TABS as readonly string[]).includes(rawTab ?? '') && (rawTab !== 'users' || seesUsers)
+      ? (rawTab as TabKey)
+      : 'overview';
 
   const setTab = (next: string) => {
     setParams(
@@ -275,6 +286,7 @@ export function AdminCustomerDetailPage() {
           <TabsTrigger value="contacts" badge={account.contacts.length}>
             Contacts
           </TabsTrigger>
+          {seesUsers && <TabsTrigger value="users">Users</TabsTrigger>}
           <TabsTrigger value="jobs">Jobs</TabsTrigger>
           <TabsTrigger value="invoices">Invoices</TabsTrigger>
           <TabsTrigger value="preferences">Preferences</TabsTrigger>
@@ -402,6 +414,15 @@ export function AdminCustomerDetailPage() {
                           ? 'Yes — issued and emailed at tip-off'
                           : 'Yes — portal only, not emailed',
                     },
+                    ...(account.receivesCertificates
+                      ? [
+                          {
+                            // Matt, 16 Nov — m² and kg, or kg only (on the customer since 24 Nov).
+                            label: 'Certificate shows',
+                            value: CERTIFICATE_TYPE_LABELS[account.certificateType],
+                          },
+                        ]
+                      : []),
                     {
                       // Matt, 21 Oct — who signed, when, from where, and the copy.
                       label: 'Terms and conditions',
@@ -515,6 +536,13 @@ export function AdminCustomerDetailPage() {
           </Card>
         </TabsPanel>
 
+        {/* ── Users (Matt, 16 Nov) ─────────────────────────────────────── */}
+        {seesUsers && (
+          <TabsPanel value="users">
+            <CustomerUsersTab accountId={account.id} />
+          </TabsPanel>
+        )}
+
         {/* ── Jobs ─────────────────────────────────────────────────────── */}
         <TabsPanel value="jobs">
           <Card className="overflow-hidden p-0">
@@ -606,6 +634,12 @@ export function AdminCustomerDetailPage() {
             so the Overview stays a page you can read without changing anything.
           */}
           <AccountTypeCard account={account} />
+
+          {/*
+            Matt, 16 Nov: "monthly pickup volumes reports … automatically emailed
+            to customers on the 1st of the month for the previous month".
+          */}
+          <PickupReportEmailCard account={account} />
 
           {/*
             The commercial terms, now changeable (Matt, 21 Oct). They used to
@@ -1057,8 +1091,8 @@ function InvoiceTemplateDialog({
         </Field>
 
         <Alert variant="neutral" title="Preview it first">
-          Settings → Invoicing → Templates has a Preview on every template, so you can see what
-          this customer will receive before you choose it.
+          Settings → Invoicing → Templates has a Preview on every template, so you can see what this
+          customer will receive before you choose it.
         </Alert>
       </div>
     </Dialog>

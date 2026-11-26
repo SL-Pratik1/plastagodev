@@ -57,6 +57,7 @@ import { Link, useSearchParams } from 'react-router';
 import { AtRiskBadge, JobStatusBadge, UrgentBadge } from '@/components/domain-badges';
 import { PageHeader } from '@/components/page-header';
 import { JobMap } from '@/features/dispatch/components/job-map';
+import { LiveDriversView } from '@/features/dispatch/components/live-drivers-view';
 import {
   useAddJobToRun,
   useAllocationBoard,
@@ -83,7 +84,7 @@ import {
   formatMobile,
 } from '@/lib/format';
 
-const TABS = ['board', 'run-sheet', 'map'] as const;
+const TABS = ['board', 'run-sheet', 'map', 'live'] as const;
 type TabKey = (typeof TABS)[number];
 
 const RUN_STATUS_VARIANT: Record<Run['status'], BadgeProps['variant']> = {
@@ -167,16 +168,19 @@ export function AdminDispatchPage() {
         title="Dispatch"
         description="Build the day into runs, put a driver on each, and see where the work is."
         actions={
-          <label className="flex items-center gap-2 text-sm">
-            <span className="text-muted-foreground">Date</span>
-            <DatePicker
-              value={date}
-              onChange={(event) => {
-                setParam('date', event.target.value, todayInSydney());
-              }}
-              className="w-auto"
-            />
-          </label>
+          // Not on Live drivers: a live position is always today's.
+          tab === 'live' ? undefined : (
+            <label className="flex items-center gap-2 text-sm">
+              <span className="text-muted-foreground">Date</span>
+              <DatePicker
+                value={date}
+                onChange={(event) => {
+                  setParam('date', event.target.value, todayInSydney());
+                }}
+                className="w-auto"
+              />
+            </label>
+          )
         }
       />
 
@@ -190,6 +194,7 @@ export function AdminDispatchPage() {
           <TabsTrigger value="board">Runs</TabsTrigger>
           <TabsTrigger value="run-sheet">Run sheet</TabsTrigger>
           <TabsTrigger value="map">Map</TabsTrigger>
+          <TabsTrigger value="live">Live drivers</TabsTrigger>
         </TabsList>
 
         <TabsPanel value="board">
@@ -200,6 +205,10 @@ export function AdminDispatchPage() {
         </TabsPanel>
         <TabsPanel value="map">
           <MapView date={date} />
+        </TabsPanel>
+        {/* Always today, whatever the date above: a live position has no other day. */}
+        <TabsPanel value="live">
+          <LiveDriversView />
         </TabsPanel>
       </Tabs>
     </div>

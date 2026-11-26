@@ -4,6 +4,7 @@ import {
   IsoDateSchema,
   ObjectIdSchema,
   PICKUP_VOLUME_MAX_CUSTOMERS,
+  PICKUP_VOLUME_MAX_FREIGHT_ITEMS,
 } from '@plastago/shared';
 import * as z from 'zod';
 
@@ -39,24 +40,16 @@ export const ReportFiltersQuerySchema = z
   .meta({ id: 'ReportFiltersQuery' });
 
 const TOO_MANY_CUSTOMERS = `Choose up to ${String(PICKUP_VOLUME_MAX_CUSTOMERS)} customers at a time`;
+const TOO_MANY_ITEMS = `Choose up to ${String(PICKUP_VOLUME_MAX_FREIGHT_ITEMS)} freight items at a time`;
 
-/**
- * Matt's Pickup Volumes report (2 Nov) — the same filters, with SEVERAL
- * customers.
- *
- * `accountIds` is one comma-separated parameter (`a,b,c`) rather than a
- * repeated one, so the report's address stays a link the office can send. A
- * repeat of the same customer counts once; none at all means every customer.
- */
-export const PickupVolumeQuerySchema = z
-  .object({
-    from: IsoDateSchema,
-    to: IsoDateSchema,
-    accountIds: z
+/** "a, b,,a" → ["a", "b"]: one comma-separated parameter, repeats counted once. */
+function commaList(max: number, tooMany: string) {
+  return (
+    z
       .string()
       .trim()
       // Room for the cap plus spaces, so the count below is what answers first.
-      .max(PICKUP_VOLUME_MAX_CUSTOMERS * 30, TOO_MANY_CUSTOMERS)
+      .max(max * 30, tooMany)
       .default('')
       .transform((value) => [
         ...new Set(
@@ -66,7 +59,27 @@ export const PickupVolumeQuerySchema = z
             .filter(Boolean),
         ),
       ])
-      .pipe(z.array(ObjectIdSchema).max(PICKUP_VOLUME_MAX_CUSTOMERS, TOO_MANY_CUSTOMERS)),
+      .pipe(z.array(ObjectIdSchema).max(max, tooMany))
+  );
+}
+
+/**
+ * Matt's Pickup Volumes report (2 Nov) — the same filters, with SEVERAL
+ * customers.
+ *
+ * `accountIds` is one comma-separated parameter (`a,b,c`) rather than a
+ * repeated one, so the report's address stays a link the office can send. A
+ * repeat of the same customer counts once; none at all means every customer.
+ *
+ * `freightItemIds` is the same shape (Matt, 16 Nov: "Freight Item
+ * selectable"); none means every item.
+ */
+export const PickupVolumeQuerySchema = z
+  .object({
+    from: IsoDateSchema,
+    to: IsoDateSchema,
+    accountIds: commaList(PICKUP_VOLUME_MAX_CUSTOMERS, TOO_MANY_CUSTOMERS),
+    freightItemIds: commaList(PICKUP_VOLUME_MAX_FREIGHT_ITEMS, TOO_MANY_ITEMS),
     suburb: z.string().trim().max(80).nullable().default(null),
     zoneId: z.string().trim().max(40).nullable().default(null),
     driverId: ObjectIdSchema.nullable().default(null),
@@ -76,6 +89,11 @@ export const PickupVolumeQuerySchema = z
 export const CertificateIdParamsSchema = z
   .object({ id: ObjectIdSchema })
   .meta({ id: 'CertificateIdParams' });
+
+/** One customer's monthly pickup report email (Matt, 16 Nov). */
+export const PickupReportAccountParamsSchema = z
+  .object({ accountId: ObjectIdSchema })
+  .meta({ id: 'PickupReportAccountParams' });
 
 export const ListCertificatesQuerySchema = z
   .object({

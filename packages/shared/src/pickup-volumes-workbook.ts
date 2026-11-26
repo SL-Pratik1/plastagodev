@@ -1,5 +1,5 @@
-import type { PickupVolumeReport } from '@plastago/shared';
 import ExcelJS from 'exceljs';
+import type { PickupVolumeReport } from './schemas/reports.js';
 
 /**
  * The Pickup Volumes spreadsheet — Matt's TransVirtual export, rebuilt (2 Nov).
@@ -11,14 +11,20 @@ import ExcelJS from 'exceljs';
  * PO), Address, Suburb, m², Weight (kg). Two additions, both because the file
  * gets forwarded: which customers it covers, and a totals row.
  *
- * ── Why it is built in the browser ─────────────────────────────────────────
- * The screen already holds the report this is made from, so the file cannot
- * disagree with what the office is looking at; and the charts are pictures
- * (as they are in Matt's file), which the browser can draw with its own fonts
- * — the API would need a rasteriser and a bundled font to do the same.
+ * ── Who builds it ──────────────────────────────────────────────────────────
+ * The browser, for "Download Excel": the screen already holds the report, so
+ * the file cannot disagree with what the office is looking at, and the charts
+ * are pictures (as in Matt's file) the browser draws with its own fonts.
  *
- * ⚠️ This module is LAZY: ExcelJS is ~1 MB, so the tab imports it only when
- * "Download Excel" is clicked, into the office-only `spreadsheet` chunk.
+ * The API, for the monthly email to a customer (Matt, 16 Nov) — the same
+ * builder, so the two files cannot drift apart. The server has no canvas to
+ * draw the charts with, so where a chart picture is missing the same figures
+ * go in as a small table instead.
+ *
+ * ⚠️ Its own entry point (`@plastago/shared/pickup-volumes-workbook`), never
+ * re-exported from the package root: ExcelJS is ~1 MB, and the web tab imports
+ * this LAZILY, only when "Download Excel" is clicked, into the office-only
+ * `spreadsheet` chunk.
  */
 
 const BRAND_GREEN = 'FF1A4D3A';
@@ -46,10 +52,14 @@ export const CHART_HEIGHT_PX = 300;
 const ROW_PX = 20;
 
 export interface WorkbookPictures {
-  /** PNG data URLs, or null when the browser could not draw them — the data still goes in. */
+  /**
+   * PNG data URLs, or null where there is no canvas to draw them (the server,
+   * or a browser without one) — the figures then go in as a small table.
+   */
   dailyChart: string | null;
   zoneChart: string | null;
-  logo: { dataUrl: string; width: number; height: number } | null;
+  /** `extension` defaults to PNG; a brand logo stored on the server may be a JPEG. */
+  logo: { dataUrl: string; width: number; height: number; extension?: 'png' | 'jpeg' } | null;
 }
 
 /**
@@ -60,6 +70,8 @@ export async function buildPickupVolumesWorkbook(
   report: PickupVolumeReport,
   customers: readonly string[],
   pictures: WorkbookPictures,
+  /** The freight items it was narrowed to (Matt, 16 Nov); empty means every item. */
+  items: readonly string[] = [],
 ): Promise<ArrayBuffer> {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'PlastaGo';
@@ -86,11 +98,19 @@ export async function buildPickupVolumesWorkbook(
   sheet.getCell('A2').font = { size: 11, color: { argb: MUTED } };
   sheet.getCell('A3').value = customersLine(customers);
   sheet.getCell('A3').font = { size: 10, color: { argb: MUTED } };
+  // Only when narrowed: a file for every item reads exactly as it did before.
+  if (items.length > 0) {
+    sheet.getCell('A4').value = itemsLine(items);
+    sheet.getCell('A4').font = { size: 10, color: { argb: MUTED } };
+  }
 
   if (pictures.logo) {
     const height = 34;
     const width = Math.round(pictures.logo.width * (height / pictures.logo.height));
-    const logo = workbook.addImage({ base64: pictures.logo.dataUrl, extension: 'png' });
+    const logo = workbook.addImage({
+      base64: pictures.logo.dataUrl,
+      extension: pictures.logo.extension ?? 'png',
+    });
     // Right-aligned over the last columns, as Matt's sits.
     sheet.addImage(logo, { tl: { col: 5.2, row: 0.1 }, ext: { width, height } });
   }
@@ -100,15 +120,51 @@ export async function buildPickupVolumesWorkbook(
   /* ── The two charts ────────────────────────────────────────────────── */
   let row = 5;
   const chartRows = Math.ceil(CHART_HEIGHT_PX / ROW_PX) + 1;
-  for (const chart of [pictures.dailyChart, pictures.zoneChart]) {
-    if (chart) {
-      const image = workbook.addImage({ base64: chart, extension: 'png' });
+  const charts = [
+    {
+      picture: pictures.dailyChart,
+      title: 'Daily Pickup Volume (kgs)',
+      heading: 'Day',
+      points: report.byDay.map((day) => ({ label: excelDate(day.date), kg: day.weightKg })),
+    },
+    {
+      picture: pictures.zoneChart,
+      title: 'Pickup Volume (kgs) by Zone',
+      heading: 'Zone',
+      points: report.byZone.map((zone) => ({ label: zone.label, kg: zone.weightKg })),
+    },
+  ];
+  for (const chart of charts) {
+    if (chart.picture) {
+      const image = workbook.addImage({ base64: chart.picture, extension: 'png' });
       sheet.addImage(image, {
         tl: { col: 0, row: row - 1 },
         ext: { width: CHART_WIDTH_PX, height: CHART_HEIGHT_PX },
       });
+      row += chartRows;
+      continue;
     }
-    row += chartRows;
+
+    // No picture to show (the emailed file): the chart's figures, as a table.
+    sheet.getCell(`A${String(row)}`).value = chart.title;
+    sheet.getCell(`A${String(row)}`).font = { bold: true, size: 12, color: { argb: BRAND_GREEN } };
+    row += 1;
+    const heading = sheet.getRow(row);
+    heading.values = [chart.heading, 'kg'];
+    heading.font = { bold: true };
+    for (const column of [1, 2]) {
+      const cell = heading.getCell(column);
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: HEADER_FILL } };
+      cell.border = { bottom: { style: 'thin', color: { argb: BRAND_GREEN } } };
+    }
+    for (const point of chart.points) {
+      row += 1;
+      const line = sheet.getRow(row);
+      line.values = [point.label, point.kg];
+      if (point.label instanceof Date) line.getCell(1).numFmt = 'd/mm/yyyy';
+      line.getCell(2).numFmt = '#,##0';
+    }
+    row += 2;
   }
 
   /* ── Site Data ─────────────────────────────────────────────────────── */
@@ -209,6 +265,14 @@ function isWholeMonth(from: string, to: string): boolean {
   if (from.slice(0, 7) !== to.slice(0, 7) || !from.endsWith('-01')) return false;
   const last = new Date(Date.UTC(Number(to.slice(0, 4)), Number(to.slice(5, 7)), 0)).getUTCDate();
   return Number(to.slice(8, 10)) === last;
+}
+
+/** Which freight items the file covers, when it was narrowed to some (16 Nov). */
+function itemsLine(items: readonly string[]): string {
+  const shown = items.slice(0, 4).join(', ');
+  return items.length > 4
+    ? `Freight items: ${shown} and ${String(items.length - 4)} more`
+    : `Freight items: ${shown}`;
 }
 
 /** Who the file covers. A long list is cut short — the rows name every customer anyway. */

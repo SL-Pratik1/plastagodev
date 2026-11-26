@@ -1,4 +1,10 @@
-import { INVOICE_KINDS, INVOICE_STATUSES, XERO_SYNC_STATES } from '@plastago/shared';
+import {
+  INVOICE_CHANGE_ACTIONS,
+  INVOICE_KINDS,
+  INVOICE_STATUSES,
+  XERO_INVOICE_STATUSES,
+  XERO_SYNC_STATES,
+} from '@plastago/shared';
 import { Schema, model } from 'mongoose';
 
 export const INVOICES_COLLECTION = 'invoices';
@@ -122,6 +128,13 @@ const invoiceSchema = new Schema(
     xeroMessage: { type: String, default: null },
     /** Xero's own id, so a retry updates rather than creating a duplicate. */
     xeroInvoiceId: { type: String, default: null },
+    /**
+     * What it went into Xero as the last time it went (25 Nov): `DRAFT` or
+     * `AUTHORISED` (Approved). Null until it has.
+     */
+    xeroSentAs: { type: String, enum: [...XERO_INVOICE_STATUSES, null], default: null },
+    /** Why it went as Draft when the setting said Approved. Null otherwise. */
+    xeroSentAsReason: { type: String, default: null },
 
     /*
      * M7.3 — chasing the purchase order that unblocks this invoice.
@@ -217,3 +230,41 @@ const invoiceLineSchema = new Schema(
 invoiceLineSchema.index({ invoiceId: 1, position: 1 }, { name: 'invoice_position' });
 
 export const InvoiceLineModel = model('InvoiceLine', invoiceLineSchema);
+
+export const INVOICE_CHANGES_COLLECTION = 'invoicechanges';
+
+/**
+ * One change made to an unsent invoice's lines (Matt, 16 Nov: "I need to be
+ * able to manually edit invoice pricing or add charges to an invoice").
+ *
+ * Kept for good, flat rather than nested: what the line said before and after,
+ * the reason, and who. Never edited or deleted — it is the trail behind a
+ * figure a customer is billed.
+ */
+const invoiceChangeSchema = new Schema(
+  {
+    /** REFERENCE → `invoices._id`. */
+    invoiceId: { type: Schema.Types.ObjectId, required: true, ref: 'Invoice' },
+    /** REFERENCE → `jobs._id` — the job the invoice bills, when it has one. */
+    jobId: { type: Schema.Types.ObjectId, default: null, ref: 'Job' },
+    action: { type: String, required: true, enum: INVOICE_CHANGE_ACTIONS },
+    /** The line's wording at the time. */
+    description: { type: String, required: true, trim: true },
+    beforeQuantity: { type: Number, default: null },
+    beforeUnitRate: { type: Schema.Types.Decimal128, default: null },
+    beforeAmount: { type: Schema.Types.Decimal128, default: null },
+    afterQuantity: { type: Number, default: null },
+    afterUnitRate: { type: Schema.Types.Decimal128, default: null },
+    afterAmount: { type: Schema.Types.Decimal128, default: null },
+    reason: { type: String, required: true, trim: true },
+    /** REFERENCE → `users._id` — who made it. */
+    byId: { type: Schema.Types.ObjectId, required: true, ref: 'User' },
+    /** Their name as it was then, for the screen. */
+    by: { type: String, required: true, trim: true },
+  },
+  { collection: INVOICE_CHANGES_COLLECTION, timestamps: true, versionKey: false },
+);
+
+invoiceChangeSchema.index({ invoiceId: 1, createdAt: -1 }, { name: 'invoice_changes_newest' });
+
+export const InvoiceChangeModel = model('InvoiceChange', invoiceChangeSchema);

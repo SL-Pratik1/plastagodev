@@ -136,6 +136,36 @@ async function deliver(request: NoticeRequest): Promise<NoticeResult> {
   }
 
   /*
+   * Switched off by the Super Admin (Matt, 16 Nov: "turn notifications on and
+   * off using a toggle switch"). Recorded, not silent — "why did the customer
+   * not hear?" must have an answer — and checked BEFORE the send is claimed,
+   * so nothing is marked as sent that was not.
+   *
+   * Each switch is its own channel's: an email switched off is not replaced by
+   * a text. The text has a switch of its own.
+   */
+  if (message.switchedOff) {
+    const detail =
+      channel === 'email'
+        ? 'Switched off in Settings → Email templates'
+        : 'Switched off in Settings → SMS templates';
+    await notificationRepository.recordSend({
+      event: request.event,
+      channel,
+      toMasked,
+      subject: channel === 'email' ? (message as OutboundEmail).subject : '',
+      accountId: request.accountId ?? null,
+      jobId: request.jobId ?? null,
+      invoiceId: request.invoiceId ?? null,
+      outcome: 'skipped',
+      detail,
+      subjectKey: `${request.subjectKey}:switched-off:${channel}`,
+    });
+    log.info({ event: request.event, channel, to: toMasked }, 'not sent — switched off');
+    return { outcome: 'skipped', channel, toMasked, detail };
+  }
+
+  /*
    * A forced resend writes its own row rather than reusing the original's, so
    * the first attempt's outcome survives in the log.
    */

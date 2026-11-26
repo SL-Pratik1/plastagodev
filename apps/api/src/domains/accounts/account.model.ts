@@ -3,6 +3,7 @@ import {
   ACCOUNT_TYPES,
   CAPTURE_MODES,
   CERTIFICATE_DELIVERIES,
+  CERTIFICATE_TYPES,
   CONTACT_ROLES,
   PO_POLICIES,
 } from '@plastago/shared';
@@ -128,6 +129,18 @@ const accountSchema = new Schema(
       required: true,
       enum: CERTIFICATE_DELIVERIES,
       default: 'email',
+    },
+
+    /**
+     * Matt, 16 Nov: *"There needs to be 2 different types of recycling
+     * certificates: m² & kg / kg only."* Chosen per customer (24 Nov). Absent
+     * on an account from before: read as m² and kg, which is what it got.
+     */
+    certificateType: {
+      type: String,
+      required: true,
+      enum: CERTIFICATE_TYPES,
+      default: 'm2-and-kg',
     },
 
     /**

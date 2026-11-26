@@ -30,6 +30,14 @@ const freightItemSchema = new Schema(
     brandId: { type: Schema.Types.ObjectId, required: true, ref: 'Brand' },
     /** Switched off: not offered for new jobs. */
     archived: { type: Boolean, required: true, default: false },
+    /**
+     * Xero (Matt, 16 Nov): the ledger account and item code(s) an invoice line
+     * for this item goes with. On Multi Rate, `xeroItemCode` is the service
+     * charge's and `xeroWeightItemCode` the weight charge's. Null: none.
+     */
+    xeroAccountCode: { type: String, default: null, trim: true },
+    xeroItemCode: { type: String, default: null, trim: true },
+    xeroWeightItemCode: { type: String, default: null, trim: true },
     /** The order the office sees them in — the order they were added. */
     displayOrder: { type: Number, required: true },
   },

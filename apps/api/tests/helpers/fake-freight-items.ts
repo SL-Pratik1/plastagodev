@@ -13,12 +13,15 @@ export const FREIGHT = {
   hookBin15: '0000000000000000000000f5',
 } as const;
 
+/** No Xero codes yet. */
+const NO_CODES = { xeroAccountCode: null, xeroItemCode: null, xeroWeightItemCode: null } as const;
+
 export const SEED_FREIGHT_ITEMS: readonly FreightItem[] = [
-  { id: FREIGHT.bagged, name: 'Plasterboard — bagged', pricing: 'plasterboard-rate', role: 'bagged', brandId: BRAND.plastago, archived: false },
-  { id: FREIGHT.handLoad, name: 'Plasterboard — hand load', pricing: 'plasterboard-rate', role: 'hand-load', brandId: BRAND.plastago, archived: false },
-  { id: FREIGHT.hookBin5, name: 'Hook bin 5 m³', pricing: 'set-price', role: null, brandId: BRAND.plastago, archived: false },
-  { id: FREIGHT.hookBin10, name: 'Hook bin 10 m³', pricing: 'set-price', role: null, brandId: BRAND.plastago, archived: false },
-  { id: FREIGHT.hookBin15, name: 'Hook bin 15 m³', pricing: 'set-price', role: null, brandId: BRAND.plastago, archived: false },
+  { id: FREIGHT.bagged, name: 'Plasterboard — bagged', pricing: 'plasterboard-rate', role: 'bagged', brandId: BRAND.plastago, archived: false, ...NO_CODES },
+  { id: FREIGHT.handLoad, name: 'Plasterboard — hand load', pricing: 'plasterboard-rate', role: 'hand-load', brandId: BRAND.plastago, archived: false, ...NO_CODES },
+  { id: FREIGHT.hookBin5, name: 'Hook bin 5 m³', pricing: 'set-price', role: null, brandId: BRAND.plastago, archived: false, ...NO_CODES },
+  { id: FREIGHT.hookBin10, name: 'Hook bin 10 m³', pricing: 'set-price', role: null, brandId: BRAND.plastago, archived: false, ...NO_CODES },
+  { id: FREIGHT.hookBin15, name: 'Hook bin 15 m³', pricing: 'set-price', role: null, brandId: BRAND.plastago, archived: false, ...NO_CODES },
 ];
 
 let counter = 0;
@@ -58,6 +61,9 @@ export function createFakeFreightItemRepository() {
         role: null,
         brandId: input.brandId,
         archived: false,
+        xeroAccountCode: input.xeroAccountCode ?? null,
+        xeroItemCode: input.xeroItemCode ?? null,
+        xeroWeightItemCode: input.pricing === 'set-price' ? null : (input.xeroWeightItemCode ?? null),
       };
       items.set(item.id, item);
       return Promise.resolve({ ...item });

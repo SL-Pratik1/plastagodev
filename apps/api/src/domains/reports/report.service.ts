@@ -1,6 +1,7 @@
 import type {
   Account,
   Certificate,
+  CertificateType,
   FinancialReport,
   FinancialRow,
   MonthlyVolumeReport,
@@ -77,23 +78,7 @@ export const reportService = {
       : filters;
     assertRange(scoped);
 
-    const report = await reportRepository.pickupVolumes(scoped);
-    const kg = (value: number) => Math.round(value);
-
-    return {
-      filters: scoped,
-      rows: report.rows.map((row) => ({
-        ...row,
-        areaM2: row.areaM2 === null ? null : round2(row.areaM2),
-        weightKg: row.weightKg === null ? null : kg(row.weightKg),
-      })),
-      truncated: report.truncated,
-      byDay: report.byDay.map((day) => ({ ...day, weightKg: kg(day.weightKg) })),
-      byZone: report.byZone.map((zone) => ({ ...zone, weightKg: kg(zone.weightKg) })),
-      totalJobs: report.totalJobs,
-      totalAreaM2: round2(report.totalAreaM2),
-      totalWeightKg: report.totalWeightKg === null ? null : kg(report.totalWeightKg),
-    };
+    return buildPickupVolumeReport(scoped);
   },
 
   async monthlyVolume(filters: ReportFilters, caller: Caller): Promise<MonthlyVolumeReport> {
@@ -110,18 +95,16 @@ export const reportService = {
 
     return {
       filters: scoped,
-      rows: rows.map(
-        (row): VolumeRow => ({
-          key: row.key,
-          label: row.label,
-          jobs: row.jobs,
-          areaM2: round(row.areaM2),
-          // Null, not zero, where nothing was weighed — see the repository.
-          weightKg: row.weightKg === null ? null : round(row.weightKg),
-          bags: row.bags,
-          chargesExGst: centsToMoney(row.chargesCents),
-        }),
-      ),
+      rows: rows.map((row): VolumeRow => ({
+        key: row.key,
+        label: row.label,
+        jobs: row.jobs,
+        areaM2: round(row.areaM2),
+        // Null, not zero, where nothing was weighed — see the repository.
+        weightKg: row.weightKg === null ? null : round(row.weightKg),
+        bags: row.bags,
+        chargesExGst: centsToMoney(row.chargesCents),
+      })),
       byMonth: byMonth.map((point) => ({
         month: point.month,
         jobs: point.jobs,
@@ -286,9 +269,7 @@ export const reportService = {
     });
 
     if (figures.jobs === 0) {
-      throw AppError.conflict(
-        'No completed pickups in that period — there is nothing to certify',
-      );
+      throw AppError.conflict('No completed pickups in that period — there is nothing to certify');
     }
 
     /*
@@ -315,6 +296,17 @@ export const reportService = {
       );
     }
     const brandId = figures.brandIds[0] ?? account.brandId;
+
+    /*
+     * Which certificate (Matt, 16 Nov: "There needs to be 2 different types of
+     * recycling certificates: m² & kg / kg only") — chosen on the customer
+     * (24 Nov). A pickup with no m² makes it kg only: one figure that is true
+     * of them all, rather than an m² that is only some of them.
+     */
+    const certificateType = certificateTypeFor(
+      account.certificateType,
+      figures.areaJobs === figures.jobs,
+    );
 
     const reference = await nextReference();
 
@@ -347,9 +339,12 @@ export const reportService = {
       periodFrom: input.from,
       periodTo: input.to,
       jobs: figures.jobs,
-      areaM2: figures.areaM2 === null ? null : round(figures.areaM2),
+      // A kg-only certificate prints — and emails — no m² at all.
+      areaM2:
+        certificateType === 'kg-only' || figures.areaM2 === null ? null : round(figures.areaM2),
       // Whole kilograms — the unit Matt reads a certificate in (2 Nov).
       kgDiverted: Math.round(figures.weightKg),
+      certificateType,
       /*
        * Always `weighed`, because the figures query admits nothing else — see
        * the compliance note on `recoveredWeightBasis` in the repository. Stated
@@ -357,6 +352,8 @@ export const reportService = {
        * decides eligibility is the same place that records what was decided.
        */
       weightBasis: 'weighed',
+      // Which scale weighed them (Matt, 16 Nov), from the same figures query.
+      weighingMethod: figures.weighingMethod,
       docketNumber: jobContext?.docketNumber ?? null,
       tippedOffAt: jobContext?.tippedOffAt ?? null,
     });
@@ -583,6 +580,34 @@ export const reportService = {
 };
 
 /**
+ * The Pickup Volumes report for filters already scoped and checked — the
+ * screen's, and the monthly email's (16 Nov), so the two cannot disagree.
+ * Weights are whole kilograms, as Matt's sheet prints them; areas keep two
+ * decimals.
+ */
+export async function buildPickupVolumeReport(
+  filters: PickupVolumeFilters,
+): Promise<PickupVolumeReport> {
+  const report = await reportRepository.pickupVolumes(filters);
+  const kg = (value: number) => Math.round(value);
+
+  return {
+    filters,
+    rows: report.rows.map((row) => ({
+      ...row,
+      areaM2: row.areaM2 === null ? null : round2(row.areaM2),
+      weightKg: row.weightKg === null ? null : kg(row.weightKg),
+    })),
+    truncated: report.truncated,
+    byDay: report.byDay.map((day) => ({ ...day, weightKg: kg(day.weightKg) })),
+    byZone: report.byZone.map((zone) => ({ ...zone, weightKg: kg(zone.weightKg) })),
+    totalJobs: report.totalJobs,
+    totalAreaM2: round2(report.totalAreaM2),
+    totalWeightKg: report.totalWeightKg === null ? null : kg(report.totalWeightKg),
+  };
+}
+
+/**
  * The caller the automatic path acts as.
  *
  * Not a real user, and deliberately visible as such: a draft prepared by the
@@ -636,7 +661,14 @@ async function deliver(certificate: Certificate, recipients: readonly string[]):
     };
     for (const to of recipients) {
       try {
-        await getMailer().send(buildCertificateEmail(to, notice, pdf));
+        const email = buildCertificateEmail(to, notice, pdf);
+        // Switched off under Settings → Email templates (Matt, 16 Nov): the
+        // certificate is still issued and stored — only the email is not sent.
+        if (email.switchedOff) {
+          log.info({ certificateId: certificate.id }, 'certificate email switched off — not sent');
+          break;
+        }
+        await getMailer().send(email);
         sent.push(to);
       } catch (error) {
         log.error({ err: error, certificateId: certificate.id, to }, 'certificate email failed');
@@ -658,7 +690,10 @@ async function deliver(certificate: Certificate, recipients: readonly string[]):
  * address even when "Receives certificates" was off; it no longer does.
  */
 function recipientsAtIssue(
-  account: Pick<Account, 'receivesCertificates' | 'certificateDelivery' | 'certificateEmails'> | null,
+  account: Pick<
+    Account,
+    'receivesCertificates' | 'certificateDelivery' | 'certificateEmails'
+  > | null,
 ): string[] {
   if (!account?.receivesCertificates || account.certificateDelivery !== 'email') return [];
   return account.certificateEmails;
@@ -735,6 +770,16 @@ function assertFinancial(caller: Caller): void {
 }
 
 /* ── Helpers ─────────────────────────────────────────────────────────────── */
+
+/**
+ * The certificate a set of pickups gets (Matt, 16 Nov): the customer's choice
+ * (24 Nov) — but kg only whenever a pickup it covers has no m² (a hook bin, a
+ * fixed-price order), because an m² total that leaves some pickups out would
+ * not be true of the kilograms printed beside it.
+ */
+function certificateTypeFor(chosen: CertificateType, everyPickupHasArea: boolean): CertificateType {
+  return chosen === 'm2-and-kg' && everyPickupHasArea ? 'm2-and-kg' : 'kg-only';
+}
 
 /** `PG-CERT-2026-0041` — readable off a printed page by an auditor. */
 async function nextReference(): Promise<string> {

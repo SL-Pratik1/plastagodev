@@ -183,15 +183,27 @@ export function JobMap({
       {/* Under the map, not on it: Google's logo and terms sit in its corners. */}
       <ul className="flex flex-wrap gap-4 text-xs text-muted-foreground">
         <li className="flex items-center gap-1.5">
-          <span aria-hidden className="size-2.5 rounded-full" style={{ background: PIN_COLOURS.onRun }} />
+          <span
+            aria-hidden
+            className="size-2.5 rounded-full"
+            style={{ background: PIN_COLOURS.onRun }}
+          />
           On a run
         </li>
         <li className="flex items-center gap-1.5">
-          <span aria-hidden className="size-2.5 rounded-full" style={{ background: PIN_COLOURS.notOnRun }} />
+          <span
+            aria-hidden
+            className="size-2.5 rounded-full"
+            style={{ background: PIN_COLOURS.notOnRun }}
+          />
           Not on a run
         </li>
         <li className="flex items-center gap-1.5">
-          <span aria-hidden className="size-2.5 rounded-full" style={{ background: PIN_COLOURS.atRisk }} />
+          <span
+            aria-hidden
+            className="size-2.5 rounded-full"
+            style={{ background: PIN_COLOURS.atRisk }}
+          />
           At risk
         </li>
       </ul>

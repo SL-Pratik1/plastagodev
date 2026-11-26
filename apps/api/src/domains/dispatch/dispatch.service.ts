@@ -1,4 +1,6 @@
 import {
+  JOB_STATUS_LABELS,
+  OPEN_JOB_STATUSES,
   RUN_STATUS_LABELS,
   type AllocationBoard,
   type CreateRunInput,
@@ -217,6 +219,24 @@ export const dispatchService = {
 
   async addJobToRun(runId: string, jobId: string): Promise<void> {
     const run = await assertPlanning(runId);
+
+    /*
+     * The job has to be one a truck can still collect (Matt, 16 Nov: a job is
+     * now added from its own page, not only dragged off the board — and the
+     * board only ever offered open, unplaced jobs). `addStop` alone checked
+     * nothing but `runId: null`, which a CANCELLED job also has: it would have
+     * gone on a run sheet for a driver to visit.
+     */
+    const job = await runRepository.jobForPlacing(jobId);
+    if (!job) throw AppError.notFound('No such job');
+    if (!(OPEN_JOB_STATUSES as readonly string[]).includes(job.status)) {
+      throw AppError.conflict(
+        `Job #${String(job.jobNumber)} is ${JOB_STATUS_LABELS[job.status].toLowerCase()}, so it cannot go on a run`,
+      );
+    }
+    if (job.onRun) {
+      throw AppError.conflict('That job is already on a run. Take it off the other one first.');
+    }
 
     const added = await runRepository.addStop(runId, jobId, run.stopCount + 1);
 

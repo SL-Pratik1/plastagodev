@@ -1,4 +1,4 @@
-import type { PickupVolumeFilters, ReportFilters } from '@plastago/shared';
+import type { PickupReportEmailWrite, PickupVolumeFilters, ReportFilters } from '@plastago/shared';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { queryKeys } from '@/lib/query-keys';
 import { useServices } from '@/services/services-context';
@@ -25,6 +25,38 @@ export function usePickupVolumeReport(filters: PickupVolumeFilters, enabled: boo
     enabled,
     placeholderData: keepPreviousData,
     ...REPORT_CACHE,
+  });
+}
+
+/* ── The monthly pickup report email (Matt, 16 Nov) ─────────────────────── */
+
+export function usePickupReportEmail(accountId: string) {
+  const { reports } = useServices();
+  return useQuery({
+    queryKey: queryKeys.reports.pickupReportEmail(accountId),
+    queryFn: () => reports.pickupReportEmail(accountId),
+  });
+}
+
+export function useSavePickupReportEmail(accountId: string) {
+  const { reports } = useServices();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: PickupReportEmailWrite) => reports.savePickupReportEmail(accountId, input),
+    onSuccess: (saved) => {
+      queryClient.setQueryData(queryKeys.reports.pickupReportEmail(accountId), saved);
+    },
+  });
+}
+
+/** Refreshes the card either way — a failed send is listed too. */
+export function useSendPickupReportEmail(accountId: string) {
+  const { reports } = useServices();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => reports.sendPickupReportEmail(accountId),
+    onSettled: () =>
+      queryClient.invalidateQueries({ queryKey: queryKeys.reports.pickupReportEmail(accountId) }),
   });
 }
 

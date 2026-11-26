@@ -29,9 +29,8 @@ vi.mock('../src/domains/notifications/notification.repository.js', () => ({
   },
 }));
 
-const { SCHEDULED_TASKS, runDueTasks, scheduler, sydneyClock } = await import(
-  '../src/domains/notifications/scheduler.service.js'
-);
+const { SCHEDULED_TASKS, runDueTasks, scheduler, sydneyClock } =
+  await import('../src/domains/notifications/scheduler.service.js');
 
 beforeEach(() => {
   slots.clear();
@@ -47,13 +46,19 @@ const task = (name: string) => {
 describe('Sydney time', () => {
   it('reads the hour in Sydney, not UTC', () => {
     // 05:00 UTC on 24 Sept is 3 pm in Sydney (AEST, +10).
-    expect(sydneyClock(new Date('2026-09-24T05:00:00.000Z'))).toEqual({ date: '2026-09-24', hour: 15 });
+    expect(sydneyClock(new Date('2026-09-24T05:00:00.000Z'))).toEqual({
+      date: '2026-09-24',
+      hour: 15,
+    });
   });
 
   /* A fixed +10 would run everything an hour early from October to April. */
   it('follows daylight saving', () => {
     // 4 Oct 2026 is the changeover; on 5 Oct Sydney is +11, so 04:00 UTC is 3 pm.
-    expect(sydneyClock(new Date('2026-10-05T04:00:00.000Z'))).toEqual({ date: '2026-10-05', hour: 15 });
+    expect(sydneyClock(new Date('2026-10-05T04:00:00.000Z'))).toEqual({
+      date: '2026-10-05',
+      hour: 15,
+    });
   });
 
   it('turns the date over at Sydney midnight', () => {
@@ -79,6 +84,17 @@ describe('when each task is due', () => {
     expect(reminders.slotFor({ date: '2026-09-25', hour: 15 })).toBe('2026-09-25T15');
     expect(reminders.slotFor({ date: '2026-09-25', hour: 20 })).toBe('2026-09-25T20');
     expect(reminders.slotFor({ date: '2026-09-25', hour: 21 })).toBeNull();
+  });
+
+  /* Matt, 16 Nov: the monthly pickup report "on the 1st of the month". */
+  it('sends the monthly pickup report from 7 am on the 1st, and catches up to the 7th', () => {
+    const monthly = task('monthly-pickup-reports');
+
+    expect(monthly.slotFor({ date: '2026-12-01', hour: 6 })).toBeNull();
+    expect(monthly.slotFor({ date: '2026-12-01', hour: 7 })).toBe('2026-12-01');
+    expect(monthly.slotFor({ date: '2026-12-07', hour: 9 })).toBe('2026-12-07');
+    expect(monthly.slotFor({ date: '2026-12-08', hour: 9 })).toBeNull();
+    expect(monthly.slotFor({ date: '2026-12-20', hour: 9 })).toBeNull();
   });
 });
 
@@ -117,7 +133,11 @@ describe('running what is due', () => {
   /* A failure is recorded against its slot, and never thrown at the timer. */
   it('records a failed task instead of throwing', async () => {
     const ran = await runDueTasks(at3pm, [
-      { name: 'test', slotFor: () => 'slot-1', run: () => Promise.reject(new Error('Mongo went away')) },
+      {
+        name: 'test',
+        slotFor: () => 'slot-1',
+        run: () => Promise.reject(new Error('Mongo went away')),
+      },
     ]);
 
     expect(ran).toEqual([{ task: 'test', slot: 'slot-1', outcome: 'failed' }]);

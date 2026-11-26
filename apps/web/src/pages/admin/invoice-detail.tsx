@@ -1,4 +1,8 @@
-import { INVOICE_KIND_LABELS, XERO_SYNC_LABELS } from '@plastago/shared';
+import {
+  INVOICE_KIND_LABELS,
+  XERO_INVOICE_STATUS_LABELS,
+  XERO_SYNC_LABELS,
+} from '@plastago/shared';
 import {
   Alert,
   Badge,
@@ -15,7 +19,16 @@ import {
   Spinner,
   useToast,
 } from '@plastago/ui';
-import { FileTextIcon, MailIcon, RefreshCwIcon, SendIcon } from 'lucide-react';
+import type { InvoiceLine } from '@plastago/shared';
+import {
+  FileTextIcon,
+  MailIcon,
+  PenLineIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  SendIcon,
+  Trash2Icon,
+} from 'lucide-react';
 import { useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { DetailList } from '@/components/detail-list';
@@ -30,6 +43,12 @@ import {
   useSendInvoices,
 } from '@/features/invoices/queries';
 import { useInvoiceDownloads } from '@/features/invoices/use-invoice-downloads';
+import {
+  AddInvoiceChargeDialog,
+  ChangeLineDialog,
+  InvoiceChangesCard,
+  RemoveLineDialog,
+} from '@/features/invoices/components/invoice-line-dialogs';
 import { useBrandLookup } from '@/features/brands/queries';
 import { describeError } from '@/lib/error-message';
 import {
@@ -68,6 +87,36 @@ export function AdminInvoiceDetailPage() {
   const resending = useRef(false);
   const requestPdf = useRequestInvoicePdf();
   const downloads = useInvoiceDownloads();
+  // Changing it before it is sent (Matt, 16 Nov).
+  const [changing, setChanging] = useState<InvoiceLine | null>(null);
+  const [removing, setRemoving] = useState<InvoiceLine | null>(null);
+  const [addingCharge, setAddingCharge] = useState(false);
+  const lineActions = (line: InvoiceLine) => (
+    <>
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-label={`Change ${line.description}`}
+        onClick={() => {
+          setChanging(line);
+        }}
+      >
+        <PenLineIcon aria-hidden />
+      </Button>
+      {line.removable && (
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-label={`Take ${line.description} off`}
+          onClick={() => {
+            setRemoving(line);
+          }}
+        >
+          <Trash2Icon aria-hidden />
+        </Button>
+      )}
+    </>
+  );
 
   const [poOpen, setPoOpen] = useState(false);
   const [poNumber, setPoNumber] = useState('');
@@ -300,95 +349,161 @@ export function AdminInvoiceDetailPage() {
         </Alert>
       )}
 
+      {/*
+        The setting says Approved, but a line had no Xero account code, so it
+        went as Draft (25 Nov). Once the codes are in, sending it again moves
+        the same invoice in Xero to Approved — no duplicate.
+      */}
+      {invoice.xeroState !== 'failed' &&
+        invoice.xeroSentAs === 'DRAFT' &&
+        invoice.xeroSentAsReason !== null && (
+          <Alert variant="warning" title="Sent to Xero as Draft, not Approved">
+            <p>{invoice.xeroSentAsReason}</p>
+            <Button
+              variant="outline"
+              size="sm"
+              className="mt-2"
+              onClick={() => void retry()}
+              disabled={retryXero.isPending}
+            >
+              <RefreshCwIcon aria-hidden />
+              Send to Xero again
+            </Button>
+          </Alert>
+        )}
+
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         {/* ── Lines ──────────────────────────────────────────────────────── */}
-        <Card className="lg:col-span-2">
-          <CardHeader>
-            <CardTitle>Lines</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <caption className="sr-only">Lines on invoice {invoice.invoiceNumber}</caption>
-                <thead>
-                  <tr className="border-b border-border">
-                    <th
-                      scope="col"
-                      className="py-2 text-left text-xs font-semibold tracking-wide text-muted-foreground uppercase"
-                    >
-                      Description
-                    </th>
-                    <th
-                      scope="col"
-                      className="py-2 text-right text-xs font-semibold tracking-wide text-muted-foreground uppercase"
-                    >
-                      Qty
-                    </th>
-                    <th
-                      scope="col"
-                      className="py-2 text-right text-xs font-semibold tracking-wide text-muted-foreground uppercase"
-                    >
-                      Rate
-                    </th>
-                    <th
-                      scope="col"
-                      className="py-2 text-right text-xs font-semibold tracking-wide text-muted-foreground uppercase"
-                    >
-                      Amount
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {invoice.lines.map((line) => (
-                    <tr key={line.id} className="border-b border-border">
-                      <td className="py-2.5">
-                        <span className="block">{line.description}</span>
-                        {line.raisedBy && (
-                          <span className="block text-xs text-muted-foreground">
-                            Raised by {line.raisedBy}
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-2.5 text-right tabular-nums">
-                        {line.quantity.toLocaleString('en-AU')}
-                      </td>
-                      <td className="py-2.5 text-right tabular-nums">
-                        {formatMoney(line.unitRate)}
-                      </td>
-                      <td className="py-2.5 text-right font-medium tabular-nums">
-                        {formatMoney(line.amount)}
-                      </td>
+        <div className="space-y-4 lg:col-span-2">
+          <Card>
+            <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
+              <span>
+                <CardTitle>Lines</CardTitle>
+                {/* Matt, 16 Nov: "manually edit invoice pricing or add charges". */}
+                <span className="block text-xs text-muted-foreground">
+                  {invoice.editable
+                    ? 'Not sent yet — prices can be changed and charges added. Each change needs a reason.'
+                    : 'Sent — with the customer and in Xero, so its lines are fixed.'}
+                </span>
+              </span>
+              {invoice.editable && invoice.jobId && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setAddingCharge(true);
+                  }}
+                >
+                  <PlusIcon aria-hidden />
+                  Add charge
+                </Button>
+              )}
+            </CardHeader>
+            <CardContent>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <caption className="sr-only">Lines on invoice {invoice.invoiceNumber}</caption>
+                  <thead>
+                    <tr className="border-b border-border">
+                      <th
+                        scope="col"
+                        className="py-2 text-left text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                      >
+                        Description
+                      </th>
+                      <th
+                        scope="col"
+                        className="py-2 pl-3 text-right text-xs font-semibold tracking-wide whitespace-nowrap text-muted-foreground uppercase"
+                      >
+                        Qty
+                      </th>
+                      <th
+                        scope="col"
+                        className="py-2 pl-3 text-right text-xs font-semibold tracking-wide whitespace-nowrap text-muted-foreground uppercase"
+                      >
+                        Rate
+                      </th>
+                      <th
+                        scope="col"
+                        className="py-2 pl-3 text-right text-xs font-semibold tracking-wide whitespace-nowrap text-muted-foreground uppercase"
+                      >
+                        Amount
+                      </th>
+                      {invoice.editable && (
+                        <th scope="col" className="hidden w-20 py-2 sm:table-cell">
+                          <span className="sr-only">Change</span>
+                        </th>
+                      )}
                     </tr>
-                  ))}
-                </tbody>
-                <tfoot>
-                  <tr>
-                    <td colSpan={3} className="py-2 text-right text-muted-foreground">
-                      Subtotal ex GST
-                    </td>
-                    <td className="py-2 text-right tabular-nums">
-                      {formatMoney(invoice.subtotalExGst)}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td colSpan={3} className="py-2 text-right text-muted-foreground">
-                      GST
-                    </td>
-                    <td className="py-2 text-right tabular-nums">{formatMoney(invoice.gst)}</td>
-                  </tr>
-                  <tr className="border-t border-border">
-                    <td colSpan={3} className="py-2.5 text-right font-medium">
-                      Total inc GST
-                    </td>
-                    <td className="py-2.5 text-right font-display text-lg font-semibold tabular-nums">
-                      {formatMoney(invoice.totalIncGst)}
-                    </td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
-          </CardContent>
-        </Card>
+                  </thead>
+                  <tbody>
+                    {invoice.lines.map((line) => (
+                      <tr key={line.id} className="border-b border-border">
+                        <td className="py-2.5">
+                          <span className="block">{line.description}</span>
+                          {line.raisedBy && (
+                            <span className="block text-xs text-muted-foreground">
+                              Raised by {line.raisedBy}
+                            </span>
+                          )}
+                          {invoice.editable && (
+                            <span className="-ml-2 flex gap-1 sm:hidden">{lineActions(line)}</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 pl-3 text-right whitespace-nowrap tabular-nums">
+                          {line.quantity.toLocaleString('en-AU')}
+                        </td>
+                        <td className="py-2.5 pl-3 text-right whitespace-nowrap tabular-nums">
+                          {formatMoney(line.unitRate)}
+                        </td>
+                        <td className="py-2.5 pl-3 text-right font-medium whitespace-nowrap tabular-nums">
+                          {formatMoney(line.amount)}
+                        </td>
+                        {invoice.editable && (
+                          <td className="hidden py-2.5 pl-2 text-right whitespace-nowrap sm:table-cell">
+                            {lineActions(line)}
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr>
+                      <td colSpan={3} className="py-2 pl-3 text-right text-muted-foreground">
+                        Subtotal ex GST
+                      </td>
+                      <td className="py-2 pl-3 text-right whitespace-nowrap tabular-nums">
+                        {formatMoney(invoice.subtotalExGst)}
+                      </td>
+                      {invoice.editable && <td className="hidden sm:table-cell" />}
+                    </tr>
+                    <tr>
+                      <td colSpan={3} className="py-2 pl-3 text-right text-muted-foreground">
+                        GST
+                      </td>
+                      <td className="py-2 pl-3 text-right whitespace-nowrap tabular-nums">
+                        {formatMoney(invoice.gst)}
+                      </td>
+                      {invoice.editable && <td className="hidden sm:table-cell" />}
+                    </tr>
+                    <tr className="border-t border-border">
+                      <td colSpan={3} className="py-2.5 pl-3 text-right font-medium">
+                        Total inc GST
+                      </td>
+                      <td className="py-2.5 pl-3 text-right font-display text-lg font-semibold whitespace-nowrap tabular-nums">
+                        {formatMoney(invoice.totalIncGst)}
+                      </td>
+                      {invoice.editable && <td className="hidden sm:table-cell" />}
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* What was changed before it was sent, and why (Matt, 16 Nov). */}
+          <InvoiceChangesCard changes={invoice.changes} />
+        </div>
 
         {/* ── Meta ───────────────────────────────────────────────────────── */}
         <div className="space-y-4">
@@ -507,6 +622,20 @@ export function AdminInvoiceDetailPage() {
                       </Badge>
                     ),
                   },
+                  {
+                    // Draft or Approved, as it went last time (25 Nov).
+                    label: 'Sent to Xero as',
+                    value:
+                      invoice.xeroSentAs === null ? (
+                        'Not yet'
+                      ) : (
+                        <Badge
+                          variant={invoice.xeroSentAs === 'AUTHORISED' ? 'success' : 'outline'}
+                        >
+                          {XERO_INVOICE_STATUS_LABELS[invoice.xeroSentAs]}
+                        </Badge>
+                      ),
+                  },
                   { label: 'Last sync', value: formatRelative(invoice.xeroLastSyncAt) },
                 ]}
               />
@@ -573,6 +702,39 @@ export function AdminInvoiceDetailPage() {
           </Field>
         </div>
       </Dialog>
+
+      {/* Changing it before it is sent (Matt, 16 Nov). Keyed, so each opens fresh. */}
+      {changing && (
+        <ChangeLineDialog
+          key={changing.id}
+          invoice={invoice}
+          line={changing}
+          open
+          onClose={() => {
+            setChanging(null);
+          }}
+        />
+      )}
+      {removing && (
+        <RemoveLineDialog
+          key={removing.id}
+          invoice={invoice}
+          line={removing}
+          open
+          onClose={() => {
+            setRemoving(null);
+          }}
+        />
+      )}
+      {addingCharge && (
+        <AddInvoiceChargeDialog
+          invoice={invoice}
+          open
+          onClose={() => {
+            setAddingCharge(false);
+          }}
+        />
+      )}
 
       {downloads.dialog}
     </div>

@@ -4,6 +4,7 @@ import type {
   ZonePinApplySchema,
   ZonePinPreviewRequestSchema,
 } from '@plastago/shared';
+import type { PlacePageQuerySchema } from '@plastago/shared';
 import type { ValidatedRequest } from '../../middleware/validate.js';
 import { AppError } from '../../lib/app-error.js';
 import type { Caller } from './place.service.js';
@@ -53,6 +54,13 @@ export const placeController = {
     // The form keeps what was typed; this only says there is nothing to fill in.
     if (!address) throw AppError.notFound('That address could not be looked up — type it in');
     res.json(address);
+  },
+
+  page: async (
+    req: ValidatedRequest<{ query: typeof PlacePageQuerySchema }>,
+    res: Response,
+  ): Promise<void> => {
+    res.json(await placeService.page(req.validated.query, callerOf(req)));
   },
 
   list: async (req: Request, res: Response): Promise<void> => {

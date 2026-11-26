@@ -1,3 +1,4 @@
+import { PickupReportEmailWriteSchema } from '@plastago/shared';
 import { Router } from 'express';
 import { asyncHandler } from '../../lib/async-handler.js';
 import { requireAuth, requireRole } from '../../middleware/require-auth.js';
@@ -7,6 +8,7 @@ import {
   CertificateIdParamsSchema,
   CertificatePreviewSchema,
   ListCertificatesQuerySchema,
+  PickupReportAccountParamsSchema,
   PickupVolumeQuerySchema,
   PrepareCertificateSchema,
   ReportFiltersQuerySchema,
@@ -37,6 +39,28 @@ reportRouter.get(
   '/pickup-volumes',
   validate({ query: PickupVolumeQuerySchema }),
   asyncHandler(reportController.pickupVolumes),
+);
+
+/*
+ * The monthly pickup report, emailed to a customer on the 1st (Matt, 16 Nov) —
+ * set up on the customer page. "send" emails last month's now.
+ */
+reportRouter.get(
+  '/pickup-volumes/emails/:accountId',
+  validate({ params: PickupReportAccountParamsSchema }),
+  asyncHandler(reportController.pickupReportEmail),
+);
+
+reportRouter.put(
+  '/pickup-volumes/emails/:accountId',
+  validate({ params: PickupReportAccountParamsSchema, body: PickupReportEmailWriteSchema }),
+  asyncHandler(reportController.savePickupReportEmail),
+);
+
+reportRouter.post(
+  '/pickup-volumes/emails/:accountId/send',
+  validate({ params: PickupReportAccountParamsSchema }),
+  asyncHandler(reportController.sendPickupReportEmail),
 );
 
 reportRouter.get(

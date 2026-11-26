@@ -223,7 +223,7 @@ export const CHARGE_CODE_LABELS: Record<ChargeCode, string> = {
   'area-charge': 'Weight charge (per m²)',
   'weight-charge': 'Weight charge (fixed)',
   'hook-bin': 'Hook bin',
-  'freight-item': 'Freight item (set price)',
+  'freight-item': 'Freight item (Single Rate)',
   'recycling-bags': 'Recycling bags',
   'extra-bags': 'Extra bags (not on the original PO)',
   contamination: 'Contamination charge',
@@ -457,6 +457,19 @@ export type SraUploadState = z.infer<typeof SraUploadStateSchema>;
 export const WEIGHT_BASES = ['actual', 'estimated'] as const;
 export const WeightBasisSchema = z.enum(WEIGHT_BASES).meta({ id: 'WeightBasis' });
 export type WeightBasis = z.infer<typeof WeightBasisSchema>;
+
+/**
+ * How a job's ACTUAL weight was measured (Matt, 16 Nov: "There need to be 2
+ * different types of weighing methods — Crane Scale (for jobs weighed by crane
+ * scales), Weighbridge (for jobs weighed by weighbridge only)").
+ *
+ * `weighbridge` only when the truck tipped off carrying that one job: then the
+ * whole docket is its weight, measured. A share of a mixed load is an
+ * estimate, and has no weighing method.
+ */
+export const WEIGHING_METHODS = ['crane-scale', 'weighbridge'] as const;
+export const WeighingMethodSchema = z.enum(WEIGHING_METHODS).meta({ id: 'WeighingMethod' });
+export type WeighingMethod = z.infer<typeof WeighingMethodSchema>;
 
 export const WEIGHT_BASIS_LABELS: Record<WeightBasis, string> = {
   actual: 'Actual',
@@ -715,9 +728,17 @@ export const JobListItemSchema = z
      * certificate. Every consumer must branch on it rather than `?? 0`.
      */
     expectedAreaM2: z.number().nonnegative().nullable(),
+    /**
+     * The kg the job is charged on, where its freight item is priced per kg
+     * (Matt, 16 Nov) — typed at booking or set by the office later, like the
+     * m². Null until then; never the share of a truck's weighed load.
+     */
+    expectedWeightKg: z.number().nonnegative().nullable().default(null),
     recoveredWeightKg: z.number().nonnegative().nullable(),
     /** How that weight was arrived at. Null where there is no weight at all. */
     recoveredWeightBasis: WeightBasisSchema.nullable(),
+    /** How an actual weight was measured (16 Nov). Null on an estimate, or none. */
+    weighingMethod: WeighingMethodSchema.nullable().default(null),
     /**
      * The allowance the purchase order authorised, frozen at booking.
      *
@@ -766,11 +787,25 @@ export const JobSchema = JobListItemSchema.extend({
   /** What is being collected — a reference into the freight items (Matt, 2 Nov). */
   freightItemId: FreightItemIdSchema,
   /**
+   * REFERENCE → `runs._id` — the run this job is a stop on, or null while it
+   * waits to be placed. Office-only, like this whole contract: the job page
+   * offers "Add to run" only when it is null (Matt, 16 Nov).
+   */
+  runId: ObjectIdSchema.nullable().default(null),
+  /**
+   * REFERENCE → `ratecards._id` — the card this job's additional charges are
+   * priced on (16 Nov): the card that priced it, else its account's. Lets the
+   * Add charge window show this customer's own price.
+   */
+  chargeRateCardId: z.string().nullable().default(null),
+  /**
    * True when the job's price is m² × rate — so it cannot be invoiced without
    * its m² (23 Oct). False on a fixed weight charge or a hook bin, where any
    * m² is kept for the record only.
    */
   areaPriced: z.boolean().default(true),
+  /** True when the price is kg × rate (16 Nov) — it cannot be invoiced without its kg. */
+  weightPriced: z.boolean().default(false),
   notes: z.string(),
   exceptionReason: ExceptionReasonSchema.nullable(),
   exceptionNote: z.string().nullable(),
@@ -792,6 +827,43 @@ export const JobSchema = JobListItemSchema.extend({
 }).meta({ id: 'Job' });
 
 /** "Set m²" on the office job page — the figure a purchase order left out (23 Oct). */
+/**
+ * The job's public link (Matt, 16 Nov: "Show public job link in job card") —
+ * the page anyone with the link can open: the job, its site and its photos.
+ * The same link the invoice prints.
+ */
+export const PublicJobLinkSchema = z
+  .object({ url: z.string().min(1) })
+  .meta({ id: 'PublicJobLink' });
+export type PublicJobLink = z.infer<typeof PublicJobLinkSchema>;
+
+/**
+ * "Resend" on an approved contamination or extra-bags charge (Matt, 16 Nov:
+ * "I need an option to resend … additional charge job notifications").
+ */
+export const ChargeEmailResultSchema = z
+  .object({
+    sent: z.boolean(),
+    /** Who it went to, partly hidden — "j***@clarendon.com.au". */
+    to: z.string().nullable(),
+    /** Why it was not sent, when it was not. */
+    detail: z.string().nullable(),
+  })
+  .meta({ id: 'ChargeEmailResult' });
+export type ChargeEmailResult = z.infer<typeof ChargeEmailResultSchema>;
+
+/** "Set kg" on the office job page (Matt, 16 Nov) — the kg × rate charge. */
+export const JobWeightUpdateSchema = z
+  .object({
+    expectedWeightKg: z
+      .number()
+      .positive('Enter the kg — more than 0')
+      .max(1_000_000, 'That looks too large — check the figure')
+      .refine(hasAtMostTwoDecimals, 'Use at most two decimal places'),
+  })
+  .meta({ id: 'JobWeightUpdate' });
+export type JobWeightUpdate = z.infer<typeof JobWeightUpdateSchema>;
+
 export const JobAreaUpdateSchema = z
   .object({
     expectedAreaM2: z
@@ -939,6 +1011,17 @@ export const JobDraftSchema = z
      * normal case, not an area of nothing (`Job.expectedAreaM2`).
      */
     expectedAreaM2: z.number().nonnegative().max(100000, 'That looks too large — check the figure'),
+    /**
+     * The kg, where the freight item is priced per kg (Matt, 16 Nov: "m2 or kg
+     * is entered depending on what that Freight Item calls for"). Null — or
+     * left out — when it is not.
+     */
+    expectedWeightKg: z
+      .number()
+      .nonnegative()
+      .max(1_000_000, 'That looks too large — check the figure')
+      .nullable()
+      .optional(),
     /** ⚠️ IGNORED when `purchaseOrderId` is set — the order states the allowance. */
     bagCount: z.number().int().nonnegative().max(200, 'That looks too many — check the figure'),
     notes: z.string().trim().max(2000, 'Keep notes under 2000 characters'),
@@ -992,6 +1075,21 @@ export const BookablePurchaseOrderSchema = z
   .meta({ id: 'BookablePurchaseOrder' });
 
 /**
+ * The freight items a booking cannot offer for one account, suburb and date
+ * (23 Nov) — the Single Rate items the customer's rate card has no price for
+ * in that zone. The booking form leaves them out of its list, so only what can
+ * be booked is shown.
+ *
+ * Empty when nothing is ruled out — including a zone with no prices at all,
+ * which the price estimate already explains on the suburb. Multi Rate items are
+ * never here: the zone's own figures always price them.
+ */
+export const UnofferedItemsSchema = z
+  .object({ freightItemIds: z.array(FreightItemIdSchema) })
+  .meta({ id: 'UnofferedItems' });
+export type UnofferedItems = z.infer<typeof UnofferedItemsSchema>;
+
+/**
  * M2.1 / M6.9 — the price shown BEFORE saving.
  *
  * "Estimated $356.80 ex GST — Sydney zone, $220 service + 855 m² × $0.16." That
@@ -1031,6 +1129,27 @@ export const PricePreviewSchema = z
      * forms stop asking for m² (Matt, 21 Oct).
      */
     areaPriced: z.boolean(),
+    /** Whether the kg moves this price — a `per-kg` weight charge (16 Nov). The forms then ask for kg. */
+    weightPriced: z.boolean().default(false),
+    /**
+     * Out of area, shown BEFORE booking (25 Nov). Null: inside a zone.
+     *  • `outside` — the charge the booking will add. Already in `lines` and
+     *    the totals, so the estimate is what the job will cost.
+     *  • `unknown` — outside every zone, but the road distance could not be
+     *    worked out; nothing is added, and the office adds it by hand.
+     */
+    outOfArea: z
+      .discriminatedUnion('kind', [
+        z.object({
+          kind: z.literal('outside'),
+          km: z.number().int().positive(),
+          zoneLabel: z.string(),
+          amountExGst: MoneySchema,
+        }),
+        z.object({ kind: z.literal('unknown'), zoneLabel: z.string() }),
+      ])
+      .nullable()
+      .default(null),
   })
   .meta({ id: 'PricePreview' });
 

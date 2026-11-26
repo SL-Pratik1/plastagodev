@@ -12,22 +12,25 @@ import type {
   InvoiceTemplateWrite,
   Money,
   RateCardId,
+  RateCardServicePrice,
   RateCardSummary,
   RateSchedule,
   FreightItemPrice,
+  FreightItemRate,
   Settings,
   WeightChargeKind,
   Zone,
   ZoneRateInput,
   ZoneSummary,
 } from '@plastago/shared';
-import { Types } from 'mongoose';
+import { Types, type ClientSession } from 'mongoose';
 import { startOfSydneyDay, todayInSydney } from '../../lib/business-day.js';
 import { getStorage } from '../../integrations/storage.js';
 import { fromDecimal128, shiftMoney, toDecimal128 } from '../../lib/money.js';
 import { withTransaction } from '../../lib/transaction.js';
 import { AccountModel } from '../accounts/account.model.js';
 import { PlaceModel } from '../places/place.model.js';
+import { LocalityModel } from '../localities/locality.model.js';
 import { LeadModel } from '../queues/lead.model.js';
 /*
  * Four collections from other domains are READ here, never written.
@@ -38,14 +41,17 @@ import { LeadModel } from '../queues/lead.model.js';
  * depend on a service that depends back on this repository for pricing.
  */
 import { JobChargeModel, JobModel } from '../jobs/job.model.js';
+import { rateCardForCharges } from '../jobs/job.repository.js';
 import {
   AdditionalServiceModel,
   DriverListModel,
   InvoiceTemplateModel,
   RateCardModel,
+  RateCardServicePriceModel,
   SEQUENCE_STARTS,
   SETTINGS_SINGLETON_ID,
   FreightItemPriceModel,
+  FreightItemRateModel,
   SettingsModel,
   ZoneModel,
   ZoneRateModel,
@@ -108,6 +114,17 @@ interface RawItemPrice {
   price: Types.Decimal128;
 }
 
+/** One stored Multi Rate item's own figures (`freightitemrates`, 16 Nov). */
+interface RawItemRate {
+  zoneRateId: Types.ObjectId;
+  freightItemId: Types.ObjectId;
+  serviceCharge: Types.Decimal128;
+  weightChargeKind?: WeightChargeKind | null;
+  ratePerM2: Types.Decimal128;
+  ratePerKg?: Types.Decimal128 | null;
+  fixedWeightCharge?: Types.Decimal128 | null;
+}
+
 interface RawZoneRate {
   _id: Types.ObjectId;
   /** REFERENCE → `ratecards._id`. Lean reads hand back the ObjectId. */
@@ -122,6 +139,8 @@ interface RawZoneRate {
    */
   weightChargeKind?: WeightChargeKind | undefined;
   fixedWeightCharge?: Types.Decimal128 | null | undefined;
+  /** Per kg (16 Nov). Absent on every row written before — read as zero. */
+  ratePerKg?: Types.Decimal128 | null | undefined;
   /**
    * ⚠️ OPTIONAL, and the type says so deliberately.
    *
@@ -173,6 +192,7 @@ async function zoneSummaries(filter: Record<string, unknown> = {}): Promise<Zone
       pinLatitude?: number | null;
       pinLongitude?: number | null;
       pinRadiusKm?: number | null;
+      pinLabel?: string | null;
     }>
   >();
 
@@ -207,6 +227,29 @@ async function zoneSummaries(filter: Record<string, unknown> = {}): Promise<Zone
   const accountCounts = tally(accounts);
   const jobCounts = tally(jobs);
 
+  /*
+   * A pin drawn before 20 Nov has no stored name. The nearest suburb is looked
+   * up for those only — one indexed query each, and none once the zone's area
+   * is drawn again (which stores it).
+   */
+  const unnamed = zones.filter(
+    (zone) =>
+      !zone.pinLabel &&
+      typeof zone.pinLatitude === 'number' &&
+      typeof zone.pinLongitude === 'number',
+  );
+  const nearestNames = new Map(
+    await Promise.all(
+      unnamed.map(
+        async (zone) =>
+          [
+            zone._id.toString(),
+            await nearestSuburbName(zone.pinLatitude as number, zone.pinLongitude as number),
+          ] as const,
+      ),
+    ),
+  );
+
   return zones.map((zone) => {
     const id = zone._id.toString();
     const placeCount = placeCounts.get(id) ?? 0;
@@ -235,8 +278,40 @@ async function zoneSummaries(filter: Record<string, unknown> = {}): Promise<Zone
         typeof zone.pinRadiusKm === 'number'
           ? { latitude: zone.pinLatitude, longitude: zone.pinLongitude, radiusKm: zone.pinRadiusKm }
           : null,
+      pinLabel:
+        typeof zone.pinRadiusKm === 'number'
+          ? (zone.pinLabel ?? nearestNames.get(id) ?? null)
+          : null,
     };
   });
+}
+
+/**
+ * The suburb nearest a point, by name — "Gosford" — for a zone's area line.
+ * Null when there is no suburb within 50 km (or the list is not loaded).
+ */
+export async function nearestSuburbName(
+  latitude: number,
+  longitude: number,
+): Promise<string | null> {
+  try {
+    const [row] = await LocalityModel.aggregate<{ suburb: string }>([
+      {
+        $geoNear: {
+          near: { type: 'Point', coordinates: [longitude, latitude] },
+          distanceField: 'distance',
+          maxDistance: 50_000,
+          spherical: true,
+        },
+      },
+      { $limit: 1 },
+      { $project: { suburb: 1 } },
+    ]);
+    return row?.suburb ?? null;
+  } catch {
+    // A missing 2dsphere index must never cost the settings screen.
+    return null;
+  }
 }
 
 /**
@@ -299,6 +374,8 @@ export interface ResolvedRate {
   serviceCharge: string;
   /** Per square metre, at rate precision. */
   ratePerM2: string;
+  /** Per kg, on a `per-kg` line (16 Nov). Zero otherwise. */
+  ratePerKg: string;
   /** Whether the weight charge is m² × `ratePerM2` or `fixedWeightCharge`. */
   weightChargeKind: WeightChargeKind;
   fixedWeightCharge: string | null;
@@ -353,6 +430,8 @@ export const settingsRepository = {
       templates,
       accountCounts,
       templateCounts,
+      cardServicePrices,
+      itemRates,
     ] = await Promise.all([
       SettingsModel.findById(SETTINGS_SINGLETON_ID).lean<RawSettings>(),
       RateCardModel.find().sort({ _id: 1 }).lean<RawRateCard[]>(),
@@ -364,7 +443,24 @@ export const settingsRepository = {
       InvoiceTemplateModel.find().sort({ _id: 1 }).lean(),
       countAccountsPerRateCard(),
       countAccountsPerTemplate(),
+      RateCardServicePriceModel.find().lean<RawCardServicePrice[]>(),
+      FreightItemRateModel.find().lean<RawItemRate[]>(),
     ]);
+
+    /** Each card's own additional-charge prices (16 Nov), by the charge's code. */
+    const serviceCodes = new Map(
+      additionalServices.map((service) => [String(service._id), service.code]),
+    );
+    const servicePricesByCard = new Map<string, RateCardServicePrice[]>();
+    for (const row of cardServicePrices) {
+      const code = serviceCodes.get(String(row.additionalServiceId));
+      if (!code || code === UNBILLED_SERVICE_CODE) continue;
+      const card = String(row.rateCardId);
+      servicePricesByCard.set(card, [
+        ...(servicePricesByCard.get(card) ?? []),
+        { code, value: fromDecimal128(row.value) },
+      ]);
+    }
 
     /*
      * A settings document that does not exist yet — a brand-new install, before
@@ -434,6 +530,13 @@ export const settingsRepository = {
       ]);
     }
 
+    /** Each zone-rate row's Multi Rate items with their own figures (16 Nov). */
+    const ratesByRow = new Map<string, FreightItemRate[]>();
+    for (const itemRate of itemRates) {
+      const row = itemRate.zoneRateId.toHexString();
+      ratesByRow.set(row, [...(ratesByRow.get(row) ?? []), toItemRate(itemRate)]);
+    }
+
     const schedulesByCard = new Map<string, Map<string, RateSchedule>>();
     for (const rate of zoneRates) {
       const card = String(rate.rateCardId);
@@ -460,6 +563,7 @@ export const settingsRepository = {
         ratePerM2: fromDecimal128(rate.ratePerM2),
         ...weightChargeOf(rate),
         itemPrices: pricesByRow.get(rate._id.toHexString()) ?? [],
+        itemRates: ratesByRow.get(rate._id.toHexString()) ?? [],
       });
 
       byDate.set(from, schedule);
@@ -519,6 +623,9 @@ export const settingsRepository = {
              * card an account names.
              */
             deletable: !isDefault && accountCount === 0,
+            servicePrices: (servicePricesByCard.get(cardId) ?? []).sort((a, b) =>
+              a.code.localeCompare(b.code),
+            ),
           };
         }),
         /*
@@ -677,6 +784,29 @@ export const settingsRepository = {
     return row ? fromDecimal128(row.price) : null;
   },
 
+  /**
+   * A Multi Rate item's OWN figures on one zone-rate row (Matt, 16 Nov) — the
+   * row `resolveRate` found. Null: the item is priced on the row's standard
+   * figures.
+   */
+  async itemRate(zoneRateId: string, freightItemId: string): Promise<FreightItemRate | null> {
+    if (!isObjectId(zoneRateId) || !isObjectId(freightItemId)) return null;
+    const row = await FreightItemRateModel.findOne({
+      zoneRateId: new Types.ObjectId(zoneRateId),
+      freightItemId: new Types.ObjectId(freightItemId),
+    }).lean<RawItemRate>();
+    return row ? toItemRate(row) : null;
+  },
+
+  /** Every Multi Rate item's own figures on one zone-rate row — for copying a row. */
+  async itemRatesOf(zoneRateId: string): Promise<FreightItemRate[]> {
+    if (!isObjectId(zoneRateId)) return [];
+    const rows = await FreightItemRateModel.find({
+      zoneRateId: new Types.ObjectId(zoneRateId),
+    }).lean<RawItemRate[]>();
+    return rows.map(toItemRate);
+  },
+
   /** Every set-price item price on one zone-rate row — for copying a row's figures. */
   async itemPricesOf(zoneRateId: string): Promise<FreightItemPrice[]> {
     if (!isObjectId(zoneRateId)) return [];
@@ -695,44 +825,103 @@ export const settingsRepository = {
    * One read for the card and `default` together, applying the same fallback
    * `resolveRate` does: a zone the card does not price is priced — and so
    * judged — on `default`.
+   *
+   * For one freight item when `freightItemId` is given (16 Nov): an item with
+   * its own figures in a zone is fixed or not by ITS weight charge, whatever
+   * the zone's standard is.
    */
-  async fixedPriceZoneIds(rateCardId: RateCardId, onDate: string): Promise<string[]> {
-    if (!isObjectId(rateCardId)) return [];
-    const at = startOfSydneyDay(onDate);
-    const fallbackId = await defaultRateCardId();
-    const cards = [
-      rateCardId,
-      ...(fallbackId !== null && fallbackId !== rateCardId ? [fallbackId] : []),
-    ];
-    const rows = await ZoneRateModel.find(
-      {
-        rateCardId: { $in: cards.map((id) => new Types.ObjectId(id)) },
-        effectiveFrom: { $lte: at },
-        $or: [{ effectiveTo: null }, { effectiveTo: { $gte: at } }],
-      },
-      { rateCardId: 1, zoneId: 1, weightChargeKind: 1, effectiveFrom: 1 },
-    )
-      .sort({ effectiveFrom: -1 })
-      .lean<Array<Pick<RawZoneRate, 'rateCardId' | 'zoneId' | 'weightChargeKind'>>>();
+  async fixedPriceZoneIds(
+    rateCardId: RateCardId,
+    onDate: string,
+    freightItemId?: string,
+  ): Promise<string[]> {
+    const kinds = await zoneWeightKinds(rateCardId, onDate, freightItemId);
+    return [...kinds].filter(([, kind]) => kind === 'fixed').map(([zone]) => zone);
+  },
 
-    const own = new Map<string, boolean>();
-    const fallback = new Map<string, boolean>();
-    for (const row of rows) {
-      const into = String(row.rateCardId) === rateCardId ? own : fallback;
-      const zone = row.zoneId.toString();
-      // Newest first, so the first row seen for a zone is the one in force.
-      if (!into.has(zone)) into.set(zone, row.weightChargeKind === 'fixed');
-    }
-
-    return [...new Set([...own.keys(), ...fallback.keys()])].filter(
-      (zone) => own.get(zone) ?? fallback.get(zone) ?? false,
-    );
+  /** The zones where a freight item is charged PER KG on `onDate` (16 Nov) — the forms ask for kg there. */
+  async kgPricedZoneIds(
+    rateCardId: RateCardId,
+    onDate: string,
+    freightItemId?: string,
+  ): Promise<string[]> {
+    const kinds = await zoneWeightKinds(rateCardId, onDate, freightItemId);
+    return [...kinds].filter(([, kind]) => kind === 'per-kg').map(([zone]) => zone);
   },
 
   /** One additional service by code, for pricing a charge the driver raised. */
   async findAdditionalService(code: string): Promise<AdditionalServiceSetting | null> {
     const service = await AdditionalServiceModel.findOne({ code }).lean();
     return service ? toService(service) : null;
+  },
+
+  /**
+   * One additional service by code, priced for one rate card (Matt, 16 Nov):
+   * the card's own price where it has one, the standard price otherwise.
+   * `rateCardId` null — a job with no card to name — is the standard price.
+   */
+  async findAdditionalServiceForCard(
+    code: string,
+    rateCardId: string | null,
+  ): Promise<AdditionalServiceSetting | null> {
+    const service = await AdditionalServiceModel.findOne({ code }).lean();
+    if (!service) return null;
+    const standard = toService(service);
+    if (!rateCardId || !Types.ObjectId.isValid(rateCardId)) return standard;
+
+    const own = await RateCardServicePriceModel.findOne({
+      rateCardId: new Types.ObjectId(rateCardId),
+      additionalServiceId: service._id,
+    }).lean<RawCardServicePrice>();
+    return own ? { ...standard, value: fromDecimal128(own.value) } : standard;
+  },
+
+  /**
+   * Replace a card's additional-charge prices (16 Nov). A null value — or a
+   * charge left out — goes back to the standard price. One transaction, so a
+   * half-saved list can never price a job.
+   */
+  async setCardServicePrices(
+    rateCardId: string,
+    prices: ReadonlyArray<{ additionalServiceId: string; value: string }>,
+  ): Promise<void> {
+    const card = new Types.ObjectId(rateCardId);
+    await withTransaction(async (session) => {
+      await RateCardServicePriceModel.deleteMany({ rateCardId: card }, { session });
+      if (prices.length > 0) {
+        await RateCardServicePriceModel.insertMany(
+          prices.map((price) => ({
+            rateCardId: card,
+            additionalServiceId: new Types.ObjectId(price.additionalServiceId),
+            value: toDecimal128(price.value),
+          })),
+          { session },
+        );
+      }
+    });
+  },
+
+  /**
+   * The card a job's additional charges are priced on (16 Nov) — one rule,
+   * kept with the job: see `rateCardForCharges`.
+   */
+  async chargeCardForJob(jobId: string): Promise<string | null> {
+    return rateCardForCharges(jobId);
+  },
+
+  /** Every additional service's id, code and kind — what a card's prices are checked against. */
+  async additionalServiceIndex(): Promise<
+    Map<string, { id: string; kind: 'fixed' | 'percentage'; label: string }>
+  > {
+    const rows = await AdditionalServiceModel.find({}, { code: 1, kind: 1, label: 1 }).lean<
+      Array<{ _id: Types.ObjectId; code: string; kind: 'fixed' | 'percentage'; label: string }>
+    >();
+    return new Map(
+      rows
+        // Never billed, so never priced per card — see the note in get().
+        .filter((row) => row.code !== UNBILLED_SERVICE_CODE)
+        .map((row) => [row.code, { id: row._id.toHexString(), kind: row.kind, label: row.label }]),
+    );
   },
 
   /* ── Zones (M6.3) ──────────────────────────────────────────────────────── */
@@ -774,6 +963,8 @@ export const settingsRepository = {
           pinLatitude: pin.latitude,
           pinLongitude: pin.longitude,
           pinRadiusKm: pin.radiusKm,
+          // Named once, here, so the screen never has to look it up (20 Nov).
+          pinLabel: await nearestSuburbName(pin.latitude, pin.longitude),
         },
       },
     );
@@ -938,6 +1129,7 @@ export const settingsRepository = {
                */
               weightChargeKind: row.weightChargeKind ?? 'per-m2',
               fixedWeightCharge: row.fixedWeightCharge ?? null,
+              ratePerKg: row.ratePerKg ?? null,
               /*
                * The window, unchanged. This is what makes the new zone's
                * history tile exactly as the source's does.
@@ -981,6 +1173,32 @@ export const settingsRepository = {
           });
           if (copiedPrices.length > 0) {
             await FreightItemPriceModel.insertMany(copiedPrices, session ? { session } : {});
+          }
+
+          // And each Multi Rate item's own figures (16 Nov), verbatim, for the same reason.
+          const rates = await FreightItemRateModel.find({
+            zoneRateId: { $in: source.map((row) => row._id) },
+          })
+            .session(session ?? null)
+            .lean<RawItemRate[]>();
+          const copiedRates = rates.flatMap((itemRate) => {
+            const to = copyOf.get(itemRate.zoneRateId.toHexString());
+            return to
+              ? [
+                  {
+                    zoneRateId: to,
+                    freightItemId: itemRate.freightItemId,
+                    serviceCharge: itemRate.serviceCharge,
+                    weightChargeKind: itemRate.weightChargeKind ?? 'per-m2',
+                    ratePerM2: itemRate.ratePerM2,
+                    ratePerKg: itemRate.ratePerKg ?? null,
+                    fixedWeightCharge: itemRate.fixedWeightCharge ?? null,
+                  },
+                ]
+              : [];
+          });
+          if (copiedRates.length > 0) {
+            await FreightItemRateModel.insertMany(copiedRates, session ? { session } : {});
           }
         }
 
@@ -1285,6 +1503,62 @@ export const settingsRepository = {
    * nothing and falls back to `default`: visible, and safer than two rows both
    * claiming today.
    */
+  /**
+   * Where a card has no price for a zone (20 Nov) — the windows in force today
+   * or starting later that lack a row for it, and how many such windows the
+   * card has at all. A zone created without prices lacks every one; a card
+   * with no prices at all has none to fill.
+   */
+  async zoneRateGaps(
+    rateCardId: RateCardId,
+    zoneId: string,
+  ): Promise<{ windows: number; gaps: Array<{ from: Date; to: Date | null }> }> {
+    if (!isObjectId(rateCardId) || !isObjectId(zoneId)) return { windows: 0, gaps: [] };
+    const today = startOfSydneyDay(todayInSydney());
+    const windows = await ZoneRateModel.aggregate<{
+      _id: { from: Date; to: Date | null };
+      zones: Types.ObjectId[];
+    }>([
+      {
+        $match: {
+          rateCardId: new Types.ObjectId(rateCardId),
+          $or: [{ effectiveTo: null }, { effectiveTo: { $gte: today } }],
+        },
+      },
+      {
+        $group: {
+          _id: { from: '$effectiveFrom', to: '$effectiveTo' },
+          zones: { $addToSet: '$zoneId' },
+        },
+      },
+      { $sort: { '_id.from': 1 } },
+    ]);
+    const zone = new Types.ObjectId(zoneId);
+    return {
+      windows: windows.length,
+      gaps: windows
+        .filter((window) => !window.zones.some((id) => id.equals(zone)))
+        .map((window) => ({ from: window._id.from, to: window._id.to ?? null })),
+    };
+  },
+
+  /**
+   * "Set prices" for a zone (20 Nov): one row per gap from `zoneRateGaps`, each
+   * with its window's own dates, so the card's windows still tile and removing
+   * a later schedule reopens this row with the rest. Nothing existing is
+   * touched and nothing is written into a past window.
+   */
+  async fillZoneRates(
+    rateCardId: RateCardId,
+    rate: ZoneRateInput,
+    gaps: ReadonlyArray<{ from: Date; to: Date | null }>,
+    session?: ClientSession,
+  ): Promise<void> {
+    for (const gap of gaps) {
+      await insertZoneRows(rateCardId, [rate], gap.from, gap.to, session);
+    }
+  },
+
   async issueSchedule(
     id: RateCardId,
     effectiveFrom: string,
@@ -1345,6 +1619,8 @@ export const settingsRepository = {
    */
   async deleteRateCard(id: RateCardId): Promise<void> {
     await deleteItemPricesOf({ rateCardId: id });
+    // Its own additional-charge prices go with it (16 Nov).
+    await RateCardServicePriceModel.deleteMany({ rateCardId: id });
     await ZoneRateModel.deleteMany({ rateCardId: id });
     await RateCardModel.deleteOne({ _id: id });
   },
@@ -1358,6 +1634,8 @@ export const settingsRepository = {
       kind: input.kind,
       value: toDecimal128(input.value),
       requiresApproval: input.requiresApproval,
+      xeroAccountCode: blankToNull(input.xeroAccountCode),
+      xeroItemCode: blankToNull(input.xeroItemCode),
       /*
        * Neither of these is settable from a request.
        *
@@ -1380,6 +1658,13 @@ export const settingsRepository = {
           label: input.label,
           value: toDecimal128(input.value),
           requiresApproval: input.requiresApproval,
+          // Left out of the request: unchanged (16 Nov).
+          ...(input.xeroAccountCode !== undefined
+            ? { xeroAccountCode: blankToNull(input.xeroAccountCode) }
+            : {}),
+          ...(input.xeroItemCode !== undefined
+            ? { xeroItemCode: blankToNull(input.xeroItemCode) }
+            : {}),
           // `driverRaisable` is deliberately absent — see the create above.
         },
       },
@@ -1387,7 +1672,11 @@ export const settingsRepository = {
   },
 
   async deleteAdditionalService(code: string): Promise<void> {
-    await AdditionalServiceModel.deleteOne({ code });
+    const service = await AdditionalServiceModel.findOne({ code }, { _id: 1 }).lean();
+    if (!service) return;
+    // Every card's own price for it goes too (16 Nov) — a price for nothing.
+    await RateCardServicePriceModel.deleteMany({ additionalServiceId: service._id });
+    await AdditionalServiceModel.deleteOne({ _id: service._id });
   },
 
   /**
@@ -1579,8 +1868,8 @@ export const settingsRepository = {
 
   /** Every driver list, each falling back to its built-in options until first saved. */
   async driverLists(): Promise<DriverLists> {
-    const rows = await DriverListModel.find()
-      .lean<{ _id: DriverListName; options: DriverListOption[] }[]>();
+    const rows =
+      await DriverListModel.find().lean<{ _id: DriverListName; options: DriverListOption[] }[]>();
     const lists: DriverLists = { ...DRIVER_LIST_DEFAULTS };
     for (const row of rows) {
       lists[row._id] = row.options.map(({ key, label, active }) => ({ key, label, active }));
@@ -1687,7 +1976,11 @@ export const settingsRepository = {
      * list, not stored. A seed that had to supply it would be asserting a
      * policy the read already owns, and the two would drift.
      */
-    additionalServices: Array<Omit<AdditionalServiceSetting, 'deletable'>>;
+    /** Xero codes are optional here: the seed and the TransVirtual import carry none. */
+    additionalServices: Array<
+      Omit<AdditionalServiceSetting, 'deletable' | 'xeroAccountCode' | 'xeroItemCode'> &
+        Partial<Pick<AdditionalServiceSetting, 'xeroAccountCode' | 'xeroItemCode'>>
+    >;
     /*
      * `assignedAccountCount` and `deletable` are counted on read, so the seed
      * does not state them — the same split as `deletable` on a charge above.
@@ -1873,9 +2166,7 @@ async function countAccountsPerTemplate(): Promise<Map<string, number>> {
     { $group: { _id: '$invoiceTemplateId', count: { $sum: 1 } } },
   ]);
 
-  return new Map(
-    rows.filter((row) => row._id !== null).map((row) => [String(row._id), row.count]),
-  );
+  return new Map(rows.filter((row) => row._id !== null).map((row) => [String(row._id), row.count]));
 }
 
 /**
@@ -1936,7 +2227,22 @@ async function insertSchedule(
   zones: readonly ZoneRateInput[],
   effectiveTo: Date | null = null,
 ): Promise<void> {
-  const from = startOfSydneyDay(effectiveFrom);
+  await insertZoneRows(rateCardId, zones, startOfSydneyDay(effectiveFrom), effectiveTo);
+}
+
+/**
+ * Zone rows for one window of one card, with their item prices and item rates.
+ * A whole schedule is one call; "Set prices" on a new zone (20 Nov) is one call
+ * per window it fills, with that window's own dates.
+ */
+async function insertZoneRows(
+  rateCardId: RateCardId,
+  zones: readonly ZoneRateInput[],
+  from: Date,
+  effectiveTo: Date | null,
+  session?: ClientSession,
+): Promise<void> {
+  const options = session ? { session } : {};
 
   const rows = await ZoneRateModel.insertMany(
     zones.map((rate) => {
@@ -1947,7 +2253,9 @@ async function insertSchedule(
         serviceCharge: toDecimal128(rate.serviceCharge),
         // A fixed line never multiplies, so its m² rate is stored as zero
         // rather than as a figure nothing reads and somebody might trust.
-        ratePerM2: toDecimal128(fixed ? '0' : rate.ratePerM2),
+        ratePerM2: toDecimal128(rate.weightChargeKind === 'per-m2' ? rate.ratePerM2 : '0'),
+        // Per kg (16 Nov) — kept only on a per-kg line, like the m² rate on a per-m² one.
+        ratePerKg: toDecimal128(rate.weightChargeKind === 'per-kg' ? (rate.ratePerKg ?? '0') : '0'),
         weightChargeKind: rate.weightChargeKind,
         fixedWeightCharge:
           fixed && rate.fixedWeightCharge !== null ? toDecimal128(rate.fixedWeightCharge) : null,
@@ -1955,6 +2263,7 @@ async function insertSchedule(
         effectiveTo,
       };
     }),
+    options,
   );
 
   // Each zone's set-price item prices, against the row just written for it.
@@ -1968,16 +2277,129 @@ async function insertSchedule(
         }))
       : [];
   });
-  if (itemPrices.length > 0) await FreightItemPriceModel.insertMany(itemPrices);
+  if (itemPrices.length > 0) await FreightItemPriceModel.insertMany(itemPrices, options);
+
+  // Each zone's Multi Rate items with their own figures (16 Nov), likewise.
+  const itemRates = zones.flatMap((rate, index) => {
+    const row = rows[index];
+    return row
+      ? rate.itemRates.map((itemRate) => {
+          const fixed = itemRate.weightChargeKind === 'fixed';
+          return {
+            zoneRateId: row._id,
+            freightItemId: new Types.ObjectId(itemRate.freightItemId),
+            serviceCharge: toDecimal128(itemRate.serviceCharge),
+            weightChargeKind: itemRate.weightChargeKind,
+            // As on the zone row: a fixed charge never multiplies, so no m² rate is kept.
+            ratePerM2: toDecimal128(
+              itemRate.weightChargeKind === 'per-m2' ? itemRate.ratePerM2 : '0',
+            ),
+            ratePerKg: toDecimal128(
+              itemRate.weightChargeKind === 'per-kg' ? (itemRate.ratePerKg ?? '0') : '0',
+            ),
+            fixedWeightCharge:
+              fixed && itemRate.fixedWeightCharge !== null
+                ? toDecimal128(itemRate.fixedWeightCharge)
+                : null,
+          };
+        })
+      : [];
+  });
+  if (itemRates.length > 0) await FreightItemRateModel.insertMany(itemRates, options);
 }
 
-/** Removes the set-price item prices hanging off the zone-rate rows a filter names. */
+/**
+ * Removes the item prices hanging off the zone-rate rows a filter names — the
+ * Single Rate prices and, since 16 Nov, the Multi Rate items' own figures.
+ */
 async function deleteItemPricesOf(rows: Record<string, unknown>): Promise<void> {
   const found = await ZoneRateModel.find(rows)
     .select({ _id: 1 })
     .lean<Array<{ _id: Types.ObjectId }>>();
   if (found.length === 0) return;
-  await FreightItemPriceModel.deleteMany({ zoneRateId: { $in: found.map((row) => row._id) } });
+  const ids = found.map((row) => row._id);
+  await FreightItemPriceModel.deleteMany({ zoneRateId: { $in: ids } });
+  await FreightItemRateModel.deleteMany({ zoneRateId: { $in: ids } });
+}
+
+/**
+ * How each zone charges the second charge on `onDate` — m², fixed or per kg —
+ * for one freight item when given (its own figures win), applying the same
+ * fallback to `default` that `resolveRate` does. What the forms read to know
+ * whether to ask for m² or kg.
+ */
+async function zoneWeightKinds(
+  rateCardId: RateCardId,
+  onDate: string,
+  freightItemId?: string,
+): Promise<Map<string, WeightChargeKind>> {
+  if (!isObjectId(rateCardId)) return new Map();
+  const at = startOfSydneyDay(onDate);
+  const fallbackId = await defaultRateCardId();
+  const cards = [
+    rateCardId,
+    ...(fallbackId !== null && fallbackId !== rateCardId ? [fallbackId] : []),
+  ];
+  const rows = await ZoneRateModel.find(
+    {
+      rateCardId: { $in: cards.map((id) => new Types.ObjectId(id)) },
+      effectiveFrom: { $lte: at },
+      $or: [{ effectiveTo: null }, { effectiveTo: { $gte: at } }],
+    },
+    { _id: 1, rateCardId: 1, zoneId: 1, weightChargeKind: 1, effectiveFrom: 1 },
+  )
+    .sort({ effectiveFrom: -1 })
+    .lean<Array<Pick<RawZoneRate, '_id' | 'rateCardId' | 'zoneId' | 'weightChargeKind'>>>();
+
+  // The item's own weight charge on each of those rows, where it has one.
+  const itemKind = new Map<string, WeightChargeKind>();
+  if (freightItemId && isObjectId(freightItemId) && rows.length > 0) {
+    const itemRates = await FreightItemRateModel.find(
+      {
+        zoneRateId: { $in: rows.map((row) => row._id) },
+        freightItemId: new Types.ObjectId(freightItemId),
+      },
+      { zoneRateId: 1, weightChargeKind: 1 },
+    ).lean<Array<Pick<RawItemRate, 'zoneRateId' | 'weightChargeKind'>>>();
+    for (const itemRate of itemRates) {
+      itemKind.set(itemRate.zoneRateId.toHexString(), itemRate.weightChargeKind ?? 'per-m2');
+    }
+  }
+
+  const own = new Map<string, WeightChargeKind>();
+  const fallback = new Map<string, WeightChargeKind>();
+  for (const row of rows) {
+    const into = String(row.rateCardId) === rateCardId ? own : fallback;
+    const zone = row.zoneId.toString();
+    const kind = itemKind.get(row._id.toHexString()) ?? row.weightChargeKind ?? 'per-m2';
+    // Newest first, so the first row seen for a zone is the one in force.
+    if (!into.has(zone)) into.set(zone, kind);
+  }
+
+  return new Map(
+    [...new Set([...own.keys(), ...fallback.keys()])].map((zone) => [
+      zone,
+      own.get(zone) ?? fallback.get(zone) ?? 'per-m2',
+    ]),
+  );
+}
+
+/** A stored Multi Rate item's own figures, as the contract has them. */
+function toItemRate(row: RawItemRate): FreightItemRate {
+  return {
+    freightItemId: row.freightItemId.toHexString(),
+    serviceCharge: fromDecimal128(row.serviceCharge),
+    weightChargeKind: row.weightChargeKind ?? 'per-m2',
+    ratePerM2: fromDecimal128(row.ratePerM2),
+    ratePerKg:
+      row.ratePerKg === null || row.ratePerKg === undefined
+        ? '0.00'
+        : fromDecimal128(row.ratePerKg),
+    fixedWeightCharge:
+      row.fixedWeightCharge === null || row.fixedWeightCharge === undefined
+        ? null
+        : fromDecimal128(row.fixedWeightCharge),
+  };
 }
 
 /**
@@ -1989,6 +2411,7 @@ async function deleteItemPricesOf(rows: Record<string, unknown>): Promise<void> 
 function weightChargeOf(row: RawZoneRate): {
   weightChargeKind: WeightChargeKind;
   fixedWeightCharge: string | null;
+  ratePerKg: string;
 } {
   const read = (value: Types.Decimal128 | null | undefined) =>
     value === null || value === undefined ? null : fromDecimal128(value);
@@ -1996,10 +2419,25 @@ function weightChargeOf(row: RawZoneRate): {
   return {
     weightChargeKind: row.weightChargeKind ?? 'per-m2',
     fixedWeightCharge: read(row.fixedWeightCharge),
+    // Rows from before 16 Nov have none — zero, which no per-m² or fixed line reads.
+    ratePerKg: read(row.ratePerKg) ?? '0.00',
   };
 }
 
 /** One stored charge as the contract describes it. */
+/** A blank Xero code is no code. */
+function blankToNull(value: string | null | undefined): string | null {
+  const trimmed = value?.trim() ?? '';
+  return trimmed === '' ? null : trimmed;
+}
+
+/** A card's own price for one additional charge (16 Nov), as stored. */
+interface RawCardServicePrice {
+  rateCardId: Types.ObjectId;
+  additionalServiceId: Types.ObjectId;
+  value: Types.Decimal128;
+}
+
 function toService(service: {
   code: string;
   label: string;
@@ -2008,6 +2446,8 @@ function toService(service: {
   requiresApproval: boolean;
   driverRaisable: boolean;
   systemGenerated: boolean;
+  xeroAccountCode?: string | null;
+  xeroItemCode?: string | null;
 }): AdditionalServiceSetting {
   const code = service.code;
 
@@ -2019,6 +2459,8 @@ function toService(service: {
     requiresApproval: service.requiresApproval,
     driverRaisable: service.driverRaisable,
     systemGenerated: service.systemGenerated,
+    xeroAccountCode: service.xeroAccountCode ?? null,
+    xeroItemCode: service.xeroItemCode ?? null,
     /*
      * The five codes the application looks up by literal name cannot be
      * removed — deleting one breaks a driver's workflow rather than shortening

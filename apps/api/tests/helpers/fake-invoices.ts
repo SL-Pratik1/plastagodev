@@ -42,8 +42,13 @@ export interface StoredInvoice extends InvoiceListItem {
 
 export function createFakeInvoiceRepository() {
   const invoices = new Map<string, StoredInvoice>();
+  /** Every change recorded against an invoice (16 Nov), oldest first. */
+  const changes: Array<Record<string, unknown> & { invoiceId: string }> = [];
 
   return {
+    get changes() {
+      return changes;
+    },
     get all(): StoredInvoice[] {
       return [...invoices.values()];
     },
@@ -104,13 +109,75 @@ export function createFakeInvoiceRepository() {
             unitRate: line.unitRate,
             amount: line.amount,
             raisedBy: line.raisedBy,
+            removable: false,
           })),
           templateName: 'Standard',
           pdfKey: invoice.pdfKey,
           xeroLastSyncAt: null,
           paymentTermsDays: 7,
           notes: '',
+          emails: [],
+          editable: UNSENT.includes(invoice.status) && invoice.xeroState === 'not-synced',
+          changes: [],
         });
+      },
+
+      /** Lines are addressed by position here, as `findById` numbers them. */
+      findLine(invoiceId: string, lineId: string) {
+        const line = invoices.get(invoiceId)?.lines[Number(lineId)];
+        return Promise.resolve(
+          line
+            ? {
+                id: lineId,
+                description: line.description,
+                quantity: line.quantity,
+                unitRate: line.unitRate,
+                amount: line.amount,
+                sourceChargeId: line.sourceChargeId,
+              }
+            : null,
+        );
+      },
+
+      hasLinesWithoutCharges(invoiceId: string) {
+        return Promise.resolve(
+          (invoices.get(invoiceId)?.lines ?? []).some((line) => line.sourceChargeId === null),
+        );
+      },
+
+      repriceLooseLine(
+        invoiceId: string,
+        lineId: string,
+        figures: { quantity: number; unitRate: string; amount: string },
+      ) {
+        const invoice = invoices.get(invoiceId);
+        const line = invoice?.lines[Number(lineId)];
+        if (!invoice || !line || !UNSENT.includes(invoice.status)) return Promise.resolve(false);
+        Object.assign(line, figures);
+        return Promise.resolve(true);
+      },
+
+      recordChange(input: Record<string, unknown> & { invoiceId: string }) {
+        changes.push(input);
+        return Promise.resolve();
+      },
+
+      changesFor(invoiceId: string) {
+        return Promise.resolve(
+          changes
+            .filter((change) => change.invoiceId === invoiceId)
+            .map((change, index) => ({
+              id: String(index),
+              action: change.action,
+              description: change.description,
+              before: change.before ?? null,
+              after: change.after ?? null,
+              reason: change.reason,
+              by: change.by,
+              at: '2026-11-20T00:00:00.000Z',
+            }))
+            .reverse(),
+        );
       },
 
       create(input: CreateInvoiceInput) {

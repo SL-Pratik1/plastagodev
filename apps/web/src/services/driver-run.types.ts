@@ -11,6 +11,7 @@ import type {
   FutileReport,
   Unarrive,
   GeoFix,
+  LocationPing,
   PreStartSubmission,
   RunSheetDay,
   SiteRiskAssessment,
@@ -134,4 +135,12 @@ export interface DriverRunService {
 
   // ── M8.6 · W102 · the office ↔ driver thread ───────────────────────────
   sendMessage: (jobId: string, body: string) => Promise<void>;
+
+  // ── Live location (25 Nov) — direct, NEVER queued ──────────────────────
+  /**
+   * Where the phone is now, for the office's live map. Sent every 30 seconds
+   * while a run is started. Rejects with the server's 409 when no run is —
+   * a position from minutes ago is not live, so a failed one is dropped.
+   */
+  sendLocation: (ping: LocationPing) => Promise<void>;
 }

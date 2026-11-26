@@ -1,5 +1,5 @@
 import { PDFDocument, StandardFonts } from 'pdf-lib';
-import { CERTIFICATE_WEIGHT_BASIS_LABELS, siteLine, type Certificate } from '@plastago/shared';
+import { CERTIFICATE_WEIGHING_METHOD_LABELS, siteLine, type Certificate } from '@plastago/shared';
 import { todayInSydney } from '../lib/business-day.js';
 import { logger } from '../lib/logger.js';
 import {
@@ -208,9 +208,19 @@ function drawParties(ctx: Ctx, input: CertificatePdfInput): void {
  * of X amount of square metres had X amount of waste."* Only the weight is
  * auditable — it came off a scale — but the m² is how the builder recognises
  * which of their jobs this is.
+ *
+ * Except on a kg-only certificate (Matt, 16 Nov: "There needs to be 2
+ * different types of recycling certificates: m² & kg / kg only") — a customer
+ * who chose kg only, or pickups with no m² such as a hook bin — which prints
+ * the kilograms alone.
  */
 function drawFigures(ctx: Ctx, input: CertificatePdfInput): void {
   const { certificate } = input;
+
+  if (certificate.certificateType === 'kg-only') {
+    drawKilogramsOnly(ctx, input);
+    return;
+  }
 
   const boxHeight = 74;
   const boxTop = ctx.y;
@@ -272,6 +282,42 @@ function drawFigures(ctx: Ctx, input: CertificatePdfInput): void {
   ctx.y = boxTop - boxHeight - 24;
 }
 
+/** The kg-only certificate's figure (16 Nov): the kilograms, on their own. */
+function drawKilogramsOnly(ctx: Ctx, input: CertificatePdfInput): void {
+  const { certificate } = input;
+
+  const boxHeight = 74;
+  const boxTop = ctx.y;
+
+  ctx.page.drawRectangle({
+    x: MARGIN,
+    y: boxTop - boxHeight,
+    width: CONTENT_WIDTH,
+    height: boxHeight,
+    color: PAPER_TINT,
+    borderColor: HAIRLINE,
+    borderWidth: 0.75,
+  });
+
+  ctx.y = boxTop - 22;
+  text(ctx, 'DIVERTED FROM LANDFILL', {
+    size: 7.5,
+    font: ctx.bold,
+    colour: MUTED,
+    x: MARGIN + 18,
+  });
+
+  ctx.y = boxTop - 50;
+  text(ctx, `${formatNumber(certificate.kgDiverted)} kg`, {
+    size: 20,
+    font: ctx.bold,
+    colour: ctx.accent,
+    x: MARGIN + 18,
+  });
+
+  ctx.y = boxTop - boxHeight - 24;
+}
+
 /**
  * "Material & recycling outcome" — the brand's own wording (Matt, 2 Nov).
  *
@@ -315,7 +361,8 @@ function drawMethod(ctx: Ctx, input: CertificatePdfInput): void {
   const { certificate } = input;
 
   const rows: Array<[string, string]> = [
-    ['Method', CERTIFICATE_WEIGHT_BASIS_LABELS[certificate.weightBasis]],
+    // Crane scale or weighbridge (Matt, 16 Nov). Every issued one is weighed.
+    ['Method', CERTIFICATE_WEIGHING_METHOD_LABELS[certificate.weighingMethod]],
   ];
 
   if (certificate.docketNumber !== null && certificate.docketNumber.trim() !== '') {

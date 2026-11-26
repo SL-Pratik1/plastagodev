@@ -14,6 +14,7 @@ import {
   CaptureModeSchema,
   CertificateDeliverySchema,
   CertificateEmailsSchema,
+  CertificateTypeSchema,
   PoPolicySchema,
   RateCardIdSchema,
   ZoneSchema,
@@ -1155,6 +1156,8 @@ export const LeadConversionSchema = z
     receivesCertificates: z.boolean().default(false),
     certificateDelivery: CertificateDeliverySchema.default('email'),
     certificateEmails: CertificateEmailsSchema.default([]),
+    /** Matt, 16 Nov — m² and kg, or kg only. See `AccountDraftSchema`. */
+    certificateType: CertificateTypeSchema.default('m2-and-kg'),
   })
   .meta({ id: 'LeadConversion' });
 

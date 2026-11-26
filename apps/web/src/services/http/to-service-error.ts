@@ -1,9 +1,5 @@
 import { ApiRequestError } from '@plastago/api-client';
-import {
-  SERVICE_ERROR_CODES,
-  ServiceError,
-  type ServiceErrorCode,
-} from '../service-error.js';
+import { SERVICE_ERROR_CODES, ServiceError, type ServiceErrorCode } from '../service-error.js';
 
 /**
  * The reserved `FieldIssue.path` the API uses to carry a precise auth reason.

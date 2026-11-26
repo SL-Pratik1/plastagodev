@@ -78,6 +78,14 @@ vi.mock('../src/domains/freight-items/freight-item.repository.js', async () => {
   freightStore.items = fake.items as unknown as Map<string, Record<string, unknown>>;
   return { freightItemRepository: fake.repository };
 });
+// The public link's token lives in Mongo; here it is the job id (16 Nov).
+vi.mock('../src/domains/photo-links/photo-link.service.js', () => ({
+  photoLinkService: {
+    urlForJob: (jobId: string) => Promise.resolve(`https://erp.example.test/photos/tok-${jobId}`),
+    sampleUrl: () => 'https://erp.example.test/photos/sample',
+  },
+}));
+
 vi.mock('../src/domains/jobs/job.repository.js', () => ({
   get jobRepository() {
     return repo.repository;
@@ -183,6 +191,23 @@ vi.mock('../src/integrations/maps.js', async (importOriginal) => {
   return { ...actual, getMapsProvider: () => ({ name: 'test', ...maps }) };
 });
 
+/**
+ * Out of area, as a stand-in (25 Nov). The rule itself — circles, nearest
+ * edge, road km — is pinned in `out-of-area.test.ts`; here it is only what the
+ * estimate does with the answer. Inside by default, so nothing else changes.
+ */
+let outOfAreaAnswer:
+  | { kind: 'inside' }
+  | { kind: 'outside'; zoneId: string; zoneLabel: string; km: number }
+  | { kind: 'unknown'; zoneId: string; zoneLabel: string } = { kind: 'inside' };
+const outOfAreaAsked: Array<{ latitude: number; longitude: number }> = [];
+vi.mock('../src/domains/jobs/out-of-area.js', () => ({
+  outOfAreaFor: (point: { latitude: number; longitude: number }) => {
+    outOfAreaAsked.push(point);
+    return Promise.resolve(outOfAreaAnswer);
+  },
+}));
+
 /** A completed job held for its m² is invoiced once it is set — see `setArea`. */
 const autoInvoiced: string[] = [];
 vi.mock('../src/domains/invoices/invoice.service.js', () => ({
@@ -194,8 +219,11 @@ vi.mock('../src/domains/invoices/invoice.service.js', () => ({
   },
 }));
 
-const { jobService } = await import('../src/domains/jobs/job.service.js');
-const { notificationService } = await import('../src/domains/notifications/notification.service.js');
+const { jobService, forgetOutOfAreaEstimates } = await import(
+  '../src/domains/jobs/job.service.js'
+);
+const { notificationService } =
+  await import('../src/domains/notifications/notification.service.js');
 const { setMessagingProvidersForTests } = await import('../src/integrations/messaging.js');
 const { fitsOneSms } = await import('../src/integrations/notice-messages.js');
 
@@ -266,6 +294,10 @@ beforeEach(() => {
   // carry over between tests.
   maps.geocode.mockClear().mockResolvedValue(null);
   maps.optimiseStopOrder.mockClear().mockResolvedValue(null);
+  // Out of area is "inside" unless a test says otherwise — see the mock.
+  outOfAreaAnswer = { kind: 'inside' };
+  outOfAreaAsked.length = 0;
+  forgetOutOfAreaEstimates();
 });
 
 /*
@@ -349,6 +381,124 @@ describe('who sees which jobs', () => {
   });
 });
 
+const SYDNEY_PIN = { latitude: -33.87, longitude: 151.21, radiusKm: 60 };
+
+describe('the estimate, out of area (25 Nov)', () => {
+  beforeEach(async () => {
+    // Out of area needs at least one zone with an area.
+    await settings.repository.setZonePin(ZONE.sydney, SYDNEY_PIN);
+    await settings.repository.createAdditionalService({
+      code: 'out-of-area',
+      label: 'Out of area',
+      kind: 'fixed',
+      value: '2.00',
+      requiresApproval: false,
+    });
+  });
+
+  it('adds nothing inside a zone', async () => {
+    const preview = await jobService.preview(draft(), OFFICE);
+
+    expect(preview.outOfArea).toBeNull();
+    expect(preview.subtotalExGst).toBe('351.75');
+  });
+
+  it('puts the charge booking will add into the estimate, and the totals', async () => {
+    outOfAreaAnswer = { kind: 'outside', zoneId: ZONE.sydney, zoneLabel: 'Sydney', km: 12 };
+
+    const preview = await jobService.preview(draft(), OFFICE);
+
+    expect(preview.outOfArea).toEqual({
+      kind: 'outside',
+      km: 12,
+      zoneLabel: 'Sydney',
+      amountExGst: '24.00',
+    });
+    expect(preview.lines.at(-1)).toEqual({
+      code: 'out-of-area',
+      // Word for word what booking puts on the job.
+      description: 'Out of area — 12 km beyond Sydney',
+      quantity: 12,
+      unitRate: '2.00',
+      amount: '24.00',
+    });
+    // 351.75 + 24.00 = 375.75; GST rounded once on the new subtotal.
+    expect(preview.subtotalExGst).toBe('375.75');
+    expect(preview.gst).toBe('37.58');
+    expect(preview.totalIncGst).toBe('413.33');
+  });
+
+  it('prices it on the customer’s rate card when the card has its own price', async () => {
+    outOfAreaAnswer = { kind: 'outside', zoneId: ZONE.sydney, zoneLabel: 'Sydney', km: 12 };
+    await settings.repository.setCardServicePrices(account.rateCardId, [
+      { additionalServiceId: 'out-of-area', value: '1.50' },
+    ]);
+
+    const preview = await jobService.preview(draft(), OFFICE);
+
+    expect(preview.outOfArea).toMatchObject({ amountExGst: '18.00' });
+    expect(preview.subtotalExGst).toBe('369.75');
+  });
+
+  it('says so, and adds nothing, when the road distance is unknown', async () => {
+    outOfAreaAnswer = { kind: 'unknown', zoneId: ZONE.sydney, zoneLabel: 'Sydney' };
+
+    const preview = await jobService.preview(draft(), OFFICE);
+
+    expect(preview.outOfArea).toEqual({ kind: 'unknown', zoneLabel: 'Sydney' });
+    expect(preview.subtotalExGst).toBe('351.75');
+  });
+
+  it('never fails the estimate when the charge is not set up', async () => {
+    outOfAreaAnswer = { kind: 'outside', zoneId: ZONE.sydney, zoneLabel: 'Sydney', km: 12 };
+    settings = createFakeSettingsRepository(); // no "out-of-area" charge
+    await settings.repository.setZonePin(ZONE.sydney, SYDNEY_PIN);
+
+    const preview = await jobService.preview(draft(), OFFICE);
+
+    expect(preview.outOfArea).toBeNull();
+    expect(preview.subtotalExGst).toBe('351.75');
+  });
+
+  it('looks up no street before one is typed — the suburb’s pin stands in', async () => {
+    await jobService.preview(draft({ addressLine: 'quote' }), OFFICE);
+
+    expect(maps.geocode).not.toHaveBeenCalled();
+    expect(outOfAreaAsked[0]).toMatchObject({ latitude: -33.7118, longitude: 150.9542 });
+  });
+
+  it('looks nothing up while no zone has an area', async () => {
+    settings = createFakeSettingsRepository(); // every zone unpinned
+
+    const preview = await jobService.preview(draft(), OFFICE);
+
+    expect(preview.outOfArea).toBeNull();
+    expect(maps.geocode).not.toHaveBeenCalled();
+    expect(outOfAreaAsked).toHaveLength(0);
+  });
+
+  it('asks once per street, not on every change of the m²', async () => {
+    outOfAreaAnswer = { kind: 'outside', zoneId: ZONE.sydney, zoneLabel: 'Sydney', km: 12 };
+
+    await jobService.preview(draft({ expectedAreaM2: 100 }), OFFICE);
+    await jobService.preview(draft({ expectedAreaM2: 200 }), OFFICE);
+    await jobService.preview(draft({ expectedAreaM2: 300 }), OFFICE);
+    expect(outOfAreaAsked).toHaveLength(1);
+
+    await jobService.preview(draft({ addressLine: '9 Other Street' }), OFFICE);
+    expect(outOfAreaAsked).toHaveLength(2);
+  });
+
+  it('asks again after an unknown — Google may answer next time', async () => {
+    outOfAreaAnswer = { kind: 'unknown', zoneId: ZONE.sydney, zoneLabel: 'Sydney' };
+
+    await jobService.preview(draft(), OFFICE);
+    await jobService.preview(draft(), OFFICE);
+
+    expect(outOfAreaAsked).toHaveLength(2);
+  });
+});
+
 describe('previewing a price', () => {
   it('prices Matt’s Domain job to the cent', async () => {
     const preview = await jobService.preview(draft(), OFFICE);
@@ -387,6 +537,39 @@ describe('previewing a price', () => {
       status: 422,
       issues: [{ path: 'accountId' }],
     });
+  });
+});
+
+/*
+ * The booking form's item list (23 Nov) — which Single Rate items to leave
+ * out. The rule itself is tested in `pricing.service.test.ts`; this is that it
+ * asks about the right card, zone and date, as the caller.
+ */
+describe('the items a booking leaves out', () => {
+  const query = { accountId: account.id, placeId: 'kellyville', readyDate: '2026-03-02' };
+
+  it('reads the account’s card, the suburb’s zone and the ready date — through the caller’s scope', async () => {
+    const result = await jobService.unofferedItems(query, CUSTOMER_ADMIN);
+
+    expect(accountScope).toEqual({ accountId: account.id });
+    expect(settings.calls.resolveRate.at(-1)).toEqual({
+      rateCardId: account.rateCardId,
+      zoneId: ZONE.sydney,
+      onDate: '2026-03-02',
+    });
+    expect(Array.isArray(result.freightItemIds)).toBe(true);
+  });
+
+  it('refuses an account it cannot find', async () => {
+    accountFound = false;
+
+    await expect(jobService.unofferedItems(query, OFFICE)).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('refuses a suburb PlastaGo does not service', async () => {
+    await expect(
+      jobService.unofferedItems({ ...query, placeId: 'perth' }, OFFICE),
+    ).rejects.toMatchObject({ status: 422 });
   });
 });
 
@@ -583,9 +766,9 @@ describe('cancelling', () => {
     // for whoever runs the account.
     const id = repo.seed({ status: 'booked' });
 
-    await expect(
-      jobService.cancel(id, 'customer-request', '', SUPERVISOR),
-    ).rejects.toMatchObject({ status: 403 });
+    await expect(jobService.cancel(id, 'customer-request', '', SUPERVISOR)).rejects.toMatchObject({
+      status: 403,
+    });
   });
 
   it('404s a job that is out of scope', async () => {
@@ -848,7 +1031,11 @@ describe('unarriving a job', () => {
 describe('commenting', () => {
   it('posts an internal comment with no delivery state', async () => {
     const id = repo.seed({ status: 'booked' });
-    const comment = await jobService.addComment(id, { body: 'Chased the PO', visibility: 'internal' }, OFFICE);
+    const comment = await jobService.addComment(
+      id,
+      { body: 'Chased the PO', visibility: 'internal' },
+      OFFICE,
+    );
 
     // Internal comments are not pushed, so null rather than a timestamp that
     // would imply one.
@@ -857,7 +1044,11 @@ describe('commenting', () => {
 
   it('marks a driver comment as delivered', async () => {
     const id = repo.seed({ status: 'assigned', driverId: 'drv0000000000000000000d1' });
-    const comment = await jobService.addComment(id, { body: 'Gate code 4821', visibility: 'driver' }, OFFICE);
+    const comment = await jobService.addComment(
+      id,
+      { body: 'Gate code 4821', visibility: 'driver' },
+      OFFICE,
+    );
 
     // M8.6 — "did they get it" is the first question anyone asks about a
     // message to somebody on the road.
@@ -1300,7 +1491,9 @@ describe('resolving the pin on a booking', () => {
 
   it('does not geocode a price preview', async () => {
     // A preview is keystrokes-fast and repeated as the form is filled in.
-    // Geocoding each one would bill for answers nothing keeps.
+    // Geocoding each one would bill for answers nothing keeps. Since 25 Nov a
+    // preview looks the street up for out of area — but only once a zone has
+    // an area, and once per street (see "the estimate, out of area").
     await jobService.preview(draft(), OFFICE);
 
     expect(maps.geocode).not.toHaveBeenCalled();
@@ -1340,9 +1533,14 @@ describe('the exact-m² rule on the booking forms', () => {
     // The fake card offers no bins, so the bin is refused for THAT reason —
     // on the freight item, never on the m².
     await expect(
-      jobService.create(draft({ expectedAreaM2: 0, freightItemId: FREIGHT.hookBin5 }), OFFICE, undefined, {
-        requireArea: true,
-      }),
+      jobService.create(
+        draft({ expectedAreaM2: 0, freightItemId: FREIGHT.hookBin5 }),
+        OFFICE,
+        undefined,
+        {
+          requireArea: true,
+        },
+      ),
     ).rejects.toMatchObject({ status: 422, issues: [{ path: 'freightItemId' }] });
   });
 });
@@ -1383,7 +1581,11 @@ describe('setting the m² a purchase order left out (23 Oct)', () => {
     const result = await jobService.setArea(id, 972.62, OFFICE);
 
     expect(areaWrites).toEqual([{ jobId: id, expectedAreaM2: 972.62 }]);
-    expect(jobService.reprice).toHaveBeenCalledWith(id, '6a000000000000000000c1d0', expect.anything());
+    expect(jobService.reprice).toHaveBeenCalledWith(
+      id,
+      '6a000000000000000000c1d0',
+      expect.anything(),
+    );
     expect(repo.calls.events.at(-1)).toMatchObject({ label: 'm² set', detail: '972.62 m²' });
     expect(result).toEqual({ totalExGst: '375.62', invoiced: [], held: [] });
     // Still open — nothing to invoice yet.
@@ -1600,5 +1802,27 @@ describe('the brand a job is booked under (6 Nov)', () => {
     } finally {
       if (original) freightStore.items?.set(FREIGHT.handLoad, original);
     }
+  });
+});
+
+/* Matt, 16 Nov: "Show public job link in job card". */
+describe('the public job link', () => {
+  it('is the job’s photo page link — the same each time — read through the caller’s scope', async () => {
+    const job = await jobService.create(draft(), OFFICE);
+
+    const first = await jobService.publicLink(job.id, OFFICE);
+    expect(first.url).toBe(`https://erp.example.test/photos/tok-${job.id}`);
+    expect(await jobService.publicLink(job.id, OFFICE)).toEqual(first);
+
+    // Looked up through the caller's own scope, as every job read is.
+    await jobService.publicLink(job.id, {
+      ...CUSTOMER_ADMIN,
+      accountId: 'acc000000000000000000099',
+    });
+    expect(repo.calls.lastScope).toEqual({
+      accountId: 'acc000000000000000000099',
+      bookedByUserId: null,
+      driverId: null,
+    });
   });
 });

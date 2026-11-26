@@ -1,11 +1,12 @@
 import type { PickupVolumeReport } from '@plastago/shared';
+// Shared with the API's monthly email (16 Nov), so the two files are one file.
 import {
   CHART_HEIGHT_PX,
   CHART_WIDTH_PX,
   buildPickupVolumesWorkbook,
   workbookFileName,
   type WorkbookPictures,
-} from './pickup-volumes-workbook';
+} from '@plastago/shared/pickup-volumes-workbook';
 
 /**
  * "Download Excel" on the Pickup Volumes tab (2 Nov): draw the two charts and
@@ -16,6 +17,8 @@ import {
 export async function downloadPickupVolumes(
   report: PickupVolumeReport,
   customers: readonly string[],
+  /** The freight items it was narrowed to (16 Nov); empty means every item. */
+  items: readonly string[] = [],
 ): Promise<void> {
   const pictures: WorkbookPictures = {
     dailyChart: drawBarChart({
@@ -33,7 +36,7 @@ export async function downloadPickupVolumes(
     logo: await loadLogo(),
   };
 
-  const bytes = await buildPickupVolumesWorkbook(report, customers, pictures);
+  const bytes = await buildPickupVolumesWorkbook(report, customers, pictures, items);
   save(
     new Blob([bytes], {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

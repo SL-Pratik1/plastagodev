@@ -9,6 +9,7 @@ import type {
   DriverListName,
   DriverListOption,
   DriverLists,
+  FreightItemRate,
   InvoiceTemplateWrite,
   RateCardId,
   Settings,
@@ -23,7 +24,11 @@ import type { ResolvedRate } from '../../src/domains/settings/settings.repositor
  * from the protected-code list. The fake mirrors the real split so a test
  * cannot accidentally assert a stored flag that does not exist.
  */
-type StoredService = Omit<AdditionalServiceSetting, 'deletable'>;
+type StoredService = Omit<
+  AdditionalServiceSetting,
+  'deletable' | 'xeroAccountCode' | 'xeroItemCode'
+> &
+  Partial<Pick<AdditionalServiceSetting, 'xeroAccountCode' | 'xeroItemCode'>>;
 
 /**
  * The date the fake's schedules open on.
@@ -131,7 +136,9 @@ function seededZoneRates() {
     // The read shape the real repository gives a row from before fixed prices.
     weightChargeKind: 'per-m2' as const,
     fixedWeightCharge: null,
+    ratePerKg: '0.00',
     itemPrices: [],
+    itemRates: [],
   }));
 }
 
@@ -139,6 +146,8 @@ function seededZoneRates() {
 function toContractService(service: StoredService): AdditionalServiceSetting {
   return {
     ...service,
+    xeroAccountCode: service.xeroAccountCode ?? null,
+    xeroItemCode: service.xeroItemCode ?? null,
     deletable: !(PROTECTED_SERVICE_CODES as readonly string[]).includes(service.code),
   };
 }
@@ -310,6 +319,8 @@ export function createFakeSettingsRepository() {
   const scheduledRates = new Map<string, { serviceCharge: string; ratePerM2: string }>();
   /** Set-price item prices, by the zone-rate row id `resolveRate` hands out. */
   const scheduledItemPrices = new Map<string, Map<string, string>>();
+  /** Multi Rate items' own figures per zone-rate row (16 Nov). */
+  const scheduledItemRates = new Map<string, Map<string, FreightItemRate>>();
 
   /** How many job charges carry a code — blocks deleting a used charge. */
   const chargeUsage = new Map<string, number>();
@@ -332,6 +343,11 @@ export function createFakeSettingsRepository() {
   const services: Record<string, StoredService> = Object.fromEntries(
     Object.entries(SEED_SERVICES).map(([code, service]) => [code, { ...service }]),
   );
+
+  /** A card's own additional-charge prices (16 Nov): card id → code → value. */
+  const cardServicePrices = new Map<string, Map<string, string>>();
+  /** Which card each job's charges price on — none unless a test says. */
+  const chargeCards = new Map<string, string>();
 
   const calls = {
     resolveRate: [] as Array<{ rateCardId: RateCardId; zoneId: Zone; onDate: string }>,
@@ -395,6 +411,7 @@ export function createFakeSettingsRepository() {
         // written before fixed pricing. Item prices come from a schedule issued.
         weightChargeKind: 'per-m2',
         fixedWeightCharge: null,
+        ratePerKg: '0.00',
         zoneRateId: `${resolved}:${inForce}:${zoneId}`,
         scheduleFrom: inForce,
       });
@@ -402,6 +419,14 @@ export function createFakeSettingsRepository() {
 
     async itemPrice(zoneRateId: string, freightItemId: string): Promise<string | null> {
       return Promise.resolve(scheduledItemPrices.get(zoneRateId)?.get(freightItemId) ?? null);
+    },
+
+    async itemRate(zoneRateId: string, freightItemId: string): Promise<FreightItemRate | null> {
+      return Promise.resolve(scheduledItemRates.get(zoneRateId)?.get(freightItemId) ?? null);
+    },
+
+    async itemRatesOf(zoneRateId: string): Promise<FreightItemRate[]> {
+      return Promise.resolve([...(scheduledItemRates.get(zoneRateId)?.values() ?? [])]);
     },
 
     async itemPricesOf(zoneRateId: string) {
@@ -532,6 +557,15 @@ export function createFakeSettingsRepository() {
       return Promise.resolve();
     },
 
+    /** Mirrors the real one; the pin's suburb name is not looked up here. */
+    async setZonePin(
+      id: string,
+      pin: { latitude: number; longitude: number; radiusKm: number },
+    ): Promise<void> {
+      zones = zones.map((zone) => (zone.id === id ? { ...zone, pin: { ...pin } } : zone));
+      return Promise.resolve();
+    },
+
     async setZoneArchived(id: string, archived: boolean): Promise<void> {
       calls.archivedZones.push({ id, archived });
       zones = zones.map((zone) =>
@@ -566,6 +600,67 @@ export function createFakeSettingsRepository() {
       return Promise.resolve(stored ? toContractService(stored) : null);
     },
 
+    async chargeCardForJob(jobId: string): Promise<string | null> {
+      return Promise.resolve(chargeCards.get(jobId) ?? null);
+    },
+
+    /** Mirrors the real one: the card's own price, else the standard. */
+    async findAdditionalServiceForCard(
+      code: string,
+      rateCardId: string | null,
+    ): Promise<AdditionalServiceSetting | null> {
+      calls.findAdditionalService.push(code);
+      const stored = services[code];
+      if (!stored) return Promise.resolve(null);
+      const standard = toContractService(stored);
+      const own = rateCardId ? cardServicePrices.get(rateCardId)?.get(code) : undefined;
+      return Promise.resolve(own === undefined ? standard : { ...standard, value: own });
+    },
+
+    async additionalServiceIndex(): Promise<
+      Map<string, { id: string; kind: 'fixed' | 'percentage'; label: string }>
+    > {
+      return Promise.resolve(
+        new Map(
+          Object.values(services)
+            .filter((service) => service.code !== 'extra-load-time')
+            .map((service) => [
+              service.code,
+              { id: service.code, kind: service.kind, label: service.label },
+            ]),
+        ),
+      );
+    },
+
+    /** Ids here are the codes — see `additionalServiceIndex`. */
+    async setCardServicePrices(
+      rateCardId: string,
+      prices: ReadonlyArray<{ additionalServiceId: string; value: string }>,
+    ): Promise<void> {
+      cardServicePrices.set(
+        rateCardId,
+        new Map(prices.map((price) => [price.additionalServiceId, price.value])),
+      );
+      settings = {
+        ...settings,
+        pricing: {
+          ...settings.pricing,
+          rateCards: settings.pricing.rateCards.map((card) =>
+            card.id === rateCardId
+              ? {
+                  ...card,
+                  servicePrices: prices.map((price) => ({
+                    code: price.additionalServiceId,
+                    value: price.value,
+                  })),
+                }
+              : card,
+          ),
+        },
+      };
+      return Promise.resolve();
+    },
+
     /* M2.4a — read-only, like the real one. There is no `saveGeneral` pair. */
     async slaBusinessDays(): Promise<number> {
       return Promise.resolve(slaBusinessDays);
@@ -575,7 +670,10 @@ export function createFakeSettingsRepository() {
       return Promise.resolve(structuredClone(driverLists));
     },
 
-    async saveDriverList(name: DriverListName, options: readonly DriverListOption[]): Promise<void> {
+    async saveDriverList(
+      name: DriverListName,
+      options: readonly DriverListOption[],
+    ): Promise<void> {
       driverLists[name] = options.map((option) => ({ ...option }));
       return Promise.resolve();
     },
@@ -686,7 +784,12 @@ export function createFakeSettingsRepository() {
 
     async findRateCard(
       id: RateCardId,
-    ): Promise<{ id: RateCardId; label: string; effectiveFrom: string; isDefault: boolean } | null> {
+    ): Promise<{
+      id: RateCardId;
+      label: string;
+      effectiveFrom: string;
+      isDefault: boolean;
+    } | null> {
       if (!existingCards.has(id)) return Promise.resolve(null);
       return Promise.resolve({
         id,
@@ -704,7 +807,9 @@ export function createFakeSettingsRepository() {
     },
 
     async defaultRateCardId(): Promise<RateCardId | null> {
-      return Promise.resolve(existingCards.has('6a0000000000000000000def') ? '6a0000000000000000000def' : null);
+      return Promise.resolve(
+        existingCards.has('6a0000000000000000000def') ? '6a0000000000000000000def' : null,
+      );
     },
 
     async rateCardIds(): Promise<string[]> {
@@ -845,7 +950,25 @@ export function createFakeSettingsRepository() {
       scheduledItemPrices.set(
         row,
         // Older tests write rows without item prices — the API's validation would default them.
-        new Map((zone.itemPrices ?? []).map((itemPrice) => [itemPrice.freightItemId, itemPrice.price])),
+        new Map(
+          (zone.itemPrices ?? []).map((itemPrice) => [itemPrice.freightItemId, itemPrice.price]),
+        ),
+      );
+      scheduledItemRates.set(
+        row,
+        new Map(
+          (zone.itemRates ?? []).map((itemRate) => [
+            itemRate.freightItemId,
+            {
+              freightItemId: itemRate.freightItemId,
+              serviceCharge: itemRate.serviceCharge,
+              weightChargeKind: itemRate.weightChargeKind,
+              ratePerM2: itemRate.weightChargeKind === 'fixed' ? '0.00' : itemRate.ratePerM2,
+              ratePerKg: itemRate.ratePerKg ?? '0.00',
+              fixedWeightCharge: itemRate.fixedWeightCharge,
+            },
+          ]),
+        ),
       );
     }
   }
@@ -853,6 +976,11 @@ export function createFakeSettingsRepository() {
   return {
     repository,
     calls,
+
+    /** Say which card a job's additional charges price on (16 Nov). */
+    setChargeCard(jobId: string, rateCardId: string): void {
+      chargeCards.set(jobId, rateCardId);
+    },
 
     /** Force a card to have no rates, so the `default` fallback is exercised. */
     removeRatesFor(...cards: RateCardId[]): void {
@@ -917,7 +1045,11 @@ export function createFakeSettingsRepository() {
           ...settings.pricing,
           rateCards: settings.pricing.rateCards.map((existing) =>
             existing.id === card
-              ? { ...existing, accountCount: count, deletable: card !== '6a0000000000000000000def' && count === 0 }
+              ? {
+                  ...existing,
+                  accountCount: count,
+                  deletable: card !== '6a0000000000000000000def' && count === 0,
+                }
               : existing,
           ),
         },
@@ -959,6 +1091,7 @@ function withCard(
           schedules: [{ effectiveFrom, effectiveTo: '', zones: [] }],
           isDefault: false,
           deletable: true,
+          servicePrices: [],
         },
       ],
     },
@@ -1001,6 +1134,11 @@ function withSchedule(
             /* The read shape carries the zone's NAME; the write shape does not. */
             zones: zones.map((rate) => ({
               ...rate,
+              ratePerKg: rate.ratePerKg ?? '0.00',
+              itemRates: rate.itemRates.map((itemRate) => ({
+                ...itemRate,
+                ratePerKg: itemRate.ratePerKg ?? '0.00',
+              })),
               zoneLabel:
                 SEED_ZONES.find((zone) => zone.id === rate.zoneId)?.label ?? 'Unknown zone',
             })),
@@ -1101,6 +1239,7 @@ function baseSettings(): Settings {
         // `default` is never deletable — `resolveRate` falls back to it.
         isDefault: id === '6a0000000000000000000def',
         deletable: id !== '6a0000000000000000000def',
+        servicePrices: [],
       })),
       freightItems: [...SEED_FREIGHT_ITEMS],
       additionalServices: Object.values(SEED_SERVICES).map(toContractService),

@@ -12,10 +12,15 @@ import { ObjectIdSchema } from './primitives.js';
  * them, and every job points at its item by id.
  *
  * ── The two ways an item is priced ────────────────────────────────────────
- *  • `plasterboard-rate` — the zone's own second charge: m² × rate, or the
- *    card's fixed weight charge. What bagged and hand-load plasterboard are.
- *  • `set-price` — one price per zone on each rate card, whatever the area.
- *    What a hook bin is. Empty or $0.00 on a card: not offered to that customer.
+ *  • `plasterboard-rate` — "Multi Rate" on screen (Matt, 16 Nov): the zone's
+ *    service charge plus its second charge — m² × rate, or the card's fixed
+ *    weight charge. What bagged and hand-load plasterboard are.
+ *  • `set-price` — "Single Rate" on screen: one price per zone on each rate
+ *    card, times the quantity, whatever the area. What a hook bin is. Empty or
+ *    $0.00 on a card: not offered to that customer.
+ *
+ * The stored values keep their old names on purpose: jobs, prices and the
+ * driver contract all carry them, and only the words on screen changed.
  */
 export const FreightItemIdSchema = ObjectIdSchema.meta({ id: 'FreightItemId' });
 
@@ -25,9 +30,15 @@ export const FreightItemPricingSchema = z
   .meta({ id: 'FreightItemPricing' });
 export type FreightItemPricing = z.infer<typeof FreightItemPricingSchema>;
 
+/** The client's own names for the two pricings (Matt, 16 Nov). */
+export const FREIGHT_ITEM_PRICING_NAMES: Record<FreightItemPricing, string> = {
+  'plasterboard-rate': 'Multi Rate',
+  'set-price': 'Single Rate',
+};
+
 export const FREIGHT_ITEM_PRICING_LABELS: Record<FreightItemPricing, string> = {
-  'plasterboard-rate': 'Plasterboard rate — the zone’s m² or fixed weight charge',
-  'set-price': 'Set price per zone — like a hook bin',
+  'plasterboard-rate': 'Multi Rate — service charge + weight charge (per m², per kg or fixed) per zone',
+  'set-price': 'Single Rate — one price per zone × quantity',
 };
 
 /**
@@ -36,6 +47,24 @@ export const FREIGHT_ITEM_PRICING_LABELS: Record<FreightItemPricing, string> = {
  * otherwise, an emailed call-up books bagged, and the driver is told which
  * to expect.
  */
+/**
+ * A Xero account code (Matt, 16 Nov: "Xero ledger account") — the sales
+ * account a line is posted to, e.g. `200`. Xero's own limit is 10 characters.
+ * Blank is allowed: such a line goes to Xero without one, as before.
+ */
+export const XeroAccountCodeSchema = z
+  .string()
+  .trim()
+  .max(10, 'A Xero account code is at most 10 characters')
+  .regex(/^[A-Za-z0-9._-]*$/, 'Letters, digits, dots, dashes and underscores only');
+
+/** A Xero item code (Matt, 16 Nov), e.g. `HB10`. Xero's own limit is 30 characters. */
+export const XeroItemCodeSchema = z
+  .string()
+  .trim()
+  .max(30, 'A Xero item code is at most 30 characters')
+  .regex(/^[A-Za-z0-9 ._/-]*$/, 'Letters, digits, spaces, dots, dashes and slashes only');
+
 export const FREIGHT_ITEM_ROLES = ['bagged', 'hand-load'] as const;
 export const FreightItemRoleSchema = z.enum(FREIGHT_ITEM_ROLES).meta({ id: 'FreightItemRole' });
 export type FreightItemRole = z.infer<typeof FreightItemRoleSchema>;
@@ -56,6 +85,15 @@ export const FreightItemSchema = z
     brandId: BrandIdSchema,
     /** Switched off: no longer offered for new jobs. Jobs that have it keep it. */
     archived: z.boolean(),
+    /**
+     * Xero (Matt, 16 Nov): the ledger account every line for this item posts
+     * to, and its item code — for Multi Rate, the SERVICE-CHARGE item code;
+     * `xeroWeightItemCode` is the weight charge's. Null: sent without one.
+     */
+    xeroAccountCode: z.string().nullable(),
+    xeroItemCode: z.string().nullable(),
+    /** Multi Rate only — the weight charge's item code. Always null on Single Rate. */
+    xeroWeightItemCode: z.string().nullable(),
   })
   .meta({ id: 'FreightItem' });
 
@@ -72,6 +110,10 @@ export const FreightItemWriteSchema = z
     pricing: FreightItemPricingSchema,
     /** Which brand invoices and certifies this item (6 Nov). Must be an active brand. */
     brandId: BrandIdSchema,
+    /** Left out: unchanged. Blank: none. */
+    xeroAccountCode: XeroAccountCodeSchema.nullable().optional(),
+    xeroItemCode: XeroItemCodeSchema.nullable().optional(),
+    xeroWeightItemCode: XeroItemCodeSchema.nullable().optional(),
   })
   .meta({ id: 'FreightItemWrite' });
 

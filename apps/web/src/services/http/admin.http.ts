@@ -5,6 +5,7 @@ import {
   AllocationBoardSchema,
   API_PREFIX,
   BookablePurchaseOrderSchema,
+  UnofferedItemsSchema,
   CertificateSchema,
   CommercialTermsImpactSchema,
   CommercialTermsResultSchema,
@@ -16,13 +17,20 @@ import {
   InvoiceResendResultSchema,
   RaisedInvoiceSchema,
   InvoiceSchema,
+  JobChargeSchema,
   JobCommentSchema,
   JobAreaResultSchema,
   JobListItemSchema,
   JobSchema,
+  LiveDriverMapSchema,
   MapPinSchema,
   MonthlyVolumeReportSchema,
   PickupVolumeReportSchema,
+  PickupReportEmailSchema,
+  PublicJobLinkSchema,
+  ChargeEmailResultSchema,
+  PickupReportSendSchema,
+  type PickupReportEmailWrite,
   PricePreviewSchema,
   RunSchema,
   RunSheetSchema,
@@ -36,6 +44,10 @@ import {
   type AccountType,
   type CreateRunInput,
   type OfficeCancelReason,
+  type InvoiceChargeAdd,
+  type InvoiceLineChange,
+  type InvoiceLineRemove,
+  type JobChargeDraft,
   type JobCommentDraft,
   type JobDraft,
   type PickupVolumeFilters,
@@ -213,6 +225,11 @@ export function createHttpJobService(api: ApiClient): JobService {
 
     get: (id: string) => viaService(() => api.request(`${base}/${id}`, { schema: JobSchema })),
 
+    publicLink: (id: string) =>
+      viaService(() =>
+        api.request(`${base}/${id}/public-link`, { method: 'POST', schema: PublicJobLinkSchema }),
+      ),
+
     /*
      * A READ served over POST. The draft is an input to a calculation rather
      * than a filter, and it is far too long for a query string. Pricing stays
@@ -241,6 +258,14 @@ export function createHttpJobService(api: ApiClient): JobService {
         api.request(`${base}/purchase-orders`, {
           searchParams: { accountId, ...(search ? { q: search } : {}) },
           schema: z.array(BookablePurchaseOrderSchema),
+        }),
+      ),
+
+    unofferedItems: (accountId: string, placeId: string, readyDate: string) =>
+      viaService(() =>
+        api.request(`${base}/unoffered-items`, {
+          searchParams: { accountId, placeId, readyDate },
+          schema: UnofferedItemsSchema,
         }),
       ),
 
@@ -279,6 +304,15 @@ export function createHttpJobService(api: ApiClient): JobService {
         }),
       ),
 
+    setWeight: (id: string, expectedWeightKg: number) =>
+      viaService(() =>
+        api.request(`${base}/${id}/weight`, {
+          method: 'POST',
+          body: { expectedWeightKg },
+          schema: JobAreaResultSchema,
+        }),
+      ),
+
     unarrive: async (id: string) => {
       await viaService(() =>
         api.request(`${base}/${id}/unarrive`, { method: 'POST', schema: NoContentSchema }),
@@ -303,6 +337,25 @@ export function createHttpJobService(api: ApiClient): JobService {
           // Returns the created comment because the delivery state is part of
           // the answer, and the thread has to show it.
           schema: JobCommentSchema,
+        }),
+      ),
+
+    resendChargeEmail: (jobId: string, chargeId: string) =>
+      viaService(() =>
+        api.request(`${base}/${jobId}/charges/${chargeId}/email`, {
+          method: 'POST',
+          schema: ChargeEmailResultSchema,
+        }),
+      ),
+
+    addCharge: (jobId: string, draft: JobChargeDraft) =>
+      viaService(() =>
+        api.request(`${base}/${jobId}/charges`, {
+          method: 'POST',
+          body: draft,
+          // Returns the created charge: the server decides its approval state
+          // from the configured charge, and the screen has to say which.
+          schema: JobChargeSchema,
         }),
       ),
   };
@@ -402,6 +455,9 @@ export function createHttpDispatchService(api: ApiClient): DispatchService {
 
     drivers: () =>
       viaService(() => api.request(`${base}/drivers`, { schema: z.array(DriverSchema) })),
+
+    liveDrivers: () =>
+      viaService(() => api.request(`${base}/live-drivers`, { schema: LiveDriverMapSchema })),
   };
 }
 
@@ -491,6 +547,30 @@ export function createHttpInvoiceService(api: ApiClient): InvoiceService {
           schema: InvoiceResendResultSchema,
         }),
       ),
+
+    /* Changing an unsent invoice (Matt, 16 Nov). Each returns the invoice as it now is. */
+    changeLine: (id: string, lineId: string, input: InvoiceLineChange) =>
+      viaService(() =>
+        api.request(`${base}/${id}/lines/${lineId}`, {
+          method: 'PATCH',
+          body: input,
+          schema: InvoiceSchema,
+        }),
+      ),
+
+    addCharge: (id: string, input: InvoiceChargeAdd) =>
+      viaService(() =>
+        api.request(`${base}/${id}/lines`, { method: 'POST', body: input, schema: InvoiceSchema }),
+      ),
+
+    removeLine: (id: string, lineId: string, input: InvoiceLineRemove) =>
+      viaService(() =>
+        api.request(`${base}/${id}/lines/${lineId}/remove`, {
+          method: 'POST',
+          body: input,
+          schema: InvoiceSchema,
+        }),
+      ),
   };
 }
 
@@ -531,6 +611,10 @@ export function createHttpReportService(api: ApiClient): ReportService {
             ...filterParams({ ...filters, accountId: null }),
             // One comma-separated parameter, so the report stays a link — see the API's query schema.
             ...(filters.accountIds.length > 0 ? { accountIds: filters.accountIds.join(',') } : {}),
+            // The freight items, the same way (Matt, 16 Nov).
+            ...(filters.freightItemIds.length > 0
+              ? { freightItemIds: filters.freightItemIds.join(',') }
+              : {}),
           },
           schema: PickupVolumeReportSchema,
         }),
@@ -603,6 +687,31 @@ export function createHttpReportService(api: ApiClient): ReportService {
           method: 'POST',
           body: { brandId },
           schema: TemplatePreviewSchema,
+        }),
+      ),
+
+    /* The monthly pickup report email (Matt, 16 Nov). */
+    pickupReportEmail: (accountId: string) =>
+      viaService(() =>
+        api.request(`${base}/pickup-volumes/emails/${accountId}`, {
+          schema: PickupReportEmailSchema,
+        }),
+      ),
+
+    savePickupReportEmail: (accountId: string, input: PickupReportEmailWrite) =>
+      viaService(() =>
+        api.request(`${base}/pickup-volumes/emails/${accountId}`, {
+          method: 'PUT',
+          body: input,
+          schema: PickupReportEmailSchema,
+        }),
+      ),
+
+    sendPickupReportEmail: (accountId: string) =>
+      viaService(() =>
+        api.request(`${base}/pickup-volumes/emails/${accountId}/send`, {
+          method: 'POST',
+          schema: PickupReportSendSchema,
         }),
       ),
   };

@@ -712,6 +712,12 @@ export const TipOffReconciliationSchema = z
         imputedKg: z.number().nonnegative().nullable(),
         /** `imputedKg ÷ remainderKg`, for the "2/3 of the leftover" readout. */
         shareOfRemainder: z.number().nonnegative().nullable(),
+        /**
+         * The truck carried only this job (16 Nov): the whole docket is its
+         * weight, measured at the weighbridge — not a share. Optional for the
+         * Flutter app, which does not read it.
+         */
+        wholeLoad: z.boolean().optional(),
       }),
     ),
     /**
@@ -1104,6 +1110,77 @@ export const DriverMessageSchema = z
   .object({ body: z.string().trim().min(1, 'Write something before sending').max(2000) })
   .meta({ id: 'DriverMessage' });
 
+/* ── Live location (25 Nov) ───────────────────────────────────────────────── */
+
+/** How often the app sends its position while a run is started. */
+export const LOCATION_PING_INTERVAL_SECONDS = 30;
+
+/**
+ * A stop the driver has begun — on the way, on site, or done. A run with one of
+ * these has STARTED.
+ *
+ * Not `admin-complete`: that is the OFFICE finishing a stop, and it says nothing
+ * about whether the driver is out working — sharing must start from something
+ * the driver did.
+ */
+const STARTED_STOP_STATUSES: ReadonlySet<string> = new Set([
+  'in-transit',
+  'arrived',
+  'completed',
+  'futile',
+]);
+
+/** A stop still to be done. While a started run has one, the run is under way. */
+const UNDONE_STOP_STATUSES: ReadonlySet<string> = new Set([
+  'booked',
+  'assigned',
+  'in-transit',
+  'arrived',
+]);
+
+/**
+ * Whether a run's stops say the driver is working it right now — the ONLY time
+ * the phone shares its position.
+ *
+ * Started: at least one stop on the way, on site or done. Not finished: at least
+ * one stop still to do. So sharing begins at the first "Start driving" and ends
+ * when the last stop is done; a driver with no started run is off duty as far
+ * as location goes, and the server refuses a position from them.
+ *
+ * One function for the server and both apps, so they cannot disagree about it.
+ */
+export function runSharesLocation(stopStatuses: readonly string[]): boolean {
+  return (
+    stopStatuses.some((status) => STARTED_STOP_STATUSES.has(status)) &&
+    stopStatuses.some((status) => UNDONE_STOP_STATUSES.has(status))
+  );
+}
+
+/**
+ * The phone's position, every 30 seconds while a run is started.
+ *
+ * The same `occurredAt` + `position` pair every other driver write carries, so
+ * the app reuses its GeoFix. Position is REQUIRED here — a ping without one has
+ * nothing to say. Not queued offline: a position from ten minutes ago is not a
+ * live position, and the next ping replaces it anyway.
+ */
+export const LocationPingSchema = z
+  .object({
+    occurredAt: IsoDateTimeSchema,
+    position: z.object({
+      latitude: z
+        .number()
+        .min(-90, 'Latitude must be between -90 and 90')
+        .max(90, 'Latitude must be between -90 and 90'),
+      longitude: z
+        .number()
+        .min(-180, 'Longitude must be between -180 and 180')
+        .max(180, 'Longitude must be between -180 and 180'),
+      accuracyMetres: z.number().nonnegative().nullable(),
+    }),
+  })
+  .meta({ id: 'LocationPing' });
+
 export type DriverRun = z.infer<typeof DriverRunSchema>;
 export type RequiredPhoto = z.infer<typeof RequiredPhotoSchema>;
 export type DriverPhoto = z.infer<typeof DriverPhotoSchema>;
@@ -1115,6 +1192,7 @@ export type ChooseVehicle = z.infer<typeof ChooseVehicleSchema>;
 export type DriverVehicleChoice = z.infer<typeof DriverVehicleChoiceSchema>;
 export type DriverJob = z.infer<typeof DriverJobSchema>;
 export type GeoFix = z.infer<typeof GeoFixSchema>;
+export type LocationPing = z.infer<typeof LocationPingSchema>;
 export type DriverActionEnvelope = z.infer<typeof DriverActionEnvelopeSchema>;
 export type StatusUpdate = z.infer<typeof StatusUpdateSchema>;
 export type Unarrive = z.infer<typeof UnarriveSchema>;

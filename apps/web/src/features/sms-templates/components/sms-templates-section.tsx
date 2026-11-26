@@ -25,6 +25,7 @@ import {
 } from '@plastago/ui';
 import { RotateCcwIcon, SaveIcon, SendIcon } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { SettingSwitch } from '@/components/setting-switch';
 import { describeError } from '@/lib/error-message';
 import { formatDateTime } from '@/lib/format';
 import { useUnsavedChanges } from '@/lib/use-unsaved-changes';
@@ -34,6 +35,7 @@ import {
   useResetSmsTemplate,
   useSaveSmsTemplate,
   useSendTestSms,
+  useSetSmsEnabled,
   useSmsTemplates,
 } from '../queries';
 
@@ -106,7 +108,10 @@ export function SmsTemplatesSection() {
                           )}
                         >
                           <span className="min-w-0 truncate">{candidate.label}</span>
-                          {candidate.edited && <Badge variant="secondary">Edited</Badge>}
+                          <span className="flex shrink-0 gap-1">
+                            {!candidate.enabled && <Badge variant="outline">Off</Badge>}
+                            {candidate.edited && <Badge variant="secondary">Edited</Badge>}
+                          </span>
                         </button>
                       </li>
                     ))}
@@ -259,6 +264,7 @@ function TemplateEditor({
         <div className="min-w-0">
           <CardTitle className="flex flex-wrap items-center gap-2">
             {template.label}
+            {!template.enabled && <Badge variant="warning">Switched off</Badge>}
             {template.edited && <Badge variant="secondary">Edited</Badge>}
           </CardTitle>
           <CardDescription>{template.sentWhen}</CardDescription>
@@ -268,6 +274,7 @@ function TemplateEditor({
             </p>
           )}
         </div>
+        <SmsSendSwitch template={template} />
       </CardHeader>
 
       <CardContent className="grid gap-6 xl:grid-cols-2">
@@ -405,6 +412,44 @@ function TemplateEditor({
 }
 
 /** "142 characters · 1 SMS" — and a plain warning when it is more than one. */
+/** "Send this text" (Matt, 16 Nov: "turn notifications on and off using a toggle switch"). */
+function SmsSendSwitch({ template }: { template: SmsTemplate }) {
+  const toast = useToast();
+  const setEnabled = useSetSmsEnabled();
+
+  const flip = async (enabled: boolean) => {
+    try {
+      await setEnabled.mutateAsync({ key: template.key, enabled });
+      toast.success(
+        enabled ? `"${template.label}" is switched on` : `"${template.label}" is switched off`,
+        enabled
+          ? 'It is sent again from now on.'
+          : 'Nothing is sent while it is off. Each one is logged as skipped.',
+      );
+    } catch (caught) {
+      const described = describeError(caught);
+      toast.error(described.title, described.detail);
+    }
+  };
+
+  return (
+    <SettingSwitch
+      id={`st-enabled-${template.key}`}
+      label="Send this text"
+      checked={template.enabled}
+      disabled={template.enabledLocked || setEnabled.isPending}
+      hint={
+        template.enabledLocked
+          ? 'Always sent — people need it to sign in.'
+          : template.enabled
+            ? 'On. Switch off to stop sending it to everyone.'
+            : 'Off — nothing is sent. Each one is logged as skipped.'
+      }
+      onCheckedChange={(next) => void flip(next)}
+    />
+  );
+}
+
 function SegmentCount({ preview }: { preview: SmsPreview }) {
   const many = preview.segments > 1;
   return (

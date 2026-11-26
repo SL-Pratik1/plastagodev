@@ -37,6 +37,8 @@ describe('the stub maps provider', () => {
       suburb: 'Austral',
       postcode: '2179',
       state: 'NSW',
+      latitude: -33.93,
+      longitude: 150.809,
     });
     await expect(maps.lookUpAddress({ id: 'ChIJreal', sessionToken: SESSION })).resolves.toBeNull();
   });

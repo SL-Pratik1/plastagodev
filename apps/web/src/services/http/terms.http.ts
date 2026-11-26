@@ -65,7 +65,9 @@ export function createHttpTermsService(api: ApiClient): TermsService {
 
     signedCopyUrl: async (accountId: string) =>
       (
-        await viaService(() => api.request(`${office}/signed/${accountId}/url`, { schema: UrlSchema }))
+        await viaService(() =>
+          api.request(`${office}/signed/${accountId}/url`, { schema: UrlSchema }),
+        )
       ).url,
 
     status: () => viaService(() => api.request(portal, { schema: PortalTermsStatusSchema })),

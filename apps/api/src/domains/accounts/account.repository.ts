@@ -6,6 +6,7 @@ import type {
   BrandId,
   CaptureMode,
   CertificateDelivery,
+  CertificateType,
   Contact,
   ContactRole,
   PageMeta,
@@ -18,6 +19,7 @@ import { zoneLabelFor } from '../settings/zone-lookup.js';
 import mongoose from 'mongoose';
 import { withTransaction } from '../../lib/transaction.js';
 import { TermsDocumentModel, TermsSignatureModel } from '../terms/terms.model.js';
+import { PickupReportSettingModel } from '../reports/pickup-report-email.model.js';
 import { AccountModel, ContactModel } from './account.model.js';
 
 /**
@@ -92,6 +94,7 @@ export interface CreateAccountInput {
   receivesCertificates: boolean;
   certificateDelivery: CertificateDelivery;
   certificateEmails: string[];
+  certificateType: CertificateType;
   /** The onboarding tick — see `termsRequired` on the model. */
   termsRequired: boolean;
 }
@@ -116,6 +119,8 @@ export interface UpdateAccountInput {
   receivesCertificates?: boolean | undefined;
   /** Left out keeps what is stored. */
   certificateDelivery?: CertificateDelivery | undefined;
+  /** Left out keeps what is stored. */
+  certificateType?: CertificateType | undefined;
   notes: string;
   contact: { name: string; email: string | null } | null;
 }
@@ -143,6 +148,8 @@ interface RawAccount {
   receivesCertificates?: boolean;
   /** Absent before 2 Nov — read as emailed, which is what every one was. */
   certificateDelivery?: CertificateDelivery;
+  /** Absent before 24 Nov — read as m² and kg, which is what every one got. */
+  certificateType?: CertificateType;
   termsRequired?: boolean;
   preferredPickupWindow: string | null;
   tradingName: string | null;
@@ -258,6 +265,7 @@ export const accountRepository = {
       certificateEmails: resolveCertificateEmails(account, contacts),
       receivesCertificates: account.receivesCertificates ?? false,
       certificateDelivery: account.certificateDelivery ?? 'email',
+      certificateType: account.certificateType ?? 'm2-and-kg',
       ...terms,
       abn: account.abn,
       /*
@@ -400,6 +408,7 @@ export const accountRepository = {
               certificateEmails: input.certificateEmails,
               receivesCertificates: input.receivesCertificates,
               certificateDelivery: input.certificateDelivery,
+              certificateType: input.certificateType,
               termsRequired: input.termsRequired,
               preferredPickupWindow: null,
               notes: input.notes,
@@ -429,6 +438,17 @@ export const accountRepository = {
           );
         }
 
+        /*
+         * The monthly pickup report starts ON for every new customer (25 Nov).
+         * No address is stored: with none typed it goes to the Accounts
+         * contact, so a later change of that contact is followed. A customer
+         * with no Accounts email is skipped and the card says so.
+         */
+        await PickupReportSettingModel.create(
+          [{ accountId: account._id, enabled: true, emails: [], freightItemIds: [] }],
+          options,
+        );
+
         return toListItem(account.toObject<RawAccount>());
       },
       {
@@ -440,6 +460,7 @@ export const accountRepository = {
           if (!accountId) return;
           await Promise.all([
             ContactModel.deleteMany({ accountId }),
+            PickupReportSettingModel.deleteMany({ accountId }),
             AccountModel.deleteOne({ _id: accountId }),
           ]);
         },
@@ -492,6 +513,9 @@ export const accountRepository = {
               ...(input.certificateDelivery === undefined
                 ? {}
                 : { certificateDelivery: input.certificateDelivery }),
+              ...(input.certificateType === undefined
+                ? {}
+                : { certificateType: input.certificateType }),
               notes: input.notes,
             },
           },

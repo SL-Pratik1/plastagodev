@@ -1,3 +1,4 @@
+import { XERO_INVOICE_STATUSES } from '@plastago/shared';
 import { Schema, model } from 'mongoose';
 
 export const XERO_CONNECTIONS_COLLECTION = 'xeroconnections';
@@ -151,3 +152,30 @@ xeroOAuthStateSchema.index({ state: 1 }, { unique: true, name: 'state_unique' })
 xeroOAuthStateSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0, name: 'state_ttl' });
 
 export const XeroOAuthStateModel = model('XeroOAuthState', xeroOAuthStateSchema);
+
+export const XERO_SETTINGS_COLLECTION = 'xerosettings';
+
+/**
+ * How PlastaGo sends invoices to Xero (25 Nov) — the Super Admin's choice on
+ * the Xero page.
+ *
+ * ── Its own singleton, not a field on the connection ──────────────────────
+ * Disconnecting deletes the connection document. A choice made by the business
+ * about its books must survive somebody reconnecting Xero, so it lives apart.
+ *
+ * Until somebody saves a choice there is no row, and `XERO_INVOICE_STATUS`
+ * (default DRAFT) is what applies — the behaviour before this setting existed.
+ */
+const xeroSettingSchema = new Schema(
+  {
+    _id: { type: String, default: 'singleton' },
+    /** `DRAFT` — the accountant approves in Xero. `AUTHORISED` — straight into the books. */
+    invoiceStatus: { type: String, required: true, enum: XERO_INVOICE_STATUSES, default: 'DRAFT' },
+    /** Who last changed it, for the page's byline and the change trail. */
+    updatedByUserId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    updatedByName: { type: String, default: null, trim: true },
+  },
+  { timestamps: true, collection: XERO_SETTINGS_COLLECTION },
+);
+
+export const XeroSettingModel = model('XeroSetting', xeroSettingSchema);

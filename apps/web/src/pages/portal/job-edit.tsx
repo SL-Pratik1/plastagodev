@@ -119,7 +119,18 @@ function EditForm({ job }: { job: PortalJob }) {
 
   const today = todayInSydney(now);
   const poRequired = scope.data?.poRequired ?? false;
-  const fixedPrice = (scope.data?.fixedPriceZoneIds ?? []).includes(job.zoneId);
+  // As booked: bags asked for means the bagged item, which may be priced differently (16 Nov).
+  const fixedPrice = (
+    job.bagCount > 0
+      ? (scope.data?.baggedFixedPriceZoneIds ?? [])
+      : (scope.data?.fixedPriceZoneIds ?? [])
+  ).includes(job.zoneId);
+  // Charged per kg (16 Nov): the m² is not what prices it, and the kg is the office's to set.
+  const kgPriced = (
+    job.bagCount > 0
+      ? (scope.data?.baggedKgPricedZoneIds ?? [])
+      : (scope.data?.kgPricedZoneIds ?? [])
+  ).includes(job.zoneId);
 
   const {
     register,
@@ -175,7 +186,7 @@ function EditForm({ job }: { job: PortalJob }) {
    * ⚠️ Never of a set-price item — a hook bin the office booked is COUNTED,
    * not measured (6 Nov). Asking its m² stopped the customer saving any edit.
    */
-  const areaRequired = !fixedPrice && !job.setPriceItem;
+  const areaRequired = !fixedPrice && !kgPriced && !job.setPriceItem;
 
   const submit = handleSubmit(async (values) => {
     if (poRequired && values.poNumber.trim().length === 0) {

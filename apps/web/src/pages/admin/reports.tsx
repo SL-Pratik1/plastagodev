@@ -1,8 +1,9 @@
-import type {
-  Certificate,
-  FinancialRow,
-  PickupVolumeFilters,
-  ReportFilters,
+import {
+  PICKUP_VOLUME_MAX_FREIGHT_ITEMS,
+  type Certificate,
+  type FinancialRow,
+  type PickupVolumeFilters,
+  type ReportFilters,
 } from '@plastago/shared';
 import {
   Alert,
@@ -40,6 +41,7 @@ import {
   useResendCertificate,
   useZoneVolumeReport,
 } from '@/features/reports/queries';
+import { useFreightItems } from '@/features/freight-items/queries';
 import { CustomerMultiPicker } from '@/features/reports/components/customer-multi-picker';
 import { PickupVolumesTab } from '@/features/reports/components/pickup-volumes-tab';
 import { useAccountOptions, useDriverOptions, useZoneOptions } from '@/features/lookups/queries';
@@ -110,21 +112,44 @@ export function AdminReportsPage() {
     () => (params.get('accounts') ?? '').split(',').filter(Boolean),
     [params],
   );
+  /*
+   * Narrowed by freight item too (Matt, 16 Nov) — its own `items` parameter,
+   * the same comma-separated shape. Switched-off items are offered: a report is
+   * about work already done, under whatever was booked then.
+   */
+  const freightItems = useFreightItems();
+  const freightItemOptions = useMemo(
+    () =>
+      (freightItems.data ?? []).map((item) => ({
+        value: item.id,
+        label: item.archived ? `${item.name} (switched off)` : item.name,
+      })),
+    [freightItems.data],
+  );
+  const pickedItemIds = useMemo(
+    () => (params.get('items') ?? '').split(',').filter(Boolean),
+    [params],
+  );
   const pickupFilters = useMemo<PickupVolumeFilters>(
     () => ({
       from: filters.from,
       to: filters.to,
       accountIds: pickedAccountIds,
+      freightItemIds: pickedItemIds,
       suburb: filters.suburb,
       zoneId: filters.zoneId,
       driverId: filters.driverId,
     }),
-    [filters, pickedAccountIds],
+    [filters, pickedAccountIds, pickedItemIds],
   );
   const pickedCustomerNames = useMemo(() => {
     const names = new Map((accounts.data ?? []).map((option) => [option.value, option.label]));
     return pickedAccountIds.map((id) => names.get(id) ?? 'Unknown customer');
   }, [accounts.data, pickedAccountIds]);
+  const pickedItemNames = useMemo(() => {
+    const names = new Map((freightItems.data ?? []).map((item) => [item.id, item.name]));
+    return pickedItemIds.map((id) => names.get(id) ?? 'Unknown freight item');
+  }, [freightItems.data, pickedItemIds]);
 
   const certificateQuery = useListQuery({
     paramPrefix: 'cert',
@@ -211,6 +236,22 @@ export function AdminReportsPage() {
                 </Select>
               </label>
             )}
+            {/* Matt, 16 Nov: "The pickup volume report needs to be Freight Item selectable". */}
+            {tab === 'volumes' && (
+              <div className="flex flex-col gap-1 text-xs text-muted-foreground sm:w-56">
+                <span id="report-items-label">Freight items</span>
+                <CustomerMultiPicker
+                  labelId="report-items-label"
+                  noun={{ one: 'freight item', many: 'freight items' }}
+                  max={PICKUP_VOLUME_MAX_FREIGHT_ITEMS}
+                  options={freightItemOptions}
+                  value={pickedItemIds}
+                  onChange={(ids) => {
+                    setParam('items', ids.join(','));
+                  }}
+                />
+              </div>
+            )}
             <label className="flex flex-col gap-1 text-xs text-muted-foreground sm:w-40">
               Zone
               <Select
@@ -262,6 +303,7 @@ export function AdminReportsPage() {
                       'to',
                       'account',
                       'accounts',
+                      'items',
                       'suburb',
                       // `zoneId` is the parameter the zone filter writes; `zone` never matched it.
                       'zoneId',
@@ -301,7 +343,11 @@ export function AdminReportsPage() {
         */}
         <TabsPanel value="volumes">
           {tab === 'volumes' && (
-            <PickupVolumesTab filters={pickupFilters} customerNames={pickedCustomerNames} />
+            <PickupVolumesTab
+              filters={pickupFilters}
+              customerNames={pickedCustomerNames}
+              itemNames={pickedItemNames}
+            />
           )}
         </TabsPanel>
 

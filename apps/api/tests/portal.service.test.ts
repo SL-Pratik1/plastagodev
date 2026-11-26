@@ -198,6 +198,8 @@ vi.mock('../src/domains/settings/settings.repository.js', () => ({
     /* M2.4a — a one-field read now, not a slice of the settings tree. */
     slaBusinessDays: () => Promise.resolve(5),
     fixedPriceZoneIds: () => Promise.resolve(['000000000000000000000002']),
+    // Where a booking is charged per kg (16 Nov) — nowhere, in these tests.
+    kgPricedZoneIds: () => Promise.resolve([]),
   },
 }));
 

@@ -20,8 +20,9 @@ type Rate = {
   zoneLabel: string;
   serviceCharge: string;
   ratePerM2: string;
-  weightChargeKind: 'per-m2' | 'fixed';
+  weightChargeKind: 'per-m2' | 'fixed' | 'per-kg';
   fixedWeightCharge: string | null;
+  ratePerKg?: string;
   zoneRateId: string;
   scheduleFrom: string;
 };
@@ -33,14 +34,30 @@ const SKIP_BIN = '0000000000000000000000b1';
 let rate: Rate;
 /** The set-price item prices on `ROW`: item id → price. */
 let itemPrices: Map<string, string>;
+/** Multi Rate items' own figures on `ROW` (16 Nov): item id → figures. */
+let itemRates: Map<
+  string,
+  {
+    freightItemId: string;
+    serviceCharge: string;
+    weightChargeKind: 'per-m2' | 'fixed';
+    ratePerM2: string;
+    fixedWeightCharge: string | null;
+  }
+>;
 
 vi.mock('../src/domains/settings/settings.repository.js', () => ({
   settingsRepository: {
     resolveRate: () => Promise.resolve(rate),
     itemPrice: (zoneRateId: string, freightItemId: string) =>
       Promise.resolve(zoneRateId === ROW ? (itemPrices.get(freightItemId) ?? null) : null),
+    itemRate: (zoneRateId: string, freightItemId: string) =>
+      Promise.resolve(zoneRateId === ROW ? (itemRates.get(freightItemId) ?? null) : null),
     findZoneLabel: () => Promise.resolve('Sydney'),
     findAdditionalService: () =>
+      Promise.resolve({ code: 'recycling-bags', label: 'Recycling bags', value: '30.00' }),
+    // No card prices its bags its own way here (16 Nov) — the standard price.
+    findAdditionalServiceForCard: () =>
       Promise.resolve({ code: 'recycling-bags', label: 'Recycling bags', value: '30.00' }),
   },
 }));
@@ -87,6 +104,184 @@ beforeEach(() => {
     [FREIGHT.hookBin5, '350.00'],
     [FREIGHT.hookBin15, '0.00'],
   ]);
+  itemRates = new Map();
+});
+
+/*
+ * Matt, 16 Nov: "Each Multi Rate Freight Item should have its own Service
+ * Charge based on Zone [and] Weight Charge based on Zone". An item without
+ * its own figures is priced on the zone's, exactly as before — wording too.
+ */
+/* Matt, 16 Nov: "By KG — EG Sydney: $220 + $0.16/kg". */
+describe('a per-kg weight charge', () => {
+  it('charges the service fee plus kg × rate, and freezes the rate on the job', async () => {
+    rate = { ...rate, serviceCharge: '220.00', weightChargeKind: 'per-kg', ratePerKg: '0.16' };
+
+    const { preview, appliedRate } = await quote({ expectedWeightKg: 1840 });
+
+    expect(
+      preview.lines.map((line) => [line.code, line.description, line.quantity, line.amount]),
+    ).toEqual([
+      ['service-fee', 'Service fee — Sydney', 1, '220.00'],
+      ['weight-charge', 'Plasterboard recycling (per kg)', 1840, '294.40'],
+    ]);
+    expect(preview.subtotalExGst).toBe('514.40');
+    // The kg prices it, not the m².
+    expect(preview.weightPriced).toBe(true);
+    expect(preview.areaPriced).toBe(false);
+    expect(appliedRate).toMatchObject({ weightChargeKind: 'per-kg', weightCharge: '0.16' });
+  });
+
+  it('leaves the weight charge off, and says so, until the kg is known', async () => {
+    rate = { ...rate, serviceCharge: '220.00', weightChargeKind: 'per-kg', ratePerKg: '0.16' };
+
+    const { preview } = await quote({ expectedWeightKg: null });
+
+    expect(preview.lines.map((line) => line.code)).toEqual(['service-fee']);
+    expect(preview.weightPriced).toBe(true);
+    expect(preview.caveat).toMatch(/charged per kg/);
+  });
+
+  it('can be one item’s own price — “Own — per kg” in a per-m² zone', async () => {
+    itemRates.set(FREIGHT.bagged, {
+      freightItemId: FREIGHT.bagged,
+      serviceCharge: '250.00',
+      weightChargeKind: 'per-kg',
+      ratePerM2: '0',
+      ratePerKg: '0.20',
+      fixedWeightCharge: null,
+    } as never);
+
+    const own = await quote({ expectedWeightKg: 1000 });
+    const standard = await quote({ freightItemId: FREIGHT.handLoad, expectedWeightKg: 1000 });
+
+    expect(own.preview.lines.map((line) => [line.description, line.amount])).toEqual([
+      ['Service fee — Plasterboard — bagged — Sydney', '250.00'],
+      ['Plasterboard — bagged (per kg)', '200.00'],
+    ]);
+    // The other item is still per m² — the kg means nothing to its price.
+    expect(standard.preview.weightPriced).toBe(false);
+    expect(standard.preview.subtotalExGst).toBe('321.75');
+  });
+
+  it('takes a per-kg line in a schedule', () => {
+    const parsed = ZoneRateInputSchema.parse({
+      zoneId: SYDNEY,
+      serviceCharge: '220.00',
+      ratePerM2: '0',
+      weightChargeKind: 'per-kg',
+      ratePerKg: '0.16',
+    });
+    expect(parsed).toMatchObject({ weightChargeKind: 'per-kg', ratePerKg: '0.16' });
+  });
+});
+
+describe('a Multi Rate item with its own price (16 Nov)', () => {
+  it('charges its own service charge and m² rate, named, and freezes them on the job', async () => {
+    itemRates.set(FREIGHT.bagged, {
+      freightItemId: FREIGHT.bagged,
+      serviceCharge: '250.00',
+      weightChargeKind: 'per-m2',
+      ratePerM2: '0.20',
+      fixedWeightCharge: null,
+    });
+
+    const { preview, appliedRate } = await quote();
+
+    expect(preview.lines).toEqual([
+      expect.objectContaining({
+        code: 'service-fee',
+        description: 'Service fee — Plasterboard — bagged — Sydney',
+        unitRate: '250.00',
+        amount: '250.00',
+      }),
+      expect.objectContaining({
+        code: 'area-charge',
+        description: 'Plasterboard — bagged (per m²)',
+        unitRate: '0.20',
+        amount: '164.68',
+      }),
+    ]);
+    expect(preview.areaPriced).toBe(true);
+    expect(appliedRate).toMatchObject({
+      serviceCharge: '250.00',
+      ratePerM2: '0.20',
+      weightChargeKind: 'per-m2',
+    });
+  });
+
+  it('leaves another item on the zone’s standard figures and wording', async () => {
+    itemRates.set(FREIGHT.bagged, {
+      freightItemId: FREIGHT.bagged,
+      serviceCharge: '250.00',
+      weightChargeKind: 'per-m2',
+      ratePerM2: '0.20',
+      fixedWeightCharge: null,
+    });
+
+    const { preview } = await quote({ freightItemId: FREIGHT.handLoad });
+
+    expect(preview.lines.map((line) => [line.description, line.amount])).toEqual([
+      ['Service fee — Sydney', '190.00'],
+      ['Plasterboard recycling (per m²)', '131.75'],
+    ]);
+  });
+
+  it('can be fixed in a per-m² zone — Matt’s "Sydney: $220 + $160"', async () => {
+    itemRates.set(FREIGHT.bagged, {
+      freightItemId: FREIGHT.bagged,
+      serviceCharge: '220.00',
+      weightChargeKind: 'fixed',
+      ratePerM2: '0',
+      fixedWeightCharge: '160.00',
+    });
+
+    const { preview, appliedRate } = await quote();
+
+    expect(preview.lines.map((line) => [line.code, line.description, line.amount])).toEqual([
+      ['service-fee', 'Service fee — Plasterboard — bagged — Sydney', '220.00'],
+      ['weight-charge', 'Weight charge — Plasterboard — bagged', '160.00'],
+    ]);
+    expect(preview.subtotalExGst).toBe('380.00');
+    // Fixed: the m² does not price it, so it is not asked for.
+    expect(preview.areaPriced).toBe(false);
+    expect(appliedRate).toMatchObject({ weightChargeKind: 'fixed', weightCharge: '160.00' });
+  });
+
+  it('can be per m² in a fixed zone — the item decides, not the zone', async () => {
+    rate = { ...rate, weightChargeKind: 'fixed', fixedWeightCharge: '112.00' };
+    itemRates.set(FREIGHT.bagged, {
+      freightItemId: FREIGHT.bagged,
+      serviceCharge: '250.00',
+      weightChargeKind: 'per-m2',
+      ratePerM2: '0.20',
+      fixedWeightCharge: null,
+    });
+
+    const own = await quote();
+    const standard = await quote({ freightItemId: FREIGHT.handLoad });
+
+    expect(own.preview.areaPriced).toBe(true);
+    expect(own.preview.subtotalExGst).toBe('414.68');
+    expect(standard.preview.areaPriced).toBe(false);
+    expect(standard.preview.subtotalExGst).toBe('302.00');
+  });
+
+  it('does not touch a Single Rate item — its one price is the whole charge', async () => {
+    itemRates.set(FREIGHT.hookBin5, {
+      freightItemId: FREIGHT.hookBin5,
+      serviceCharge: '999.00',
+      weightChargeKind: 'fixed',
+      ratePerM2: '0',
+      fixedWeightCharge: '999.00',
+    });
+
+    const { preview } = await quote({ freightItemId: FREIGHT.hookBin5, itemQuantity: 2 });
+
+    expect(preview.lines.map((line) => [line.code, line.amount])).toEqual([
+      ['freight-item', '700.00'],
+    ]);
+  });
 });
 
 describe('a per-m² zone line', () => {
@@ -299,6 +494,35 @@ describe('a freight item the office added (Matt, 2 Nov)', () => {
 });
 
 describe('writing a zone line', () => {
+  it('takes a Multi Rate item’s own figures, and refuses a fixed one with no amount or the same item twice', () => {
+    const base = { zoneId: SYDNEY, serviceCharge: '190.00', ratePerM2: '0.16' };
+    const own = {
+      freightItemId: FREIGHT.bagged,
+      serviceCharge: '220.00',
+      weightChargeKind: 'fixed' as const,
+      fixedWeightCharge: '160.00',
+    };
+
+    const parsed = ZoneRateInputSchema.parse({ ...base, itemRates: [own] });
+    expect(parsed.itemRates[0]).toMatchObject({
+      weightChargeKind: 'fixed',
+      fixedWeightCharge: '160.00',
+      ratePerM2: '0.00',
+    });
+    // Older callers send none.
+    expect(ZoneRateInputSchema.parse(base).itemRates).toEqual([]);
+
+    expect(
+      ZoneRateInputSchema.safeParse({ ...base, itemRates: [{ ...own, fixedWeightCharge: null }] })
+        .success,
+    ).toBe(false);
+    expect(ZoneRateInputSchema.safeParse({ ...base, itemRates: [own, own] }).success).toBe(false);
+    expect(
+      ZoneRateInputSchema.safeParse({ ...base, itemRates: [{ ...own, serviceCharge: '-1.00' }] })
+        .success,
+    ).toBe(false);
+  });
+
   it('keeps an older caller working — no kind means per m², no items', () => {
     const parsed = ZoneRateInputSchema.parse({
       zoneId: SYDNEY,

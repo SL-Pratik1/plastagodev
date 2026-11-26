@@ -18,6 +18,11 @@ export const InvoiceIdParamsSchema = z
   .object({ id: ObjectIdSchema })
   .meta({ id: 'InvoiceIdParams' });
 
+/** One line of one invoice (Matt, 16 Nov — changing an unsent invoice). */
+export const InvoiceLineParamsSchema = z
+  .object({ id: ObjectIdSchema, lineId: ObjectIdSchema })
+  .meta({ id: 'InvoiceLineParams' });
+
 export const JobIdParamsSchema = z
   .object({ jobId: ObjectIdSchema })
   .meta({ id: 'InvoiceJobIdParams' });

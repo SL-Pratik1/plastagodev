@@ -1,18 +1,25 @@
-import type {
-  AuthChannel,
-  AuthenticatedUser,
-  BrandId,
-  Role,
-  UserStatus,
-} from '@plastago/shared';
+import type { AuthChannel, AuthenticatedUser, BrandId, Role, UserStatus } from '@plastago/shared';
 import mongoose, { Types } from 'mongoose';
 import { getMongoDb } from '../../db/mongo.js';
 import { logger } from '../../lib/logger.js';
 import { BrandModel } from '../brands/brand.model.js';
 import { FreightItemModel } from '../freight-items/freight-item.model.js';
-import { EmailTemplateModel } from '../email-templates/email-template.model.js';
-import { SmsTemplateModel } from '../sms-templates/sms-template.model.js';
-import { FreightItemPriceModel } from '../settings/settings.model.js';
+import {
+  EmailSendSettingModel,
+  EmailTemplateModel,
+} from '../email-templates/email-template.model.js';
+import { SmsSendSettingModel, SmsTemplateModel } from '../sms-templates/sms-template.model.js';
+import {
+  FreightItemPriceModel,
+  FreightItemRateModel,
+  RateCardServicePriceModel,
+} from '../settings/settings.model.js';
+import { InvoiceChangeModel } from '../invoices/invoice.model.js';
+import {
+  PickupReportSendModel,
+  PickupReportSettingModel,
+} from '../reports/pickup-report-email.model.js';
+import { DriverLocationModel } from '../tracking/tracking.model.js';
 import {
   AuthChallengeModel,
   COLLECTION_VALIDATORS,
@@ -269,7 +276,9 @@ export const authRepository = {
       purgeAt: input.purgeAt,
     });
 
-    return toChallengeRecord(created.toObject<AuthChallengeDocument & { _id: mongoose.Types.ObjectId }>());
+    return toChallengeRecord(
+      created.toObject<AuthChallengeDocument & { _id: mongoose.Types.ObjectId }>(),
+    );
   },
 
   async findChallenge(challengeId: string): Promise<ChallengeRecord | null> {
@@ -375,7 +384,10 @@ export const authRepository = {
   async ensureSchemaValidators(): Promise<void> {
     const db = getMongoDb();
     const existing = new Set(
-      await db.listCollections({}, { nameOnly: true }).toArray().then((all) => all.map((c) => c.name)),
+      await db
+        .listCollections({}, { nameOnly: true })
+        .toArray()
+        .then((all) => all.map((c) => c.name)),
     );
 
     for (const { collection, schema } of COLLECTION_VALIDATORS) {
@@ -461,8 +473,24 @@ export const authRepository = {
       { name: 'freightitemprices', model: FreightItemPriceModel },
       // One edit per email (2 Nov).
       { name: 'emailtemplates', model: EmailTemplateModel },
+      // One "Keep a copy" choice per email (16 Nov).
+      { name: 'emailsendsettings', model: EmailSendSettingModel },
       // One edit per text (5 Nov).
       { name: 'smstemplates', model: SmsTemplateModel },
+      // One On/Off switch per text (16 Nov).
+      { name: 'smssendsettings', model: SmsSendSettingModel },
+      // One price per additional charge per rate card (16 Nov).
+      { name: 'ratecardserviceprices', model: RateCardServicePriceModel },
+      // A Multi Rate item's own figures per zone-rate row (16 Nov).
+      { name: 'freightitemrates', model: FreightItemRateModel },
+      // An invoice's changes, read newest first (16 Nov).
+      { name: 'invoicechanges', model: InvoiceChangeModel },
+      // The monthly pickup report email (16 Nov): one setting per customer,
+      // and the once-a-month guarantee on the automatic send.
+      { name: 'pickupreportsettings', model: PickupReportSettingModel },
+      { name: 'pickupreportsends', model: PickupReportSendModel },
+      // The live driver map (25 Nov) — including the 7-day expiry.
+      { name: 'driverlocations', model: DriverLocationModel },
     ] as const;
 
     for (const { name, model } of models) {

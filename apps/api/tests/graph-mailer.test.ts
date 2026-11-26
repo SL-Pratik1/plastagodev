@@ -122,6 +122,19 @@ describe('which mailbox Graph sends as', () => {
     expect(lastSend()).toEqual({ mailbox: 'accounts@plastago.com.au', saveToSentItems: true });
   });
 
+  /* Each email's own "Keep a copy" switch (Matt, 16 Nov) wins over the mailbox. */
+  it('keeps a copy of an ordinary email when its switch says so', async () => {
+    await createGraphMailer().send({ ...email, keepCopy: true });
+
+    expect(lastSend()).toEqual({ mailbox: 'noreply@plastago.com.au', saveToSentItems: true });
+  });
+
+  it('keeps no copy of an accounts email whose switch is off', async () => {
+    await createGraphMailer().send({ ...email, mailbox: 'accounts', keepCopy: false });
+
+    expect(lastSend()).toEqual({ mailbox: 'accounts@plastago.com.au', saveToSentItems: false });
+  });
+
   it('falls back to noreply@ while the accounts mailbox is not configured', async () => {
     env.MS_GRAPH_ACCOUNTS_SENDER = undefined;
 

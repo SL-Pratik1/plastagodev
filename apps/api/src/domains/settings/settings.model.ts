@@ -243,6 +243,8 @@ const zoneSchema = new Schema(
     pinLatitude: { type: Number, default: null },
     pinLongitude: { type: Number, default: null },
     pinRadiusKm: { type: Number, default: null, min: 1 },
+    /** The suburb nearest the pin, for "12 km around Gosford" (20 Nov). */
+    pinLabel: { type: String, default: null, trim: true, maxlength: 80 },
   },
   { collection: ZONES_COLLECTION, timestamps: true, versionKey: false },
 );
@@ -295,6 +297,8 @@ const zoneRateSchema = new Schema(
      * rounding it to cents before multiplying by 823.41 m² loses real money.
      */
     ratePerM2: { type: Schema.Types.Decimal128, required: true },
+    /** The rate per kg, on a `per-kg` line (Matt, 16 Nov). Absent reads as zero. */
+    ratePerKg: { type: Schema.Types.Decimal128, default: null },
     /**
      * Whether the second charge is m² × `ratePerM2` or the flat
      * `fixedWeightCharge` (Matt, 21 Oct — Wisdom's $190 + $112). A row written
@@ -392,6 +396,39 @@ freightItemPriceSchema.index(
 export const FreightItemPriceModel = model('FreightItemPrice', freightItemPriceSchema);
 
 /**
+ * A Multi Rate freight item's OWN service and weight charge on one zone-rate
+ * row (Matt, 16 Nov: "Each Multi Rate Freight Item should have its own
+ * Service Charge based on Zone [and] Weight Charge based on Zone").
+ *
+ * Hangs off the zone-rate row, as the Single Rate prices do, so it is
+ * effective-dated with it and copied with it into a new schedule. An item with
+ * no row here is priced on the zone-rate row's own (standard) figures.
+ */
+export const FREIGHT_ITEM_RATES_COLLECTION = 'freightitemrates';
+
+const freightItemRateSchema = new Schema(
+  {
+    /** REFERENCE → `zonerates._id` — the card, zone and dates it belongs to. */
+    zoneRateId: { type: Schema.Types.ObjectId, required: true, ref: 'ZoneRate' },
+    /** REFERENCE → `freightitems._id` — a Multi Rate item. */
+    freightItemId: { type: Schema.Types.ObjectId, required: true, ref: 'FreightItem' },
+    serviceCharge: { type: Schema.Types.Decimal128, required: true },
+    weightChargeKind: { type: String, enum: WEIGHT_CHARGE_KINDS, default: 'per-m2' },
+    ratePerM2: { type: Schema.Types.Decimal128, required: true },
+    ratePerKg: { type: Schema.Types.Decimal128, default: null },
+    fixedWeightCharge: { type: Schema.Types.Decimal128, default: null },
+  },
+  { collection: FREIGHT_ITEM_RATES_COLLECTION, timestamps: true, versionKey: false },
+);
+
+freightItemRateSchema.index(
+  { zoneRateId: 1, freightItemId: 1 },
+  { unique: true, name: 'zone_rate_item_unique' },
+);
+
+export const FreightItemRateModel = model('FreightItemRate', freightItemRateSchema);
+
+/**
  * The chargeable extras (M6.5–M6.7) — contamination, futile, extra load time.
  *
  * `driverRaisable` and `requiresApproval` are the two that matter operationally:
@@ -417,6 +454,9 @@ const additionalServiceSchema = new Schema(
     driverRaisable: { type: Boolean, required: true, default: false },
     /** Extra Load Time is system-generated — hence *Created By: System*. */
     systemGenerated: { type: Boolean, required: true, default: false },
+    /** Xero (Matt, 16 Nov): the ledger account and item code its lines go with. Null: none. */
+    xeroAccountCode: { type: String, default: null, trim: true },
+    xeroItemCode: { type: String, default: null, trim: true },
   },
   {
     collection: ADDITIONAL_SERVICES_COLLECTION,
@@ -428,6 +468,38 @@ const additionalServiceSchema = new Schema(
 additionalServiceSchema.index({ code: 1 }, { unique: true, name: 'service_code_unique' });
 
 export const AdditionalServiceModel = model('AdditionalService', additionalServiceSchema);
+
+export const RATE_CARD_SERVICE_PRICES_COLLECTION = 'ratecardserviceprices';
+
+/**
+ * One additional charge priced differently on one rate card (Matt, 16 Nov:
+ * "Additional Charges need to be on the rate card so they can be different for
+ * different customers").
+ *
+ * No row: the charge costs its standard price on that card. Not dated, like
+ * the standard price list: a charge is priced when it is raised, and what was
+ * charged then is frozen on the job's charge line.
+ */
+const rateCardServicePriceSchema = new Schema(
+  {
+    /** REFERENCE → `ratecards._id`. */
+    rateCardId: { type: Schema.Types.ObjectId, required: true, ref: 'RateCard' },
+    /** REFERENCE → `additionalservices._id`. */
+    additionalServiceId: { type: Schema.Types.ObjectId, required: true, ref: 'AdditionalService' },
+    /** Dollars for a fixed charge, the percentage for a percentage one — as the standard. */
+    value: { type: Schema.Types.Decimal128, required: true },
+  },
+  { collection: RATE_CARD_SERVICE_PRICES_COLLECTION, timestamps: true, versionKey: false },
+);
+
+/** One price per charge per card — the lookup assumes it. */
+rateCardServicePriceSchema.index(
+  { rateCardId: 1, additionalServiceId: 1 },
+  { unique: true, name: 'card_service_unique' },
+);
+rateCardServicePriceSchema.index({ additionalServiceId: 1 }, { name: 'card_service_by_service' });
+
+export const RateCardServicePriceModel = model('RateCardServicePrice', rateCardServicePriceSchema);
 
 /*
  * ── Three collections used to live here ───────────────────────────────────

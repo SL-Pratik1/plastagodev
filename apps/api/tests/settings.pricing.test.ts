@@ -52,7 +52,7 @@ beforeEach(() => {
  * three would pass while the rule it is exercising checked against four.
  */
 function zones(serviceCharge = '220.00', ratePerM2 = '0.16') {
-  return repo.zoneIds().map((zoneId) => ({ zoneId, serviceCharge, ratePerM2, itemPrices: [] }));
+  return repo.zoneIds().map((zoneId) => ({ zoneId, serviceCharge, ratePerM2, itemPrices: [], itemRates: [] }));
 }
 
 /* ── Creating a card (M6.1) ──────────────────────────────────────────────── */
@@ -653,6 +653,7 @@ describe('removing a rate schedule', () => {
         zoneId,
         ...(rates[zoneId] ?? { serviceCharge: '220.00', ratePerM2: '0.1600' }),
         itemPrices: [],
+        itemRates: [],
       }));
   };
 

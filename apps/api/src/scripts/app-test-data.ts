@@ -239,6 +239,7 @@ async function addMissingPrices(caller: { roles: readonly ['super-admin']; accou
         weightChargeKind: current.weightChargeKind,
         fixedWeightCharge: current.fixedWeightCharge,
         itemPrices: await settingsRepository.itemPricesOf(current.zoneRateId),
+        itemRates: await settingsRepository.itemRatesOf(current.zoneRateId),
       });
     } else {
       const standard = STANDARD_PRICES[zone.slug] ?? STANDARD_PRICES.sydney;
@@ -248,6 +249,7 @@ async function addMissingPrices(caller: { roles: readonly ['super-admin']; accou
         weightChargeKind: 'per-m2',
         fixedWeightCharge: null,
         itemPrices: [],
+        itemRates: [],
       });
       missing.push(`${zone.label} ($${standard?.serviceCharge} + $${standard?.ratePerM2}/m²)`);
     }
@@ -357,6 +359,7 @@ async function ensureAccount(
       receivesCertificates: false,
       certificateDelivery: 'email',
       certificateEmails: [],
+      certificateType: 'm2-and-kg',
     },
     { name: ACTOR },
   );

@@ -94,6 +94,25 @@ let taken = new Map<string, number>();
 /** What `pricingService.quote` was asked for. The assertion that matters most. */
 let quotedFor: Array<{ expectedAreaM2: number | null; bagCount: number }> = [];
 
+/*
+ * No map service. Without this the test used whatever `.env` configured — on a
+ * machine with MAPS_PROVIDER=google every booking made a real Google call, and
+ * a slow answer timed the test out. The same stand-in `jobs.service.test` uses.
+ */
+vi.mock('../src/integrations/maps.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/integrations/maps.js')>();
+  return {
+    ...actual,
+    getMapsProvider: () => ({
+      ...actual.getMapsProvider(),
+      name: 'test',
+      geocode: () => Promise.resolve(null),
+      roadDistanceKm: () => Promise.resolve(null),
+      optimiseStopOrder: () => Promise.resolve(null),
+    }),
+  };
+});
+
 vi.mock('../src/domains/freight-items/freight-item.repository.js', async () => {
   const { createFakeFreightItemRepository } = await import('./helpers/fake-freight-items.js');
   return { freightItemRepository: createFakeFreightItemRepository().repository };

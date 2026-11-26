@@ -19,6 +19,13 @@ export function isCustomerRole(role: Role): boolean {
   return role.startsWith('customer-');
 }
 
+/** Which side of the Users screen a role sits on: the Staff tab or the Customers tab. */
+export type UserAudience = 'staff' | 'customer';
+
+export function audienceOf(role: Role): UserAudience {
+  return isCustomerRole(role) ? 'customer' : 'staff';
+}
+
 /**
  * The roles a seat can assign.
  *

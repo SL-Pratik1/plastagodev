@@ -301,6 +301,19 @@ export function createFakeRunRepository() {
       return Promise.resolve(true);
     },
 
+    /** Mirrors the real lookup: null for a job nobody registered. */
+    async jobForPlacing(
+      jobId: string,
+    ): Promise<{ jobNumber: number; status: JobStatus; onRun: boolean } | null> {
+      const onRun = [...runs.values()].some((run) => run.stops.includes(jobId));
+      if (!onRun && !freeJobs.has(jobId)) return Promise.resolve(null);
+      return Promise.resolve({
+        jobNumber: factsFor(jobId).jobNumber,
+        status: stopStatus.get(jobId) ?? 'booked',
+        onRun,
+      });
+    },
+
     async removeStop(runId: string, jobId: string): Promise<boolean> {
       const run = runs.get(runId);
       if (!run || !run.stops.includes(jobId)) return Promise.resolve(false);

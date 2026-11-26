@@ -1,4 +1,6 @@
 import {
+  ROLES,
+  ROLE_SURFACE,
   normaliseMobile,
   type BrandId,
   type PageMeta,
@@ -33,6 +35,13 @@ export interface ListUsersQuery {
   status?: UserStatus | undefined;
   brandId?: BrandId | undefined;
   account?: string | undefined;
+  /** `staff` = office and drivers, `customers` = the portal's two roles (16 Nov). */
+  scope?: 'staff' | 'customers' | undefined;
+}
+
+/** The roles a scope covers — the portal's for customers, every other for staff. */
+function rolesIn(scope: 'staff' | 'customers'): Role[] {
+  return ROLES.filter((role) => (ROLE_SURFACE[role] === 'portal') === (scope === 'customers'));
 }
 
 export interface UpsertUserInput {
@@ -99,7 +108,21 @@ export const userRepository = {
      * allocates is listed as a driver — filtering the array would put them in
      * both lists, and the grid is how the office answers "who are our drivers".
      */
-    if (query.role) filter.role = query.role;
+    if (query.scope) {
+      /*
+       * Staff or customers (Matt, 16 Nov), on the MAIN role like the filter
+       * below. A role from the other side matches nobody rather than being
+       * quietly ignored — the tab and the filter must agree.
+       */
+      const inScope = rolesIn(query.scope);
+      filter.role = query.role
+        ? inScope.includes(query.role)
+          ? query.role
+          : { $in: [] }
+        : { $in: inScope };
+    } else if (query.role) {
+      filter.role = query.role;
+    }
     if (query.status) filter.status = query.status;
     if (query.brandId) filter.brandIds = new mongoose.Types.ObjectId(query.brandId);
 

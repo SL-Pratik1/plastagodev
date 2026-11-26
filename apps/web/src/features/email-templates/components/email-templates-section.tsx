@@ -26,6 +26,7 @@ import {
 } from '@plastago/ui';
 import { RotateCcwIcon, SaveIcon, SendIcon } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { SettingSwitch } from '@/components/setting-switch';
 import { describeError } from '@/lib/error-message';
 import { formatDateTime } from '@/lib/format';
 import { useUnsavedChanges } from '@/lib/use-unsaved-changes';
@@ -36,6 +37,8 @@ import {
   useResetEmailTemplate,
   useSaveEmailTemplate,
   useSendTestEmail,
+  useSetEmailEnabled,
+  useSetEmailKeepCopy,
 } from '../queries';
 
 /**
@@ -106,7 +109,10 @@ export function EmailTemplatesSection() {
                           )}
                         >
                           <span className="min-w-0 truncate">{candidate.label}</span>
-                          {candidate.edited && <Badge variant="secondary">Edited</Badge>}
+                          <span className="flex shrink-0 gap-1">
+                            {!candidate.enabled && <Badge variant="outline">Off</Badge>}
+                            {candidate.edited && <Badge variant="secondary">Edited</Badge>}
+                          </span>
                         </button>
                       </li>
                     ))}
@@ -290,6 +296,7 @@ function TemplateEditor({
         <div className="min-w-0">
           <CardTitle className="flex flex-wrap items-center gap-2">
             {template.label}
+            {!template.enabled && <Badge variant="warning">Switched off</Badge>}
             {template.edited && <Badge variant="secondary">Edited</Badge>}
           </CardTitle>
           <CardDescription>{template.sentWhen}</CardDescription>
@@ -299,6 +306,8 @@ function TemplateEditor({
             </p>
           )}
         </div>
+        {/* The footer is part of every email, not one of its own — nothing to keep. */}
+        {template.hasSubject && <SendSwitches template={template} />}
       </CardHeader>
 
       <CardContent className="grid gap-6 xl:grid-cols-2">
@@ -463,6 +472,83 @@ function TemplateEditor({
 }
 
 /** The fragment the server rendered, as a page the iframe can show. */
+/**
+ * "Keep a copy" (Matt, 16 Nov: "a toggle switch for each email notification as
+ * to whether to keep a copy of the sent email").
+ *
+ * Saved the moment it is flipped — a switch, not part of the wording, so it
+ * never waits for "Save" and "Reset to default" never undoes it. The copy is
+ * Microsoft 365's own, in the Sent Items of the mailbox the email goes from.
+ */
+function SendSwitches({ template }: { template: EmailTemplate }) {
+  const toast = useToast();
+  const setEnabled = useSetEmailEnabled();
+  const setKeepCopy = useSetEmailKeepCopy();
+
+  const flipEnabled = async (enabled: boolean) => {
+    try {
+      await setEnabled.mutateAsync({ key: template.key, enabled });
+      toast.success(
+        enabled ? `"${template.label}" is switched on` : `"${template.label}" is switched off`,
+        enabled
+          ? 'It is sent again from now on.'
+          : 'Nothing is sent while it is off. Each one is logged as skipped.',
+      );
+    } catch (caught) {
+      const described = describeError(caught);
+      toast.error(described.title, described.detail);
+    }
+  };
+
+  const flipKeepCopy = async (keepCopy: boolean) => {
+    try {
+      await setKeepCopy.mutateAsync({ key: template.key, keepCopy });
+      toast.success(
+        keepCopy ? 'A copy will be kept' : 'No copy will be kept',
+        keepCopy
+          ? `Each "${template.label}" email is saved in the sending mailbox's Sent Items.`
+          : `"${template.label}" emails are no longer saved in Sent Items.`,
+      );
+    } catch (caught) {
+      const described = describeError(caught);
+      toast.error(described.title, described.detail);
+    }
+  };
+
+  return (
+    <div className="flex flex-col items-end gap-3">
+      {/* Matt, 16 Nov: "turn notifications on and off using a toggle switch". */}
+      <SettingSwitch
+        id={`et-enabled-${template.key}`}
+        label="Send this email"
+        checked={template.enabled}
+        disabled={template.enabledLocked || setEnabled.isPending}
+        hint={
+          template.enabledLocked
+            ? 'Always sent — people need it to sign in or keep their account safe.'
+            : template.enabled
+              ? 'On. Switch off to stop sending it to everyone.'
+              : 'Off — nothing is sent. Each one is logged as skipped.'
+        }
+        onCheckedChange={(next) => void flipEnabled(next)}
+      />
+      {/* Matt, 16 Nov: "whether to keep a copy of the sent email". */}
+      <SettingSwitch
+        id={`et-keep-copy-${template.key}`}
+        label="Keep a copy"
+        checked={template.keepCopy}
+        disabled={template.keepCopyLocked || setKeepCopy.isPending}
+        hint={
+          template.keepCopyLocked
+            ? 'Never kept — it carries a one-time sign-in code or link.'
+            : 'Saved in the Sent Items of the mailbox it is sent from.'
+        }
+        onCheckedChange={(next) => void flipKeepCopy(next)}
+      />
+    </div>
+  );
+}
+
 function previewDocument(html: string): string {
   return `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:16px;background:#ffffff">${html}</body></html>`;
 }

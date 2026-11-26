@@ -1,5 +1,12 @@
 import { BRAND } from './helpers/fake-brands.js';
-import { AccountListItemSchema, AccountSchema, CertificateEmailsSchema } from '@plastago/shared';
+import {
+  AccountDraftSchema,
+  AccountListItemSchema,
+  AccountSchema,
+  AccountUpdateSchema,
+  CertificateEmailsSchema,
+  LeadConversionSchema,
+} from '@plastago/shared';
 import { SEED_ZONES, ZONE } from './helpers/fake-settings.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountDraft, Role } from '@plastago/shared';
@@ -183,6 +190,7 @@ function draft(overrides: Partial<AccountDraft> = {}): AccountDraft {
     receivesCertificates: false,
     certificateDelivery: 'email',
     certificateEmails: [],
+    certificateType: 'm2-and-kg',
     ...overrides,
   };
 }
@@ -695,6 +703,82 @@ describe('receives certificates (21 Oct)', () => {
       .catch((caught: unknown) => caught);
 
     expect((error as { issues?: { path: string }[] }).issues?.map((issue) => issue.path)).toEqual(['receivesCertificates']);
+  });
+});
+
+/* Matt, 16 Nov — "2 different types of recycling certificates"; chosen on the customer since 24 Nov. */
+describe('what their certificates show', () => {
+  const details = {
+    legalName: 'OLD001 Pty Ltd',
+    tradingName: '',
+    abn: '12345678901',
+    addressLine: '',
+    suburb: '',
+    postcode: '',
+    accountsContactName: '',
+    accountsContactEmail: '',
+    certificateEmails: [],
+    notes: '',
+  };
+
+  it('is m² and kg unless the office chooses otherwise — on both ways in', () => {
+    expect(AccountDraftSchema.shape.certificateType.parse(undefined)).toBe('m2-and-kg');
+    expect(LeadConversionSchema.shape.certificateType.parse(undefined)).toBe('m2-and-kg');
+  });
+
+  it('saves kg only when it is chosen on a new customer', async () => {
+    await accountService.create(
+      draft({
+        captureMode: 'area-and-weight',
+        receivesCertificates: true,
+        certificateEmails: ['esg@acme.com.au'],
+        certificateType: 'kg-only',
+      }),
+    );
+
+    expect(repo.lastCreate).toMatchObject({
+      receivesCertificates: true,
+      certificateType: 'kg-only',
+    });
+  });
+
+  it('refuses a type that is neither', () => {
+    expect(AccountDraftSchema.shape.certificateType.safeParse('tonnes').success).toBe(false);
+    expect(AccountUpdateSchema.shape.certificateType.safeParse('tonnes').success).toBe(false);
+  });
+
+  it('can be changed afterwards, and the customer reads back the new choice', async () => {
+    const id = repo.seedAccount({ code: 'OLD001' });
+
+    const saved = await accountService.update(
+      id,
+      { ...details, certificateType: 'kg-only' },
+      OFFICE as never,
+    );
+
+    expect(repo.lastUpdate).toMatchObject({ certificateType: 'kg-only' });
+    expect(saved.certificateType).toBe('kg-only');
+  });
+
+  it('is kept when an older screen leaves it out of the save', async () => {
+    const id = repo.seedAccount({ code: 'OLD001', certificateType: 'kg-only' });
+
+    const saved = await accountService.update(id, details, OFFICE as never);
+
+    expect(repo.lastUpdate?.certificateType).toBeUndefined();
+    expect(saved.certificateType).toBe('kg-only');
+  });
+
+  it('cannot be changed by the customer themselves', async () => {
+    const id = repo.seedAccount({ code: 'OLD001', id: CUSTOMER.accountId });
+
+    const error = await accountService
+      .update(id, { ...details, certificateType: 'kg-only' }, CUSTOMER as never)
+      .then(() => null)
+      .catch((caught: unknown) => caught);
+
+    expect(error).toMatchObject({ status: 403 });
+    expect(repo.lastUpdate).toBeNull();
   });
 });
 

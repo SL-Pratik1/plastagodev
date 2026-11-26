@@ -10,7 +10,6 @@ import {
 import {
   Alert,
   Button,
-  Checkbox,
   Dialog,
   Field,
   Input,
@@ -22,9 +21,14 @@ import {
 import { useEffect } from 'react';
 import { useForm, useWatch } from 'react-hook-form';
 import * as z from 'zod';
-import { useActiveBrands, useBrandLookup } from '@/features/brands/queries';
+import { useActiveBrands } from '@/features/brands/queries';
 import { useAuth } from '@/features/auth/auth-context';
-import { assignableRoles, isCustomerRole as isCustomerRoleName } from '@/features/users/roles';
+import {
+  assignableRoles,
+  audienceOf,
+  isCustomerRole as isCustomerRoleName,
+  type UserAudience,
+} from '@/features/users/roles';
 import { useAccountOptions } from '@/features/lookups/queries';
 import { describeError } from '@/lib/error-message';
 import { isServiceError } from '@/services/service-error';
@@ -63,7 +67,7 @@ const FormSchema = z
      */
     alsoDrives: z.boolean(),
     jobTitle: z.string().trim().max(80, 'Keep the job title under 80 characters'),
-    // Checked on submit, not here: with one brand the picker is hidden and fills itself in.
+    // Never shown: filled in on submit — see `onSubmit`.
     brandIds: z.array(z.string()),
     accountId: z.string(),
     notes: z.string().trim().max(500, 'Keep notes under 500 characters'),
@@ -142,9 +146,27 @@ export interface UserFormDialogProps {
   onClose: () => void;
   /** Omit to create. Supply to edit. */
   user?: User | null;
+  /**
+   * Where a NEW user starts (16 Nov): the Customers tab opens on a customer
+   * role, and a customer's own page opens on that customer. Ignored when
+   * editing, and a role this seat cannot give is ignored too.
+   *
+   * The starting role also decides which roles are offered (25 Nov): staff
+   * roles from the Staff tab, the two customer roles from the Customers tab
+   * and from a customer's page.
+   */
+  defaultRole?: Role;
+  /** Set from a customer's own page: the account is filled in and cannot be changed. */
+  defaultAccountId?: string;
 }
 
-export function UserFormDialog({ open, onClose, user }: UserFormDialogProps) {
+export function UserFormDialog({
+  open,
+  onClose,
+  user,
+  defaultRole,
+  defaultAccountId,
+}: UserFormDialogProps) {
   const toast = useToast();
   const { can } = useAuth();
   const accounts = useAccountOptions();
@@ -166,17 +188,38 @@ export function UserFormDialog({ open, onClose, user }: UserFormDialogProps) {
    * worse outcome than showing a role that cannot be chosen fresh.
    */
   const canManageAll = can('users:manage');
+
+  /*
+   * Staff and customer users are kept apart (Matt, 16 Nov), so the dropdown
+   * offers one side only: the person's own side when editing, else the side
+   * the invite was opened from. Turning an office worker into a customer
+   * login (or back) is not a role change anybody makes.
+   */
+  const audience: UserAudience = user
+    ? audienceOf(user.role)
+    : defaultRole
+      ? audienceOf(defaultRole)
+      : canManageAll
+        ? 'staff'
+        : 'customer';
   const roleOptions: readonly Role[] = (() => {
-    const allowed = assignableRoles(canManageAll);
+    const assignable = assignableRoles(canManageAll);
+    const onThisSide = assignable.filter((option) => audienceOf(option) === audience);
+    const allowed = onThisSide.length > 0 ? onThisSide : assignable;
     return user && !allowed.includes(user.role) ? [user.role, ...allowed] : allowed;
   })();
+
+  /* Opened from a customer's own page: that customer, and no other. */
+  const accountLocked = !editing && Boolean(defaultAccountId);
+  const lockedAccountName =
+    (accounts.data ?? []).find((option) => option.value === defaultAccountId)?.label ??
+    'This customer';
 
   const {
     register,
     handleSubmit,
     control,
     reset,
-    setValue,
     setError,
     formState: { errors, isSubmitting },
   } = useForm<FormValues>({
@@ -203,42 +246,42 @@ export function UserFormDialog({ open, onClose, user }: UserFormDialogProps) {
           }
         : // A seat that can only invite customers must not open on "Office
           // staff" — the first thing they would do is change it, every time.
-          { ...EMPTY, role: canManageAll ? EMPTY.role : 'customer-administrator' },
+          {
+            ...EMPTY,
+            role:
+              defaultRole && assignableRoles(canManageAll).includes(defaultRole)
+                ? defaultRole
+                : canManageAll
+                  ? EMPTY.role
+                  : 'customer-administrator',
+            accountId: defaultAccountId ?? EMPTY.accountId,
+          },
     );
-  }, [open, user, reset, canManageAll]);
+  }, [open, user, reset, canManageAll, defaultRole, defaultAccountId]);
 
   const role = useWatch({ control, name: 'role' });
-  const brandIds = useWatch({ control, name: 'brandIds' });
   const isCustomerRole = role.startsWith('customer-');
   const channel = ROLE_PRIMARY_CHANNEL[role];
 
   /*
-   * The brands offered: every trading brand, plus any archived one this person
-   * is still on — shown so it can be unticked, because the server refuses an
-   * archived brand on save.
+   * Nobody picks a person's brands any more (Matt, 6 Nov): the freight item
+   * decides the brand on a job, its invoice and its certificate. A person's
+   * brands are only a label, but the server still wants at least one brand
+   * that is trading, so the form fills it in on submit.
    */
   const activeBrands = useActiveBrands();
-  const { byId: brandsById } = useBrandLookup();
-  const brandOptions = [
-    ...activeBrands,
-    ...brandIds
-      .map((id) => brandsById.get(id))
-      .filter((brand) => brand !== undefined && !brand.active),
-  ].filter((brand) => brand !== undefined);
-  // A checkbox you must tick is not a choice: with one trading brand the picker hides.
-  const isMultiBrand = activeBrands.length > 1;
 
   const onSubmit = async (values: FormValues) => {
     /*
-     * With one trading brand the picker is hidden, so a new person is put on
-     * that brand here. With several, at least one must be ticked.
+     * Somebody being edited keeps the trading brands they already have. A new
+     * person, or one left only on archived brands (the server refuses those),
+     * is put on every trading brand.
      */
-    const chosenBrands =
-      values.brandIds.length > 0 || isMultiBrand
-        ? values.brandIds
-        : activeBrands.map((brand) => brand.id);
+    const trading = activeBrands.map((brand) => brand.id);
+    const kept = values.brandIds.filter((id) => trading.includes(id));
+    const chosenBrands = kept.length > 0 ? kept : trading;
     if (chosenBrands.length === 0) {
-      setError('brandIds', { type: 'manual', message: 'Choose at least one brand' });
+      toast.error('Still loading', 'Give it a moment, then save again.');
       return;
     }
 
@@ -299,6 +342,11 @@ export function UserFormDialog({ open, onClose, user }: UserFormDialogProps) {
       // form-level message. Either way the dialog stays open with the data in it.
       if (isServiceError(caught) && Object.keys(caught.fieldErrors).length > 0) {
         for (const [field, message] of Object.entries(caught.fieldErrors)) {
+          // Brands have no field on screen, so that one is said out loud instead.
+          if (field === 'brandIds') {
+            toast.error('A brand was archived while you were saving', 'Save again to use the trading brands.');
+            continue;
+          }
           setError(field as keyof FormValues, { type: 'server', message });
         }
         return;
@@ -308,14 +356,6 @@ export function UserFormDialog({ open, onClose, user }: UserFormDialogProps) {
     }
   };
 
-  const toggleBrand = (brand: string) => {
-    setValue(
-      'brandIds',
-      brandIds.includes(brand) ? brandIds.filter((id) => id !== brand) : [...brandIds, brand],
-      { shouldValidate: true, shouldTouch: true },
-    );
-  };
-
   return (
     <Dialog
       open={open}
@@ -323,14 +363,14 @@ export function UserFormDialog({ open, onClose, user }: UserFormDialogProps) {
       title={
         editing
           ? `Edit ${user?.name ?? 'user'}`
-          : canManageAll
-            ? 'Invite a user'
+          : audience === 'staff'
+            ? 'Invite a staff member'
             : 'Invite a customer user'
       }
       description={
         editing
           ? 'Changes take effect the next time they sign in.'
-          : canManageAll
+          : audience === 'staff'
             ? 'They will receive a one-time code. There are no passwords in this product.'
             : 'A customer administrator or a site supervisor, attached to their account. They will receive a one-time code — there are no passwords in this product.'
       }
@@ -442,69 +482,42 @@ export function UserFormDialog({ open, onClose, user }: UserFormDialogProps) {
             {(aria) => <Input {...aria} {...register('jobTitle')} autoComplete="off" />}
           </Field>
 
-          <Field
-            id="user-account"
-            label="Account"
-            required={isCustomerRole}
-            error={errors.accountId?.message}
-            hint={
-              isCustomerRole
-                ? 'Scopes the portal to this account’s sites, jobs and invoices.'
-                : 'Staff roles are not tied to an account.'
-            }
-          >
-            {(aria) => (
-              <Select {...aria} {...register('accountId')} disabled={!isCustomerRole}>
-                <option value="">{isCustomerRole ? 'Choose an account…' : 'Not applicable'}</option>
-                {(accounts.data ?? []).map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </Select>
-            )}
-          </Field>
+          {/*
+            Customer users only: staff are not tied to an account, so for them the
+            box is hidden. Hidden, not unmounted — the dropdown has to be there
+            when the form is reset on open, or it comes up empty and the next
+            save clears a customer user's account.
+          */}
+          <div className={isCustomerRole ? undefined : 'hidden'}>
+            <Field
+              id="user-account"
+              label="Account"
+              required={isCustomerRole}
+              error={errors.accountId?.message}
+              hint={
+                accountLocked
+                  ? 'Invited from this customer’s page, so it is set for you.'
+                  : 'Scopes the portal to this account’s sites, jobs and invoices.'
+              }
+            >
+              {(aria) =>
+                accountLocked ? (
+                  // Not registered: the id is already in the form (see the reset above).
+                  <Input {...aria} value={lockedAccountName} readOnly className="bg-muted" />
+                ) : (
+                  <Select {...aria} {...register('accountId')} disabled={!isCustomerRole}>
+                    <option value="">{isCustomerRole ? 'Choose an account…' : 'Not applicable'}</option>
+                    {(accounts.data ?? []).map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </Select>
+                )
+              }
+            </Field>
+          </div>
         </div>
-
-        {/*
-          Hidden while one brand is trading: a checkbox you must tick is not a
-          choice. The value still goes with the submission — an existing user
-          keeps whatever brands their record already names.
-        */}
-        {isMultiBrand && (
-          <fieldset className="space-y-2">
-            <legend className="flex items-center gap-1 text-sm font-medium">
-              Brands
-              <span aria-hidden className="text-destructive">
-                *
-              </span>
-            </legend>
-            <p className="text-xs text-muted-foreground">
-              Brand is a dimension on every account, job and invoice — not a setting.
-            </p>
-            <div className="flex flex-wrap gap-4">
-              {brandOptions.map((brand) => (
-                <label key={brand.id} className="flex items-center gap-2 text-sm">
-                  <Checkbox
-                    checked={brandIds.includes(brand.id)}
-                    onChange={() => {
-                      toggleBrand(brand.id);
-                    }}
-                  />
-                  {brand.name}
-                  {!brand.active && (
-                    <span className="text-xs text-muted-foreground">(archived)</span>
-                  )}
-                </label>
-              ))}
-            </div>
-            {errors.brandIds && (
-              <p role="alert" className="text-xs font-medium text-destructive">
-                {errors.brandIds.message}
-              </p>
-            )}
-          </fieldset>
-        )}
 
         <Field id="user-notes" label="Notes" error={errors.notes?.message}>
           {(aria) => (

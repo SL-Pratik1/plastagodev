@@ -19,6 +19,11 @@ import * as z from 'zod';
 /** `:id` on every job route. Rejects a malformed id before it reaches Mongo. */
 export const JobIdParamsSchema = z.object({ id: ObjectIdSchema }).meta({ id: 'JobIdParams' });
 
+/** One charge on one job (16 Nov — resending its email). */
+export const JobChargeParamsSchema = z
+  .object({ id: ObjectIdSchema, chargeId: ObjectIdSchema })
+  .meta({ id: 'JobChargeParams' });
+
 /**
  * Relative date windows, matching how the office phrases a filter.
  *
@@ -85,6 +90,15 @@ export const PurchaseOrderOptionsQuerySchema = z
     q: z.string().trim().max(60).optional(),
   })
   .meta({ id: 'PurchaseOrderOptionsQuery' });
+
+/** The items a booking cannot offer (23 Nov) — for this account, suburb and date. */
+export const UnofferedItemsQuerySchema = z
+  .object({
+    accountId: ObjectIdSchema,
+    placeId: z.string().trim().min(1).max(64),
+    readyDate: IsoDateSchema,
+  })
+  .meta({ id: 'UnofferedItemsQuery' });
 
 export const CancelJobBodySchema = z
   .object({

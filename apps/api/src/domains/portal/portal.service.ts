@@ -31,11 +31,7 @@ import { callUpService, type CallUpOutcome } from '../queues/call-up.service.js'
 import { pricingService } from '../settings/pricing.service.js';
 import { termsService } from '../terms/terms.service.js';
 import { settingsRepository } from '../settings/settings.repository.js';
-import {
-  portalRepository,
-  type PortalJobsQuery,
-  type PortalScope,
-} from './portal.repository.js';
+import { portalRepository, type PortalJobsQuery, type PortalScope } from './portal.repository.js';
 
 const log = logger.child({ module: 'portal' });
 
@@ -98,9 +94,27 @@ export const portalService = {
        * "showing jobs you raised" rather than a silently short list.
        */
       visibility: isSupervisorOnly(caller) ? 'own-jobs' : 'account',
+      // Per freight item since 16 Nov — an item may have its own weight charge.
       fixedPriceZoneIds: await settingsRepository.fixedPriceZoneIds(
         account.rateCardId,
         todayInSydney(),
+        await portalFreightItemId(0),
+      ),
+      baggedFixedPriceZoneIds: await settingsRepository.fixedPriceZoneIds(
+        account.rateCardId,
+        todayInSydney(),
+        await portalFreightItemId(1),
+      ),
+      // Where the form asks for kg instead of m² (16 Nov).
+      kgPricedZoneIds: await settingsRepository.kgPricedZoneIds(
+        account.rateCardId,
+        todayInSydney(),
+        await portalFreightItemId(0),
+      ),
+      baggedKgPricedZoneIds: await settingsRepository.kgPricedZoneIds(
+        account.rateCardId,
+        todayInSydney(),
+        await portalFreightItemId(1),
       ),
       receivesCertificates: account.receivesCertificates,
       // The same question the portal gate asks — see `termsService.pendingFor`.
@@ -279,6 +293,8 @@ export const portalService = {
          * number, so null becomes 0 there and is stored back as null.
          */
         expectedAreaM2: draft.expectedAreaM2 ?? 0,
+        // Per-kg pricing (16 Nov).
+        expectedWeightKg: draft.expectedWeightKg ?? null,
         bagCount: draft.bagCount,
         notes: draft.notes,
       },
@@ -417,6 +433,7 @@ export const portalService = {
         // The portal books plasterboard only, which is never priced per item.
         itemQuantity: 1,
         expectedAreaM2: draft.expectedAreaM2 ?? 0,
+        expectedWeightKg: draft.expectedWeightKg ?? null,
         bagCount: draft.bagCount,
         notes: draft.notes,
       },
@@ -469,6 +486,8 @@ export const portalService = {
       rateCardId: account.rateCardId,
       zoneId: priced.zoneId,
       expectedAreaM2: input.expectedAreaM2,
+      // The kg is the office's to set (16 Nov) — the edit keeps what is stored.
+      expectedWeightKg: priced.expectedWeightKg,
       bagCount: input.bagCount,
       freightItemId,
       // The office's two hook bins stay two; a portal item is always one.

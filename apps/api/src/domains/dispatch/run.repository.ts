@@ -367,6 +367,19 @@ export const runRepository = {
     return result.matchedCount === 1;
   },
 
+  /** What placing a job needs to know about it — or null when there is no such job. */
+  async jobForPlacing(
+    jobId: string,
+  ): Promise<{ jobNumber: number; status: JobStatus; onRun: boolean } | null> {
+    if (!mongoose.isValidObjectId(jobId)) return null;
+    const row = await JobModel.findById(jobId, { jobNumber: 1, status: 1, runId: 1 }).lean<{
+      jobNumber: number;
+      status: JobStatus;
+      runId?: mongoose.Types.ObjectId | null;
+    }>();
+    return row ? { jobNumber: row.jobNumber, status: row.status, onRun: Boolean(row.runId) } : null;
+  },
+
   async removeStop(runId: string, jobId: string): Promise<boolean> {
     if (!mongoose.isValidObjectId(runId) || !mongoose.isValidObjectId(jobId)) return false;
 

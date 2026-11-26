@@ -1,8 +1,8 @@
-import type {
-  FreightItem,
-  FreightItemPricing,
-  FreightItemRole,
-  FreightItemWrite,
+import {
+  type FreightItem,
+  type FreightItemPricing,
+  type FreightItemRole,
+  type FreightItemWrite,
 } from '@plastago/shared';
 import { Types } from 'mongoose';
 import { FreightItemModel } from './freight-item.model.js';
@@ -17,6 +17,15 @@ interface RawFreightItem {
   role?: FreightItemRole | null;
   brandId: Types.ObjectId;
   archived: boolean;
+  xeroAccountCode?: string | null;
+  xeroItemCode?: string | null;
+  xeroWeightItemCode?: string | null;
+}
+
+/** A blank code is no code. */
+function code(value: string | null | undefined): string | null {
+  const trimmed = value?.trim() ?? '';
+  return trimmed === '' ? null : trimmed;
 }
 
 function toFreightItem(row: RawFreightItem): FreightItem {
@@ -27,6 +36,10 @@ function toFreightItem(row: RawFreightItem): FreightItem {
     role: row.role ?? null,
     brandId: String(row.brandId),
     archived: row.archived,
+    xeroAccountCode: row.xeroAccountCode ?? null,
+    xeroItemCode: row.xeroItemCode ?? null,
+    // Only Multi Rate has a separate weight charge to code.
+    xeroWeightItemCode: row.pricing === 'set-price' ? null : (row.xeroWeightItemCode ?? null),
   };
 }
 
@@ -99,6 +112,9 @@ export const freightItemRepository = {
       brandId: new Types.ObjectId(input.brandId),
       archived: false,
       displayOrder: (last?.displayOrder ?? -1) + 1,
+      xeroAccountCode: code(input.xeroAccountCode),
+      xeroItemCode: code(input.xeroItemCode),
+      xeroWeightItemCode: input.pricing === 'set-price' ? null : code(input.xeroWeightItemCode),
     });
     return toFreightItem(created.toObject<RawFreightItem>());
   },
@@ -111,6 +127,16 @@ export const freightItemRepository = {
           name: input.name,
           pricing: input.pricing,
           brandId: new Types.ObjectId(input.brandId),
+          // Left out of the request: unchanged.
+          ...(input.xeroAccountCode !== undefined
+            ? { xeroAccountCode: code(input.xeroAccountCode) }
+            : {}),
+          ...(input.xeroItemCode !== undefined ? { xeroItemCode: code(input.xeroItemCode) } : {}),
+          ...(input.pricing === 'set-price'
+            ? { xeroWeightItemCode: null }
+            : input.xeroWeightItemCode !== undefined
+              ? { xeroWeightItemCode: code(input.xeroWeightItemCode) }
+              : {}),
         },
       },
     );

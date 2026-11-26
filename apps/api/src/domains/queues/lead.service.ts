@@ -383,6 +383,7 @@ export const leadService = {
       receivesCertificates: input.receivesCertificates,
       certificateDelivery: input.certificateDelivery,
       certificateEmails: input.certificateEmails,
+      certificateType: input.certificateType,
     });
 
     /*

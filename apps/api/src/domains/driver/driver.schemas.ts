@@ -14,9 +14,7 @@ import * as z from 'zod';
  * segments in the URL.
  */
 
-export const DateQuerySchema = z
-  .object({ date: IsoDateSchema })
-  .meta({ id: 'DriverDateQuery' });
+export const DateQuerySchema = z.object({ date: IsoDateSchema }).meta({ id: 'DriverDateQuery' });
 
 export const JobIdParamsSchema = z
   .object({ jobId: ObjectIdSchema })

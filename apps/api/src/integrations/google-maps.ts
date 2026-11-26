@@ -110,6 +110,7 @@ interface AddressComponent {
 
 interface PlaceDetailsResponse {
   addressComponents?: AddressComponent[];
+  location?: { latitude?: number; longitude?: number };
 }
 
 /**
@@ -290,6 +291,46 @@ export function createGoogleMapsProvider(): MapsProvider {
       return { ...point, formattedAddress: first.formatted_address ?? '' };
     },
 
+    /**
+     * The driving distance between two points (Matt, 16 Nov — the out-of-area
+     * charge). The same Routes API the optimiser uses, asked only for the
+     * distance, so the call is billed as the basic route it is.
+     */
+    async roadDistanceKm(from, to): Promise<number | null> {
+      try {
+        const response = await fetch(ROUTES_URL, {
+          method: 'POST',
+          signal: AbortSignal.timeout(GEOCODE_TIMEOUT_MS),
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Goog-Api-Key': key,
+            'X-Goog-FieldMask': 'routes.distanceMeters',
+          },
+          body: JSON.stringify({
+            origin: {
+              location: { latLng: { latitude: from.latitude, longitude: from.longitude } },
+            },
+            destination: {
+              location: { latLng: { latitude: to.latitude, longitude: to.longitude } },
+            },
+            travelMode: 'DRIVE',
+            routingPreference: 'TRAFFIC_UNAWARE',
+          }),
+        });
+        if (!response.ok) {
+          const detail = await response.text().catch(() => '');
+          log.warn({ status: response.status, detail }, 'road distance HTTP error');
+          return null;
+        }
+        const body = (await response.json()) as { routes?: { distanceMeters?: number }[] };
+        const metres = body.routes?.[0]?.distanceMeters;
+        return typeof metres === 'number' && metres >= 0 ? metres / 1000 : null;
+      } catch (error) {
+        log.warn({ err: error }, 'road distance request failed');
+        return null;
+      }
+    },
+
     async optimiseStopOrder(stops: readonly RouteStop[]): Promise<string[] | null> {
       /*
        * ── Why the first and last stop are held fixed ────────────────────────
@@ -449,15 +490,32 @@ export function createGoogleMapsProvider(): MapsProvider {
         {
           headers: {
             'X-Goog-Api-Key': key,
-            // The pieces of the address and nothing else — the cheapest tier.
-            'X-Goog-FieldMask': 'addressComponents',
+            /*
+             * The pieces of the address and where it is — both in the
+             * cheapest (Essentials) tier. The point places a zone pin from a
+             * typed address (Matt, 16 Nov); the booking forms ignore it.
+             */
+            'X-Goog-FieldMask': 'addressComponents,location',
           },
         },
         'address lookup',
       );
       if (!body) return null;
 
-      return addressPartsOf(body.addressComponents ?? []);
+      const parts = addressPartsOf(body.addressComponents ?? []);
+      if (!parts) return null;
+
+      const latitude = body.location?.latitude;
+      const longitude = body.location?.longitude;
+      const located =
+        typeof latitude === 'number' &&
+        typeof longitude === 'number' &&
+        isInAustralia({ latitude, longitude });
+      return {
+        ...parts,
+        latitude: located ? latitude : null,
+        longitude: located ? longitude : null,
+      };
     },
   };
 }
@@ -501,7 +559,9 @@ async function placesCall<T>(
  * matched to a serviced suburb, and a half-filled form is worse than leaving
  * what was typed.
  */
-function addressPartsOf(components: readonly AddressComponent[]): AddressParts | null {
+function addressPartsOf(
+  components: readonly AddressComponent[],
+): Omit<AddressParts, 'latitude' | 'longitude'> | null {
   const part = (type: string, form: 'longText' | 'shortText' = 'longText') =>
     components.find((component) => component.types?.includes(type))?.[form]?.trim() ?? '';
 

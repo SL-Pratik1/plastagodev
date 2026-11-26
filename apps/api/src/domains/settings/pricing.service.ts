@@ -37,6 +37,12 @@ export interface QuoteInput {
    * Priced at the call-out fee alone, with a caveat saying so.
    */
   expectedAreaM2: number | null;
+  /**
+   * The kg, where the item is charged per kg (Matt, 16 Nov). Null or left out
+   * when it is not, or before anybody has said — the weight charge is then
+   * left off, and the invoice waits for it.
+   */
+  expectedWeightKg?: number | null;
   bagCount: number;
   /**
    * What is being collected — a freight item's id (Matt, 2 Nov). A set-price
@@ -96,6 +102,33 @@ export const pricingService = {
   },
 
   /**
+   * The switched-on Single Rate items a card does NOT offer in a zone on a date
+   * (23 Nov) — so the booking form can leave them out of its list instead of
+   * refusing them after they are picked.
+   *
+   * Read off the same rate `quote` prices on — the card's row for that date, or
+   * the default card's where the card has none — and the same rule: no price,
+   * or $0.00, is not offered. Nothing is ruled out where no rate covers the
+   * zone at all: every item would be refused there, and `quote` says why on the
+   * suburb. Multi Rate items are never ruled out — the zone's figures price them.
+   */
+  async unofferedItemIds(rateCardId: RateCardId, zoneId: Zone, onDate: string): Promise<string[]> {
+    const rate = await settingsRepository.resolveRate(rateCardId, zoneId, onDate);
+    if (!rate) return [];
+
+    const [items, prices] = await Promise.all([
+      freightItemRepository.list(),
+      settingsRepository.itemPricesOf(rate.zoneRateId),
+    ]);
+    const offered = new Set(
+      prices.filter((price) => moneyToCents(price.price) > 0).map((price) => price.freightItemId),
+    );
+    return items
+      .filter((item) => item.pricing === 'set-price' && !item.archived && !offered.has(item.id))
+      .map((item) => item.id);
+  },
+
+  /**
    * The same computation, with the rates that produced it (M6.2).
    *
    * Used by job creation, which freezes `appliedRate` onto the record. Every
@@ -130,8 +163,13 @@ export const pricingService = {
        * went wrong", and the sentence above never arrived — a supervisor who
        * picked last week saw an outage. When the zone IS priced from today,
        * the date is the problem: a 422 on `readyDate`, which the booking form
-       * and both call-up dialogs put on the date field. A zone with no rate at
-       * all is still a configuration gap and still refused as one.
+       * and both call-up dialogs put on the date field.
+       *
+       * A zone with no rate at all is still refused. Since 20 Nov that is a
+       * normal state — a new zone is created without prices and shows "Needs
+       * prices" until each card has one — so it is said on the SUBURB, where
+       * both booking forms show it, instead of as a 503 that read "a service is
+       * down". The refusal is unchanged; only who can read it.
        */
       const current = await settingsRepository.resolveRate(
         input.rateCardId,
@@ -147,9 +185,12 @@ export const pricingService = {
         ]);
       }
 
-      throw AppError.dependencyUnavailable(
-        `No rate is configured for ${zoneLabel} on ${input.onDate}. The office needs to set one before this can be priced.`,
-      );
+      throw AppError.validation(`No rate is configured for ${zoneLabel} on ${input.onDate}`, [
+        {
+          path: 'placeId',
+          message: `${zoneLabel} has no prices on this rate card yet, so a pickup there cannot be priced. The office sets them under Settings → Pricing → Zones & suburbs.`,
+        },
+      ]);
     }
 
     if (rate.rateCardId !== input.rateCardId) {
@@ -175,6 +216,23 @@ export const pricingService = {
     const setPrice = item.pricing === 'set-price';
 
     /*
+     * ── A Multi Rate item's own figures (Matt, 16 Nov) ────────────────────
+     * "Each Multi Rate Freight Item should have its own Service Charge based
+     * on Zone [and] Weight Charge based on Zone." From the same zone-rate row,
+     * so they are the ones in force on the job's date. An item with none is
+     * priced on the zone's standard figures — exactly as every Multi Rate item
+     * was before, wording included.
+     */
+    const ownRate = setPrice ? null : await settingsRepository.itemRate(rate.zoneRateId, item.id);
+    const multi = ownRate ?? {
+      serviceCharge: rate.serviceCharge,
+      weightChargeKind: rate.weightChargeKind,
+      ratePerM2: rate.ratePerM2,
+      ratePerKg: rate.ratePerKg,
+      fixedWeightCharge: rate.fixedWeightCharge,
+    };
+
+    /*
      * ── The call-out fee, charged once regardless of size ─────────────────
      *
      * ⚠️ Plasterboard only (Matt, 6 Nov). A set-price item — a hook bin, a
@@ -183,7 +241,7 @@ export const pricingService = {
      * charge the 190 plus the 1500."* Only the jobs priced on m² or on a fixed
      * weight charge carry the service fee as well.
      */
-    const serviceCents = setPrice ? 0 : moneyToCents(rate.serviceCharge);
+    const serviceCents = setPrice ? 0 : moneyToCents(multi.serviceCharge);
     if (!setPrice) {
       lines.push({
         code: 'service-fee',
@@ -196,9 +254,12 @@ export const pricingService = {
          * `rateCardLabel` gets two fields below, and it is intended: nothing
          * backfills these, and no endpoint offers to.
          */
-        description: `Service fee — ${rate.zoneLabel}`,
+        // An item with its own price is named, so two items' fees can be told apart.
+        description: ownRate
+          ? `Service fee — ${item.name} — ${rate.zoneLabel}`
+          : `Service fee — ${rate.zoneLabel}`,
         quantity: 1,
-        unitRate: rate.serviceCharge,
+        unitRate: multi.serviceCharge,
         amount: centsToMoney(serviceCents),
       });
     }
@@ -251,40 +312,69 @@ export const pricingService = {
         unitRate: price,
         amount: centsToMoney(weightCents),
       });
-    } else if (rate.weightChargeKind === 'fixed') {
+    } else if (multi.weightChargeKind === 'fixed') {
       // The schema requires the amount on a fixed line; zero is a real
       // arrangement and prints as $0.00 rather than vanishing.
-      const fixed = rate.fixedWeightCharge ?? '0';
+      const fixed = multi.fixedWeightCharge ?? '0';
       weightCents = moneyToCents(fixed);
       weightChargeKind = 'fixed';
       weightCharge = fixed;
       lines.push({
         code: 'weight-charge',
         // What Matt and the Wisdom purchase order both call it.
-        description: 'Weight charge',
+        description: ownRate ? `Weight charge — ${item.name}` : 'Weight charge',
         quantity: 1,
         unitRate: fixed,
         amount: centsToMoney(weightCents),
       });
+    } else if (multi.weightChargeKind === 'per-kg') {
+      /*
+       * Matt, 16 Nov: "By KG — EG Sydney: $220 + $0.16/kg". The kg typed on the
+       * job × the rate, like m² × rate; with no kg yet there is no weight line,
+       * and the invoice waits for it (see `lacksWeight`).
+       */
+      weightChargeKind = 'per-kg';
+      weightCharge = multi.ratePerKg;
+      const kg = input.expectedWeightKg ?? null;
+      if (kg !== null && kg > 0) {
+        weightCents = applyRate(multi.ratePerKg, kg);
+        lines.push({
+          code: 'weight-charge',
+          description: ownRate ? `${item.name} (per kg)` : 'Plasterboard recycling (per kg)',
+          quantity: kg,
+          unitRate: multi.ratePerKg,
+          amount: centsToMoney(weightCents),
+        });
+      }
     } else if (input.expectedAreaM2 !== null && input.expectedAreaM2 > 0) {
       // `applyRate`, not multiplication: $0.16 has to survive at its own
       // precision or a month of jobs drifts.
-      weightCents = applyRate(rate.ratePerM2, input.expectedAreaM2);
+      weightCents = applyRate(multi.ratePerM2, input.expectedAreaM2);
       lines.push({
         code: 'area-charge',
-        description: 'Plasterboard recycling (per m²)',
+        description: ownRate ? `${item.name} (per m²)` : 'Plasterboard recycling (per m²)',
         quantity: input.expectedAreaM2,
-        unitRate: rate.ratePerM2,
+        unitRate: multi.ratePerM2,
         amount: centsToMoney(weightCents),
       });
     }
 
     const areaPriced = weightChargeKind === 'per-m2';
+    const weightPriced = weightChargeKind === 'per-kg';
+    const missingKg =
+      weightPriced &&
+      (input.expectedWeightKg === null ||
+        input.expectedWeightKg === undefined ||
+        input.expectedWeightKg <= 0);
 
     /* ── Recycling bags ────────────────────────────────────────────────── */
     let bagCents = 0;
     if (input.bagCount > 0) {
-      const bagRate = await settingsRepository.findAdditionalService('recycling-bags');
+      // The customer's own card price for bags where it has one (Matt, 16 Nov).
+      const bagRate = await settingsRepository.findAdditionalServiceForCard(
+        'recycling-bags',
+        input.rateCardId,
+      );
       if (bagRate) {
         bagCents = moneyToCents(bagRate.value) * input.bagCount;
         lines.push({
@@ -311,11 +401,15 @@ export const pricingService = {
         subtotalExGst: centsToMoney(subtotalCents),
         gst: centsToMoney(gstCents),
         totalIncGst: centsToMoney(subtotalCents + gstCents),
-        caveat:
-          areaPriced && input.expectedAreaM2 === null
+        caveat: missingKg
+          ? 'This pickup is charged per kg. Enter the kg to see the full price — the invoice waits until it is entered.'
+          : areaPriced && input.expectedAreaM2 === null
             ? 'The area comes from the purchase order, so this shows the call-out fee only. The final invoice will include it.'
-            : 'Estimate on your agreed rates. Additional services raised on site — contamination, extra load time — are quoted and approved separately.',
+            : 'Estimate on your agreed rates. Additional charges raised on site — contamination, extra load time — are quoted and approved separately.',
         areaPriced,
+        weightPriced,
+        // The job's own price. The booking's estimate adds it — see `withAddedLine`.
+        outOfArea: null,
       },
       /*
        * ⚠️ The card that was USED, not the one that was asked for. Where a
@@ -331,8 +425,8 @@ export const pricingService = {
         zoneLabel: rate.zoneLabel,
         scheduleFrom: rate.scheduleFrom,
         // As APPLIED: a set-price item carried no service fee, so the snapshot says $0.
-        serviceCharge: setPrice ? centsToMoney(0) : rate.serviceCharge,
-        ratePerM2: rate.ratePerM2,
+        serviceCharge: setPrice ? centsToMoney(0) : multi.serviceCharge,
+        ratePerM2: multi.ratePerM2,
         weightChargeKind,
         weightCharge,
       },
@@ -345,11 +439,27 @@ export const pricingService = {
    * `percentage` services are computed against a base the caller supplies —
    * a fuel levy is a percentage of the job, not a fixed amount.
    */
+  /**
+   * `jobId` — the job the charge goes on (Matt, 16 Nov: "Additional Charges
+   * need to be on the rate card so they can be different for different
+   * customers"). The card that priced the job, else its customer's card,
+   * decides: its own price wins; without one, the standard price.
+   */
   async priceAdditionalService(
     code: string,
-    options?: { quantity?: number; baseAmount?: Money },
+    /**
+     * `rateCardId` prices on that card before a job exists — the booking's
+     * estimate (25 Nov). Otherwise `jobId` finds the job's card.
+     */
+    options?: { quantity?: number; baseAmount?: Money; jobId?: string; rateCardId?: string | null },
   ): Promise<{ label: string; amountExGst: Money; requiresApproval: boolean }> {
-    const service = await settingsRepository.findAdditionalService(code);
+    const rateCardId =
+      options?.rateCardId !== undefined
+        ? options.rateCardId
+        : options?.jobId
+          ? await settingsRepository.chargeCardForJob(options.jobId)
+          : null;
+    const service = await settingsRepository.findAdditionalServiceForCard(code, rateCardId);
     if (!service) throw AppError.notFound(`No additional service is configured for "${code}"`);
 
     const quantity = options?.quantity ?? 1;
@@ -368,6 +478,23 @@ export const pricingService = {
     };
   },
 };
+
+/**
+ * An estimate with one more line on it, and its totals worked out again — GST
+ * rounded once on the new subtotal, as `quote` does. Used for the out-of-area
+ * charge a booking will add (25 Nov), so the estimate is what the job costs.
+ */
+export function withAddedLine(preview: PricePreview, line: PricePreviewLine): PricePreview {
+  const subtotalCents = moneyToCents(preview.subtotalExGst) + moneyToCents(line.amount);
+  const gstCents = Math.round(subtotalCents / GST_DIVISOR);
+  return {
+    ...preview,
+    lines: [...preview.lines, line],
+    subtotalExGst: centsToMoney(subtotalCents),
+    gst: centsToMoney(gstCents),
+    totalIncGst: centsToMoney(subtotalCents + gstCents),
+  };
+}
 
 function applyPercentage(percentage: Money, base: Money | undefined, code: string): number {
   if (base === undefined) {

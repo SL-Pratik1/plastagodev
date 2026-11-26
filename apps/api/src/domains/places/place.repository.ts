@@ -1,4 +1,4 @@
-import type { LocatedPlaceWrite, Place } from '@plastago/shared';
+import type { LocatedPlaceWrite, Place, PlacePage, PlacePageQuery } from '@plastago/shared';
 import { Types } from 'mongoose';
 import { JobModel } from '../jobs/job.model.js';
 import { ZONES_COLLECTION } from '../settings/settings.model.js';
@@ -131,11 +131,48 @@ export const placeRepository = {
   },
 
   /**
-   * Every suburb, archived included, for the Suburbs admin screen.
-   *
-   * Unpaged on purpose: this is the list of places one business collects from,
-   * and it will be hundreds of rows at most. A page control here would be
-   * scaffolding around a list that fits in a scroll.
+   * One zone's suburbs, a page at a time (20 Nov) — the Zones & suburbs screen.
+   * A pin can add up to 3,000 suburbs in one go, so this no longer assumes the
+   * list fits in a scroll. Matched on the suburb (anywhere in the name) or the
+   * postcode (from the start), sorted by name. Uses the `zone` index; the count
+   * and the page run side by side.
+   */
+  async page(query: PlacePageQuery): Promise<PlacePage> {
+    const match: Record<string, unknown> = { archived: query.status === 'off' };
+    if (query.zoneId !== undefined && Types.ObjectId.isValid(query.zoneId)) {
+      match.zoneId = new Types.ObjectId(query.zoneId);
+    }
+    const term = query.q?.trim() ?? '';
+    if (term !== '') {
+      match.$or = [
+        { suburb: { $regex: escapeRegex(term), $options: 'i' } },
+        { postcode: { $regex: `^${escapeRegex(term)}` } },
+      ];
+    }
+    const [total, rows] = await Promise.all([
+      PlaceModel.countDocuments(match),
+      PlaceModel.aggregate<RawPlace>([
+        { $match: match },
+        { $sort: { suburb: 1, postcode: 1 } },
+        { $skip: (query.page - 1) * query.pageSize },
+        { $limit: query.pageSize },
+        ...WITH_ZONE,
+      ]),
+    ]);
+    return {
+      data: rows.map(toPlace),
+      meta: {
+        page: query.page,
+        pageSize: query.pageSize,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / query.pageSize)),
+      },
+    };
+  },
+
+  /**
+   * Every suburb, archived included, in one list — for any caller that still
+   * wants them all at once. The Zones & suburbs screen pages instead.
    */
   async list(): Promise<Place[]> {
     const rows = await PlaceModel.aggregate<RawPlace>([

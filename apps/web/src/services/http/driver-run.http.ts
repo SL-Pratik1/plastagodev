@@ -21,6 +21,7 @@ import {
   type DriverJob,
   type DriverPhoto,
   type FutileReport,
+  type LocationPing,
   type Unarrive,
   type RunStop,
   type PreStartSubmission,
@@ -606,5 +607,13 @@ export function createHttpDriverRunService(api: ApiClient): DriverRunService {
     /* ── M8.6 · W102 · the office ↔ driver thread ─────────────────────────── */
 
     sendMessage: (jobId: string, body: string) => queue(`/jobs/${jobId}/messages`, { body }),
+
+    /* ── Live location (25 Nov) — direct, never queued ────────────────────── */
+
+    sendLocation: async (ping: LocationPing) => {
+      await viaService(() =>
+        api.request(`${base}/location`, { method: 'POST', body: ping, schema: z.null() }),
+      );
+    },
   };
 }

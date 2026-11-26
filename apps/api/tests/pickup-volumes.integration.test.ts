@@ -54,6 +54,8 @@ const NEWCASTLE = new mongoose.Types.ObjectId();
 const CLARENDON = new mongoose.Types.ObjectId();
 const DOMAINE = new mongoose.Types.ObjectId();
 const OTHER = new mongoose.Types.ObjectId();
+const BAGGED = new mongoose.Types.ObjectId();
+const HOOK_BIN = new mongoose.Types.ObjectId();
 
 let jobNumber = 61_000;
 
@@ -66,6 +68,7 @@ function pickup(overrides: Record<string, unknown> = {}) {
     status: 'completed',
     accountId: CLARENDON,
     accountName: 'Clarendon Homes (NSW) Pty Ltd',
+    freightItemId: BAGGED,
     zoneId: SYDNEY,
     poNumber: `2991${String(jobNumber)}/097`,
     addressLine: 'Lot 143 (#8) Chestnut Close',
@@ -78,7 +81,14 @@ function pickup(overrides: Record<string, unknown> = {}) {
   };
 }
 
-const AUGUST = { from: '2026-08-01', to: '2026-08-31', suburb: null, zoneId: null, driverId: null };
+const AUGUST = {
+  from: '2026-08-01',
+  to: '2026-08-31',
+  freightItemIds: [] as string[],
+  suburb: null,
+  zoneId: null,
+  driverId: null,
+};
 
 describe('the Pickup Volumes report', () => {
   it('counts a pickup by the SYDNEY day it happened on', async ({ skip }) => {
@@ -116,6 +126,30 @@ describe('the Pickup Volumes report', () => {
       new Set(['Clarendon Homes (NSW) Pty Ltd', 'Domaine Homes (NSW) Pty Ltd']),
     );
     expect(two.totalJobs).toBe(2);
+    expect(all.totalJobs).toBe(3);
+  });
+
+  it('narrows to the freight items chosen, and none means every item (16 Nov)', async ({
+    skip,
+  }) => {
+    if (!reachable) skip();
+    await JobModel.collection.insertMany([
+      pickup(),
+      pickup({ freightItemId: HOOK_BIN, recoveredWeightKg: 1200 }),
+      pickup({ freightItemId: HOOK_BIN, recoveredWeightKg: 800 }),
+    ]);
+
+    const bins = await reportRepository.pickupVolumes({
+      ...AUGUST,
+      accountIds: [],
+      freightItemIds: [HOOK_BIN.toHexString()],
+    });
+    const all = await reportRepository.pickupVolumes({ ...AUGUST, accountIds: [] });
+
+    expect(bins.totalJobs).toBe(2);
+    // The charts and totals narrow with the table.
+    expect(bins.totalWeightKg).toBe(2000);
+    expect(bins.byZone.reduce((sum, zone) => sum + zone.weightKg, 0)).toBe(2000);
     expect(all.totalJobs).toBe(3);
   });
 
@@ -218,6 +252,26 @@ describe('the report’s address', () => {
       accountIds: `${a}, ${b},${a},`,
     });
     expect(parsed.accountIds).toEqual([a, b]);
+  });
+
+  it('takes freight items the same way, and none means every item (16 Nov)', () => {
+    const [a, b] = [id(), id()];
+    const parsed = PickupVolumeQuerySchema.parse({
+      from: '2026-08-01',
+      to: '2026-08-31',
+      freightItemIds: `${a},${b}, ${a}`,
+    });
+    expect(parsed.freightItemIds).toEqual([a, b]);
+    expect(
+      PickupVolumeQuerySchema.parse({ from: '2026-08-01', to: '2026-08-31' }).freightItemIds,
+    ).toEqual([]);
+    expect(
+      PickupVolumeQuerySchema.safeParse({
+        from: '2026-08-01',
+        to: '2026-08-31',
+        freightItemIds: 'hook-bin',
+      }).success,
+    ).toBe(false);
   });
 
   it('means every customer when none is given', () => {

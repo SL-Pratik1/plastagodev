@@ -215,7 +215,9 @@ export async function migrateSettingsIds(): Promise<SettingsIdMigrationResult> {
 
   /* ── 4. Extra services: the slug becomes their `code` ───────────────────── */
 
-  const legacyServices = await services.find<{ _id: string } & Record<string, unknown>>(STRING_ID).toArray();
+  const legacyServices = await services
+    .find<{ _id: string } & Record<string, unknown>>(STRING_ID)
+    .toArray();
   for (const old of legacyServices) {
     const already = await services.findOne({ _id: { $type: 'objectId' }, code: old._id } as Record<
       string,

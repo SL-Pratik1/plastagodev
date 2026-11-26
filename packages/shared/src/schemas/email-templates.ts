@@ -28,12 +28,15 @@ export const EMAIL_TEMPLATE_KEYS = [
   'job-completed',
   'pickup-reminder',
   'job-futile',
+  'contamination-charge',
+  'extra-bags-charge',
   'job-cancelled',
   'job-moved',
   'job-message-to-customer',
   'invoice',
   'certificate',
   'po-request',
+  'monthly-pickup-report',
   // The office
   'job-message-to-office',
   'support-ticket',
@@ -109,6 +112,27 @@ export const EmailTemplateSchema = z
     edited: z.boolean(),
     updatedAt: z.string().nullable(),
     updatedBy: z.string().nullable(),
+    /**
+     * Whether a copy of each one sent is kept in the Sent Items of the
+     * mailbox it goes out from (Matt, 16 Nov: "a toggle switch for each email
+     * notification as to whether to keep a copy of the sent email").
+     */
+    keepCopy: z.boolean(),
+    /** What it is when nobody has switched it — the invoice and PO request keep one. */
+    keepCopyDefault: z.boolean(),
+    /**
+     * Cannot be switched on: the email carries a one-time sign-in code or link,
+     * and a copy in a shared mailbox would let anybody who reads it use it.
+     * Also true for the footer, which is not an email of its own.
+     */
+    keepCopyLocked: z.boolean(),
+    /**
+     * Sent at all (Matt, 16 Nov: "turn notifications on and off"). Off: nothing
+     * goes out, and each one is logged as skipped.
+     */
+    enabled: z.boolean(),
+    /** Cannot be switched off: the sign-in and access emails, and the footer. */
+    enabledLocked: z.boolean(),
   })
   .meta({ id: 'EmailTemplate' });
 
@@ -127,6 +151,20 @@ export const EmailTemplateWriteSchema = z
   .meta({ id: 'EmailTemplateWrite' });
 
 export type EmailTemplateWrite = z.infer<typeof EmailTemplateWriteSchema>;
+
+/** The "Keep a copy" switch on one email (Matt, 16 Nov). */
+export const EmailKeepCopyWriteSchema = z
+  .object({ keepCopy: z.boolean({ error: 'Say whether to keep a copy' }) })
+  .meta({ id: 'EmailKeepCopyWrite' });
+
+export type EmailKeepCopyWrite = z.infer<typeof EmailKeepCopyWriteSchema>;
+
+/** The On/Off switch on one email (Matt, 16 Nov). */
+export const EmailEnabledWriteSchema = z
+  .object({ enabled: z.boolean({ error: 'Say whether to send this email' }) })
+  .meta({ id: 'EmailEnabledWrite' });
+
+export type EmailEnabledWrite = z.infer<typeof EmailEnabledWriteSchema>;
 
 /** An email as it would be sent, filled in with sample details. */
 export const EmailPreviewSchema = z

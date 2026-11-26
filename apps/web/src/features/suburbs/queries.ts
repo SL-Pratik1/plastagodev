@@ -1,5 +1,11 @@
-import type { Place, PlaceWrite, ZonePinApply, ZonePinPreviewRequest } from '@plastago/shared';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type {
+  Place,
+  PlacePageQuery,
+  PlaceWrite,
+  ZonePinApply,
+  ZonePinPreviewRequest,
+} from '@plastago/shared';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { queryKeys } from '@/lib/query-keys';
 import { useServices } from '@/services/services-context';
 
@@ -14,17 +20,16 @@ import { useServices } from '@/services/services-context';
  */
 
 /**
- * Every suburb, archived included.
- *
- * Unpaged on purpose: this is the list of places one business collects from,
- * and it will be hundreds of rows at most. A page control here would be
- * scaffolding around a list that fits in a scroll.
+ * One zone's suburbs, a page at a time (20 Nov). The previous page stays on
+ * screen while the next loads, so searching and paging never flash empty.
  */
-export function useSuburbList() {
+export function useSuburbPage(query: PlacePageQuery, enabled = true) {
   const { suburbs } = useServices();
   return useQuery({
-    queryKey: queryKeys.suburbs.list(),
-    queryFn: () => suburbs.list(),
+    queryKey: queryKeys.suburbs.page(query),
+    queryFn: () => suburbs.page(query),
+    placeholderData: keepPreviousData,
+    enabled,
   });
 }
 

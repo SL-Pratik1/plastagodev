@@ -1,4 +1,4 @@
-import { PricePreviewSchema } from '@plastago/shared';
+import { PricePreviewSchema, ZoneRateInputSchema } from '@plastago/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZONE, createFakeSettingsRepository } from './helpers/fake-settings.js';
 import { FREIGHT } from './helpers/fake-freight-items.js';
@@ -213,11 +213,12 @@ describe('quoting a job', () => {
   });
 
   /*
-   * A zone with no rate anywhere is a configuration gap, not a user error.
-   * Refusing beats guessing: a job priced at zero is one that gets collected and
-   * never invoiced.
+   * A zone with no rate anywhere is refused. Refusing beats guessing: a job
+   * priced at zero is one that gets collected and never invoiced. Since 20 Nov
+   * a new zone starts unpriced, so the refusal is said on the suburb — where
+   * both booking forms show it — rather than as a 503 "service down".
    */
-  it('refuses to guess when a zone has no rate at all', async () => {
+  it('refuses to guess when a zone has no rate at all, and says so on the suburb', async () => {
     repo.unprice(ZONE.newcastle);
 
     await expect(
@@ -230,7 +231,10 @@ describe('quoting a job', () => {
         bagCount: 0,
         onDate: PRICED_ON,
       }),
-    ).rejects.toMatchObject({ status: 503 });
+    ).rejects.toMatchObject({
+      status: 422,
+      issues: [{ path: 'placeId', message: expect.stringContaining('has no prices') as string }],
+    });
   });
 
   /*
@@ -333,5 +337,69 @@ describe('pricing an additional service', () => {
     await expect(pricingService.priceAdditionalService('made-up')).rejects.toMatchObject({
       status: 404,
     });
+  });
+});
+
+/*
+ * The booking form's item list (23 Nov): a Single Rate item the customer's card
+ * has no price for in the zone is left out, so it cannot be picked and refused.
+ * The rule must be the one `quote` refuses on — or the list and the estimate
+ * would disagree about what can be booked.
+ */
+describe('the items a booking leaves out', () => {
+  const standard = () =>
+    repo.repository.createRateCard({
+      label: 'Standard',
+      effectiveFrom: '2026-04-01',
+      zones: [
+        ZoneRateInputSchema.parse({
+          zoneId: ZONE.sydney,
+          serviceCharge: '220.00',
+          ratePerM2: '0.16',
+          itemPrices: [
+            { freightItemId: FREIGHT.hookBin10, price: '1500.00' },
+            // Matt: "if they're on the rate card as $0.00, then that's not an option".
+            { freightItemId: FREIGHT.hookBin5, price: '0.00' },
+          ],
+        }),
+      ],
+    });
+
+  it('leaves out only the Single Rate items with no price there — never a Multi Rate one', async () => {
+    const card = await standard();
+    const left = await pricingService.unofferedItemIds(card, ZONE.sydney, PRICED_ON);
+
+    expect([...left].sort()).toEqual([FREIGHT.hookBin5, FREIGHT.hookBin15].sort());
+    expect(left).not.toContain(FREIGHT.hookBin10);
+    expect(left).not.toContain(FREIGHT.bagged);
+    expect(left).not.toContain(FREIGHT.handLoad);
+  });
+
+  it('agrees with the quote: what it leaves out is exactly what the quote refuses', async () => {
+    const card = await standard();
+    const draft = {
+      rateCardId: card,
+      zoneId: ZONE.sydney,
+      expectedAreaM2: null,
+      bagCount: 0,
+      itemQuantity: 1,
+      onDate: PRICED_ON,
+    };
+
+    await expect(
+      pricingService.quote({ ...draft, freightItemId: FREIGHT.hookBin10 }),
+    ).resolves.toMatchObject({ subtotalExGst: '1500.00' });
+    for (const left of await pricingService.unofferedItemIds(card, ZONE.sydney, PRICED_ON)) {
+      await expect(pricingService.quote({ ...draft, freightItemId: left })).rejects.toMatchObject({
+        status: 422,
+      });
+    }
+  });
+
+  it('rules nothing out where no rate covers the zone — the estimate explains that instead', async () => {
+    const card = await standard();
+    repo.unprice(ZONE.newcastle);
+
+    expect(await pricingService.unofferedItemIds(card, ZONE.newcastle, PRICED_ON)).toEqual([]);
   });
 });

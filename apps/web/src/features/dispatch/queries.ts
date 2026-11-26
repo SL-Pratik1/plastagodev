@@ -51,6 +51,22 @@ export function useMapPins(date: string) {
   });
 }
 
+/**
+ * The live driver map (25 Nov). Re-read every 15 seconds — phones send every
+ * 30, so a new position shows within about half a ping. Paused while the tab
+ * is hidden, like every live view.
+ */
+export function useLiveDrivers() {
+  const { dispatch } = useServices();
+  return useQuery({
+    queryKey: queryKeys.dispatch.liveDrivers(),
+    queryFn: () => dispatch.liveDrivers(),
+    placeholderData: (previous) => previous,
+    refetchInterval: 15_000,
+    refetchOnWindowFocus: true,
+  });
+}
+
 export function useDrivers() {
   const { dispatch } = useServices();
   return useQuery({

@@ -1,7 +1,9 @@
 import {
   CERTIFICATE_SCOPES,
   CERTIFICATE_STATES,
+  CERTIFICATE_TYPES,
   CERTIFICATE_WEIGHT_BASES,
+  CERTIFICATE_WEIGHING_METHODS,
 } from '@plastago/shared';
 import { Schema, model } from 'mongoose';
 
@@ -107,6 +109,14 @@ const certificateSchema = new Schema(
      */
     kgDiverted: { type: Number, required: true, min: 0, default: 0 },
 
+    /**
+     * Which of the two certificates this is (Matt, 16 Nov: "m² & kg / kg
+     * only") — the customer's choice, or kg only when a pickup it covers has no
+     * m² (24 Nov); frozen at preparation like the figures. A row from before
+     * reads as `m2-and-kg`, which is what it printed.
+     */
+    certificateType: { type: String, enum: CERTIFICATE_TYPES, default: 'm2-and-kg' },
+
     /* ── The audit trail, frozen with the figures ─────────────────────── */
 
     /**
@@ -122,6 +132,12 @@ const certificateSchema = new Schema(
       required: true,
       enum: CERTIFICATE_WEIGHT_BASES,
       default: 'weighed',
+    },
+    /** Crane scale, weighbridge, or both (Matt, 16 Nov) — frozen with the figures. */
+    weighingMethod: {
+      type: String,
+      enum: CERTIFICATE_WEIGHING_METHODS,
+      default: 'crane-scale',
     },
 
     /**

@@ -1,3 +1,4 @@
+import type { InvoiceChargeAdd, InvoiceLineChange, InvoiceLineRemove } from '@plastago/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { queryKeys } from '@/lib/query-keys';
 import { useServices } from '@/services/services-context';
@@ -89,6 +90,32 @@ export function useRetryXero() {
 export function useResendInvoice() {
   const { invoices } = useServices();
   return useInvoiceMutation((id: string) => invoices.resend(id));
+}
+
+/* ── Changing an unsent invoice (Matt, 16 Nov) ───────────────────────────── */
+
+/** Every one refreshes the invoice, its job and the queues — a change to money. */
+export function useChangeInvoiceLine() {
+  const { invoices } = useServices();
+  return useInvoiceMutation(
+    ({ id, lineId, input }: { id: string; lineId: string; input: InvoiceLineChange }) =>
+      invoices.changeLine(id, lineId, input),
+  );
+}
+
+export function useAddInvoiceCharge() {
+  const { invoices } = useServices();
+  return useInvoiceMutation(({ id, input }: { id: string; input: InvoiceChargeAdd }) =>
+    invoices.addCharge(id, input),
+  );
+}
+
+export function useRemoveInvoiceLine() {
+  const { invoices } = useServices();
+  return useInvoiceMutation(
+    ({ id, lineId, input }: { id: string; lineId: string; input: InvoiceLineRemove }) =>
+      invoices.removeLine(id, lineId, input),
+  );
 }
 
 /**

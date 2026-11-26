@@ -62,11 +62,11 @@ export const freightItemService = {
     await assertTradingBrand(input.brandId);
 
     if (item.role !== null && input.pricing !== 'plasterboard-rate') {
-      throw AppError.validation(`${item.name} is always priced at the plasterboard rate`, [
+      throw AppError.validation(`${item.name} is always Multi Rate`, [
         {
           path: 'pricing',
           message:
-            'The portal books this item from the m² and bags a customer enters, so it cannot have a set price',
+            'The portal books this item from the m² and bags a customer enters, so it cannot be Single Rate',
         },
       ]);
     }

@@ -120,8 +120,100 @@ export const InvoiceLineSchema = z
     amount: MoneySchema,
     /** Set on the additional-charges invoice, so the driver's evidence is traceable. */
     raisedBy: z.string().nullable(),
+    /**
+     * A charge added on this invoice by hand (Matt, 16 Nov), which may be taken
+     * off again. Every other line came from the job, and is only re-priced —
+     * removing one would leave its charge looking unbilled.
+     */
+    removable: z.boolean().default(false),
   })
   .meta({ id: 'InvoiceLine' });
+
+/* ── Changing an unsent invoice (Matt, 16 Nov) ───────────────────────────── */
+
+export const INVOICE_CHANGE_ACTIONS = ['line-changed', 'charge-added', 'line-removed'] as const;
+export const InvoiceChangeActionSchema = z
+  .enum(INVOICE_CHANGE_ACTIONS)
+  .meta({ id: 'InvoiceChangeAction' });
+export type InvoiceChangeAction = z.infer<typeof InvoiceChangeActionSchema>;
+
+const InvoiceLineFiguresSchema = z.object({
+  quantity: z.number(),
+  unitRate: MoneySchema,
+  amount: MoneySchema,
+});
+
+/**
+ * One change somebody made to an invoice's lines before it was sent: what,
+ * from what to what, why, who and when. Kept for good — the answer to "why is
+ * this invoice $20 less than the job?".
+ */
+export const InvoiceChangeSchema = z
+  .object({
+    id: ObjectIdSchema,
+    action: InvoiceChangeActionSchema,
+    description: z.string(),
+    before: InvoiceLineFiguresSchema.nullable(),
+    after: InvoiceLineFiguresSchema.nullable(),
+    reason: z.string(),
+    by: z.string(),
+    at: IsoDateTimeSchema,
+  })
+  .meta({ id: 'InvoiceChange' });
+export type InvoiceChange = z.infer<typeof InvoiceChangeSchema>;
+
+/** Why — required on every change, and kept with it. */
+const ChangeReasonSchema = z
+  .string()
+  .trim()
+  .min(3, 'Say why — it is kept with the change')
+  .max(300, 'Keep the reason under 300 characters');
+
+/** A price, at a rate's precision: "220.00", "0.1625". */
+const LinePriceSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{1,7}(\.\d{1,4})?$/, 'Enter a price, e.g. 220.00 or 0.1625');
+
+/** A new quantity and price for one line. */
+export const InvoiceLineChangeSchema = z
+  .object({
+    quantity: z
+      .number({ error: 'Enter a quantity' })
+      .positive('More than 0')
+      .max(100_000, 'Check the quantity')
+      .refine((value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6, {
+        message: 'At most two decimals',
+      }),
+    unitRate: LinePriceSchema,
+    reason: ChangeReasonSchema,
+  })
+  .meta({ id: 'InvoiceLineChange' });
+export type InvoiceLineChange = z.infer<typeof InvoiceLineChangeSchema>;
+
+/**
+ * A charge from the price list, added to an invoice. `unitRate` null: this
+ * customer's own price — their rate card's, else the standard.
+ */
+export const InvoiceChargeAddSchema = z
+  .object({
+    code: z.string().trim().min(1, 'Choose a charge').max(40),
+    quantity: z
+      .number({ error: 'How many?' })
+      .int('A whole number')
+      .min(1, 'At least one')
+      .max(999, 'That is too many'),
+    unitRate: LinePriceSchema.nullable().default(null),
+    reason: ChangeReasonSchema,
+  })
+  .meta({ id: 'InvoiceChargeAdd' });
+export type InvoiceChargeAdd = z.infer<typeof InvoiceChargeAddSchema>;
+
+/** Taking a hand-added charge off again. */
+export const InvoiceLineRemoveSchema = z
+  .object({ reason: ChangeReasonSchema })
+  .meta({ id: 'InvoiceLineRemove' });
+export type InvoiceLineRemove = z.infer<typeof InvoiceLineRemoveSchema>;
 
 /**
  * I1 Xero — scoped honestly as "2-way": invoices and contacts out, payment
@@ -143,6 +235,28 @@ export const XERO_SYNC_LABELS: Record<XeroSyncState, string> = {
   failed: 'Xero push failed',
   unknown: 'Unknown',
 };
+
+/**
+ * What an invoice becomes in Xero (25 Nov): a Draft the accountant approves
+ * there, or Approved — straight into the books. Xero's own word for Approved
+ * is `AUTHORISED`.
+ */
+export const XERO_INVOICE_STATUSES = ['DRAFT', 'AUTHORISED'] as const;
+export const XeroInvoiceStatusSchema = z
+  .enum(XERO_INVOICE_STATUSES)
+  .meta({ id: 'XeroInvoiceStatus' });
+export type XeroInvoiceStatus = z.infer<typeof XeroInvoiceStatusSchema>;
+
+export const XERO_INVOICE_STATUS_LABELS: Record<XeroInvoiceStatus, string> = {
+  DRAFT: 'Draft',
+  AUTHORISED: 'Approved',
+};
+
+/** The Super Admin's choice on the Xero page: "Send invoices as: Draft / Approved". */
+export const XeroInvoiceSettingSchema = z
+  .object({ invoiceStatus: XeroInvoiceStatusSchema })
+  .meta({ id: 'XeroInvoiceSetting' });
+export type XeroInvoiceSetting = z.infer<typeof XeroInvoiceSettingSchema>;
 
 /**
  * One attempt to email an invoice (21 Oct).
@@ -193,11 +307,28 @@ export const InvoiceSchema = InvoiceListItemSchema.extend({
   xeroState: XeroSyncStateSchema,
   xeroLastSyncAt: IsoDateTimeSchema.nullable(),
   xeroMessage: z.string().nullable(),
+  /**
+   * What it went into Xero as, the last time it went (25 Nov). Null until it
+   * has. Office only — always null for a customer.
+   */
+  xeroSentAs: XeroInvoiceStatusSchema.nullable().default(null),
+  /**
+   * Why it went as Draft although the setting says Approved — a line with no
+   * Xero account code. Null whenever it went as the setting said.
+   */
+  xeroSentAsReason: z.string().nullable().default(null),
   /** Bank details and terms printed on the PDF, from the brand (M7.5). */
   paymentTermsDays: z.number().int().nonnegative(),
   notes: z.string(),
   /** Every attempt to email it, newest first. See `InvoiceEmailSchema`. */
   emails: z.array(InvoiceEmailSchema).default([]),
+  /**
+   * Its lines may still be changed (Matt, 16 Nov): it has not been sent — so
+   * it is with neither the customer nor Xero. Always false for a customer.
+   */
+  editable: z.boolean().default(false),
+  /** Every change made to its lines, newest first. Office only. */
+  changes: z.array(InvoiceChangeSchema).default([]),
 }).meta({ id: 'Invoice' });
 
 export type InvoiceLine = z.infer<typeof InvoiceLineSchema>;

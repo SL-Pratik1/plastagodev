@@ -3,6 +3,7 @@ import rateLimit from 'express-rate-limit';
 import { asyncHandler } from '../../lib/async-handler.js';
 import { AppError } from '../../lib/app-error.js';
 import {
+  PlacePageQuerySchema,
   PlaceWriteSchema,
   ROLES,
   ZonePinApplySchema,
@@ -93,6 +94,14 @@ const PLACE_ADMIN = requireRole('super-admin', 'operations');
 
 /** The whole table, archived rows included. `GET /places` above is the picker. */
 placeRouter.get('/places/all', PLACE_ADMIN, asyncHandler(placeController.list));
+
+/** One zone's suburbs, a page at a time (20 Nov). */
+placeRouter.get(
+  '/places/page',
+  PLACE_ADMIN,
+  validate({ query: PlacePageQuerySchema }),
+  asyncHandler(placeController.page),
+);
 
 /*
  * A zone from a pin and a radius (Matt, 6 Nov). Registered BEFORE

@@ -16,6 +16,7 @@ import {
   type PricePreview,
   type RateCardId,
   type Role,
+  type UnofferedItems,
 } from '@plastago/shared';
 import { env } from '../../config/env.js';
 import { AppError } from '../../lib/app-error.js';
@@ -26,6 +27,8 @@ import { assertPlausibleReadyDate } from '../../lib/ready-date.js';
 import { logger } from '../../lib/logger.js';
 import { withTransaction } from '../../lib/transaction.js';
 import { formatDay, jobNotices } from '../notifications/job-notices.service.js';
+import { photoLinkService } from '../photo-links/photo-link.service.js';
+import { outOfAreaFor, type OutOfAreaAnswer } from './out-of-area.js';
 import { driverNotices } from '../notifications/driver-notices.service.js';
 import { notificationService } from '../notifications/notification.service.js';
 import { accountRepository } from '../accounts/account.repository.js';
@@ -38,12 +41,13 @@ import {
   purchaseOrderRepository,
   type BookablePurchaseOrder,
 } from '../queues/purchase-order.repository.js';
-import { pricingService } from '../settings/pricing.service.js';
+import { pricingService, withAddedLine } from '../settings/pricing.service.js';
 import { settingsRepository } from '../settings/settings.repository.js';
 import { invoiceService } from '../invoices/invoice.service.js';
 import {
   areaStateOf,
   setExpectedArea,
+  setExpectedWeight,
   setItemQuantity,
   writeQuotedCharges,
   jobRepository,
@@ -267,6 +271,32 @@ export const jobService = {
   },
 
   /**
+   * The items the booking form leaves out for this account, suburb and date
+   * (23 Nov): Single Rate items the account's rate card has no price for in
+   * the suburb's zone. The account is resolved through the caller's scope,
+   * exactly as a booking is, and the suburb must be one that is serviced.
+   */
+  async unofferedItems(
+    query: { accountId: string; placeId: string; readyDate: string },
+    caller: Caller,
+  ): Promise<UnofferedItems> {
+    const scope = scopeFor(caller);
+    const account = await accountRepository.findById(query.accountId, {
+      accountId: scope.accountId,
+    });
+    if (!account) throw AppError.notFound('No such account');
+    const place = await placeService.require(query.placeId);
+
+    return {
+      freightItemIds: await pricingService.unofferedItemIds(
+        account.rateCardId,
+        place.zoneId,
+        query.readyDate,
+      ),
+    };
+  },
+
+  /**
    * M2.1 / M6.9 — the estimate shown BEFORE saving.
    *
    * Runs the same `pricingService.quote` the create below runs, on purpose: if
@@ -277,10 +307,11 @@ export const jobService = {
     const { account, place, purchaseOrder } = await resolveDraft(draft, caller);
     const quantities = quantitiesFor(draft, purchaseOrder);
 
-    return pricingService.quote({
+    const quote = await pricingService.quote({
       rateCardId: account.rateCardId,
       zoneId: place.zoneId,
       expectedAreaM2: quantities.expectedAreaM2,
+      expectedWeightKg: draft.expectedWeightKg ?? null,
       bagCount: quantities.bagCount,
       freightItemId: draft.freightItemId,
       itemQuantity: draft.itemQuantity,
@@ -288,6 +319,25 @@ export const jobService = {
       // office reads out cannot differ from the job that gets saved.
       onDate: draft.readyDate,
     });
+
+    // Out of area (25 Nov): the charge booking will add, shown before it is made.
+    const outOfArea = await estimateOutOfArea(draft, place, account.rateCardId);
+    if (outOfArea?.kind !== 'outside') return { ...quote, outOfArea };
+    return {
+      ...withAddedLine(quote, {
+        code: OUT_OF_AREA_CODE,
+        description: outOfArea.description,
+        quantity: outOfArea.km,
+        unitRate: centsToMoney(Math.round(moneyToCents(outOfArea.amountExGst) / outOfArea.km)),
+        amount: outOfArea.amountExGst,
+      }),
+      outOfArea: {
+        kind: 'outside',
+        km: outOfArea.km,
+        zoneLabel: outOfArea.zoneLabel,
+        amountExGst: outOfArea.amountExGst,
+      },
+    };
   },
 
   /**
@@ -350,6 +400,7 @@ export const jobService = {
         // The same two bins are still on site to collect (6 Nov).
         itemQuantity: original.itemQuantity,
         expectedAreaM2: original.expectedAreaM2 ?? 0,
+        expectedWeightKg: original.expectedWeightKg ?? null,
         bagCount: original.bagCount,
         notes: original.notes,
       },
@@ -419,6 +470,7 @@ export const jobService = {
       rateCardId,
       zoneId: job.zoneId,
       expectedAreaM2: job.expectedAreaM2,
+      expectedWeightKg: job.expectedWeightKg,
       bagCount: job.bagCount,
       freightItemId: job.freightItemId,
       itemQuantity: job.itemQuantity,
@@ -444,6 +496,44 @@ export const jobService = {
     }
 
     return { jobNumber: job.jobNumber, previous: job.totalExGst, next: preview.subtotalExGst };
+  },
+
+  /**
+   * The job's public link (Matt, 16 Nov: "Show public job link in job card").
+   * Made on first use and the same every time after — the link the invoice
+   * prints — so copying it twice never hands out two different links.
+   */
+  async publicLink(id: string, caller: Caller): Promise<{ url: string }> {
+    const job = await jobRepository.findSummary(id, scopeFor(caller));
+    if (!job) throw AppError.notFound('No such job');
+    return { url: await photoLinkService.urlForJob(id) };
+  },
+
+  /**
+   * Email an approved contamination or extra-bags charge to the customer
+   * again (Matt, 16 Nov: "an option to resend … additional charge job
+   * notifications"). The office only — it is about money.
+   */
+  async resendChargeEmail(
+    id: string,
+    chargeId: string,
+    caller: Caller,
+  ): Promise<{ sent: boolean; to: string | null; detail: string | null }> {
+    if (!seesPricing(caller)) throw AppError.forbidden('Only the office can resend a charge email');
+    const job = await jobRepository.findSummary(id, scopeFor(caller));
+    if (!job) throw AppError.notFound('No such job');
+
+    const result = await jobNotices.resendChargeEmail(id, chargeId);
+    if (!result) {
+      throw AppError.conflict(
+        'Only an approved contamination or extra-bags charge has an email to send',
+      );
+    }
+    return {
+      sent: result.outcome === 'sent',
+      to: result.toMasked,
+      detail: result.outcome === 'sent' ? null : (result.detail ?? 'It could not be sent'),
+    };
   },
 
   /**
@@ -530,6 +620,72 @@ export const jobService = {
    * sent never moves — and on a cancelled job. Nothing is invoiced from here:
    * unlike a missing m², a quantity is never what holds an invoice back.
    */
+  /**
+   * "Set kg" on the office job page (Matt, 16 Nov) — for a job charged per kg,
+   * exactly as "Set m²" is for one charged per m²: re-priced on the card that
+   * priced it, and a completed job held for its kg is invoiced there and then.
+   * Refused once the job is on an invoice.
+   */
+  async setWeight(id: string, expectedWeightKg: number, caller: Caller): Promise<JobAreaResult> {
+    if (!seesPricing(caller)) {
+      throw AppError.forbidden("Only the office can set a job's kg — it changes the price");
+    }
+
+    const job = await jobRepository.findSummary(id, scopeFor(caller));
+    const state = await areaStateOf(id);
+    if (!job || !state) throw AppError.notFound('No such job');
+
+    if (state.status === 'cancelled') {
+      throw AppError.conflict('That job is cancelled, so its kg no longer matters');
+    }
+    if (state.invoiceStatus !== 'not-invoiced') {
+      throw AppError.conflict(
+        `Job #${String(job.jobNumber)} is already on an invoice, so its kg can't change now`,
+      );
+    }
+
+    if (!(await setExpectedWeight(id, expectedWeightKg))) {
+      throw AppError.conflict(
+        `Job #${String(job.jobNumber)} was invoiced or cancelled a moment ago — reload it`,
+      );
+    }
+
+    await jobRepository.appendEvent({
+      jobId: id,
+      label: 'kg set',
+      actor: caller.name,
+      status: null,
+      detail:
+        state.expectedWeightKg === null
+          ? `${String(expectedWeightKg)} kg`
+          : `${String(state.expectedWeightKg)} → ${String(expectedWeightKg)} kg`,
+    });
+
+    const rateCardId =
+      state.rateCardId ??
+      (await accountRepository.findById(job.accountId, { accountId: null }))?.rateCardId ??
+      null;
+    const repriced =
+      rateCardId === null
+        ? null
+        : await jobService.reprice(id, rateCardId, {
+            actor: caller.name,
+            reason: `kg set to ${String(expectedWeightKg)}`,
+          });
+
+    // A completed job held for its kg goes out now — see `invoiceCompletedJob`.
+    const invoice =
+      state.status === 'completed'
+        ? await invoiceService.invoiceCompletedJob(id)
+        : { invoiced: [], held: [] };
+
+    return {
+      totalExGst: repriced?.next ?? job.totalExGst,
+      invoiced: invoice.invoiced,
+      held: invoice.held,
+    };
+  },
+
   async setQuantity(id: string, itemQuantity: number, caller: Caller): Promise<JobAreaResult> {
     if (!seesPricing(caller)) {
       throw AppError.forbidden(
@@ -581,6 +737,7 @@ export const jobService = {
         rateCardId,
         zoneId: inputs.zoneId,
         expectedAreaM2: inputs.expectedAreaM2,
+        expectedWeightKg: inputs.expectedWeightKg,
         bagCount: inputs.bagCount,
         freightItemId: inputs.freightItemId,
         itemQuantity,
@@ -677,6 +834,7 @@ export const jobService = {
       rateCardId: account.rateCardId,
       zoneId: place.zoneId,
       expectedAreaM2: quantities.expectedAreaM2,
+      expectedWeightKg: draft.expectedWeightKg ?? null,
       bagCount: quantities.bagCount,
       freightItemId: draft.freightItemId,
       itemQuantity: draft.itemQuantity,
@@ -720,6 +878,28 @@ export const jobService = {
      * wasted if the request is abandoned. This step cannot fail the booking in
      * any case — see `resolveLocation`.
      */
+    /*
+     * Matt, 16 Nov: "m2 or kg is entered depending on what that Freight Item
+     * calls for" — a pickup charged per kg is held to its kg, as one charged
+     * per m² is to its m².
+     */
+    if (
+      options?.requireArea === true &&
+      quote.weightPriced &&
+      !(
+        draft.expectedWeightKg !== null &&
+        draft.expectedWeightKg !== undefined &&
+        draft.expectedWeightKg > 0
+      )
+    ) {
+      throw AppError.validation('Enter the weight in kg', [
+        {
+          path: 'expectedWeightKg',
+          message: 'Enter the kg — this pickup is charged per kg',
+        },
+      ]);
+    }
+
     const location = await resolveLocation(draft, place);
 
     const jobNumber = await settingsRepository.takeNextNumber('nextJobNumber');
@@ -808,6 +988,13 @@ export const jobService = {
              * year must not re-price a job already collected and invoiced.
              */
             expectedAreaM2: quantities.expectedAreaM2,
+            // Per-kg pricing (16 Nov). Null when not, or not said yet.
+            expectedWeightKg:
+              draft.expectedWeightKg !== undefined &&
+              draft.expectedWeightKg !== null &&
+              draft.expectedWeightKg > 0
+                ? draft.expectedWeightKg
+                : null,
             bagCount: quantities.bagCount,
             notes: draft.notes.trim(),
             totalExGst: quote.subtotalExGst,
@@ -884,6 +1071,9 @@ export const jobService = {
         },
       },
     );
+
+    // Out of area (Matt, 16 Nov) — never able to fail the booking.
+    await chargeOutOfArea(created.id, location, caller.name);
 
     /*
      * M8.1 — the site contact is told it is coming.
@@ -1282,6 +1472,8 @@ export const jobService = {
     const priced = await pricingService.priceAdditionalService(draft.code, {
       quantity: draft.quantity,
       baseAmount: job.totalExGst,
+      // This customer's own price where their card has one (Matt, 16 Nov).
+      jobId,
     });
 
     /*
@@ -1321,6 +1513,152 @@ export const jobService = {
     return charge;
   },
 };
+
+/* ── Out of area (Matt, 16 Nov) ───────────────────────────────────────────── */
+
+const OUT_OF_AREA_CODE = 'out-of-area';
+
+/**
+ * "If a job is out of area, the on-road distance from the edge of the nearest
+ * zone needs to be calculated and added to the job at the Out of Area price
+ * per km." Added at booking, at this customer's price per km (their rate
+ * card's, else the standard). Says on the job's timeline what it did.
+ *
+ * ⚠️ Never throws: the booking is already saved, and a map lookup must not
+ * cost the customer their pickup. Where the distance cannot be had, the
+ * timeline says so and the office adds the charge by hand.
+ */
+async function chargeOutOfArea(
+  jobId: string,
+  point: { latitude: number; longitude: number },
+  actor: string,
+): Promise<void> {
+  try {
+    const answer = await outOfAreaFor(point);
+    if (answer.kind === 'inside') return;
+
+    if (answer.kind === 'unknown') {
+      await jobRepository.appendEvent({
+        jobId,
+        label: 'Out of area',
+        actor: 'System',
+        status: null,
+        detail: `Outside every zone — the nearest is ${answer.zoneLabel} — but the road distance could not be worked out. Add the Out of area charge by hand.`,
+      });
+      return;
+    }
+
+    const priced = await pricingService.priceAdditionalService(OUT_OF_AREA_CODE, {
+      quantity: answer.km,
+      jobId,
+    });
+    const chargeId = await jobRepository.addOfficeCharge({
+      jobId,
+      code: OUT_OF_AREA_CODE,
+      description: `${priced.label} — ${String(answer.km)} km beyond ${answer.zoneLabel}`,
+      quantity: answer.km,
+      unitRate: centsToMoney(Math.round(moneyToCents(priced.amountExGst) / answer.km)),
+      amount: priced.amountExGst,
+      // As configured — the same rule the office's own "Add charge" follows.
+      approvalState: priced.requiresApproval ? 'pending' : 'not-required',
+      raisedBy: 'System',
+      note: `${String(answer.km)} km by road from the edge of ${answer.zoneLabel}, one way`,
+      source: 'system',
+    });
+    await jobRepository.appendEvent({
+      jobId,
+      label: 'Out of area',
+      actor: 'System',
+      status: null,
+      detail: `${String(answer.km)} km by road beyond ${answer.zoneLabel} — ${priced.amountExGst} ex GST added`,
+    });
+    log.info(
+      { jobId, chargeId, km: answer.km, zone: answer.zoneLabel, by: actor },
+      'out-of-area charge added',
+    );
+  } catch (error) {
+    log.warn({ err: error, jobId }, 'out-of-area charge could not be added');
+  }
+}
+
+/**
+ * The booking forms send this in place of a street until one is typed — the
+ * office form never sent the street at all before 25 Nov. Not looked up: the
+ * suburb's own pin stands in, which is what booking would use too.
+ */
+const ESTIMATE_PLACEHOLDER_ADDRESS = 'quote';
+
+/** Out-of-area answers already worked out for an estimate, by suburb + street. */
+const estimateAnswers = new Map<string, { at: number; answer: OutOfAreaAnswer }>();
+const ESTIMATE_ANSWER_MS = 10 * 60_000;
+const ESTIMATE_ANSWERS_KEPT = 300;
+
+/** For tests: forget the estimates' remembered answers. */
+export function forgetOutOfAreaEstimates(): void {
+  estimateAnswers.clear();
+}
+
+/**
+ * Out of area for the booking's ESTIMATE (25 Nov) — the same rule, location
+ * and price per km `chargeOutOfArea` will use once the job is booked, so the
+ * estimate shows the charge the job will carry.
+ *
+ * Asked on every change of the form, so an answer is remembered for ten
+ * minutes by suburb + street: changing the m² must not cost two Google calls.
+ * An `unknown` (Google did not answer) is never remembered — the next ask may.
+ * With no zone pinned, nothing is looked up at all.
+ *
+ * ⚠️ Never throws: an estimate must not fail because of a map lookup.
+ */
+async function estimateOutOfArea(
+  draft: JobDraft,
+  place: Parameters<typeof resolveLocation>[1],
+  rateCardId: string,
+): Promise<
+  | { kind: 'outside'; km: number; zoneLabel: string; amountExGst: string; description: string }
+  | { kind: 'unknown'; zoneLabel: string }
+  | null
+> {
+  try {
+    // No zone has an area yet: nothing can be out of area, so Google is not asked.
+    if (!(await settingsRepository.activeZones()).some((zone) => zone.pin !== null)) return null;
+
+    const typed = draft.addressLine.trim();
+    const street = typed.toLowerCase() === ESTIMATE_PLACEHOLDER_ADDRESS ? '' : typed;
+    const key = `${draft.placeId}|${street.toLowerCase()}`;
+
+    const remembered = estimateAnswers.get(key);
+    let answer =
+      remembered && Date.now() - remembered.at < ESTIMATE_ANSWER_MS ? remembered.answer : null;
+    if (!answer) {
+      const location = await resolveLocation({ ...draft, addressLine: street }, place);
+      answer = await outOfAreaFor(location);
+      if (answer.kind !== 'unknown') {
+        if (estimateAnswers.size >= ESTIMATE_ANSWERS_KEPT) estimateAnswers.clear();
+        estimateAnswers.set(key, { at: Date.now(), answer });
+      }
+    }
+
+    if (answer.kind === 'inside') return null;
+    if (answer.kind === 'unknown') return { kind: 'unknown', zoneLabel: answer.zoneLabel };
+
+    const priced = await pricingService.priceAdditionalService(OUT_OF_AREA_CODE, {
+      quantity: answer.km,
+      rateCardId,
+    });
+    return {
+      kind: 'outside',
+      km: answer.km,
+      zoneLabel: answer.zoneLabel,
+      amountExGst: priced.amountExGst,
+      // Word for word what `chargeOutOfArea` puts on the job.
+      description: `${priced.label} — ${String(answer.km)} km beyond ${answer.zoneLabel}`,
+    };
+  } catch (error) {
+    log.warn({ err: error }, 'out-of-area estimate could not be worked out');
+    return null;
+  }
+}
 
 /* ── Scoping ─────────────────────────────────────────────────────────────── */
 

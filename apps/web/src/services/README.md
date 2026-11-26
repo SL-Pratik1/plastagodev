@@ -35,14 +35,14 @@ In `http/` and nowhere else. That is the whole point of the seam: no screen,
 hook, query or component knows a URL exists, which is what made the cutover one
 line in `main.tsx` plus these adapters.
 
-| Adapter                                      | Domains                                                              |
-| -------------------------------------------- | -------------------------------------------------------------------- |
-| [`auth.http.ts`](./http/auth.http.ts)         | §9 — OTP sign-in, session, sign-out                                   |
-| [`reference.http.ts`](./http/reference.http.ts) | lookups, users, driver roster, dashboard, audit, notifications, settings |
-| [`admin.http.ts`](./http/admin.http.ts)       | customers, jobs, dispatch, invoices, reports, fleet                   |
-| [`queues.http.ts`](./http/queues.http.ts)     | the five office queues (M2.6, M2.7, M7.3, M2.12, Journey A)           |
-| [`portal.http.ts`](./http/portal.http.ts)     | the customer portal (M5)                                              |
-| [`driver-run.http.ts`](./http/driver-run.http.ts) | the driver surface (M4)                                           |
+| Adapter                                           | Domains                                                                  |
+| ------------------------------------------------- | ------------------------------------------------------------------------ |
+| [`auth.http.ts`](./http/auth.http.ts)             | §9 — OTP sign-in, session, sign-out                                      |
+| [`reference.http.ts`](./http/reference.http.ts)   | lookups, users, driver roster, dashboard, audit, notifications, settings |
+| [`admin.http.ts`](./http/admin.http.ts)           | customers, jobs, dispatch, invoices, reports, fleet                      |
+| [`queues.http.ts`](./http/queues.http.ts)         | the five office queues (M2.6, M2.7, M7.3, M2.12, Journey A)              |
+| [`portal.http.ts`](./http/portal.http.ts)         | the customer portal (M5)                                                 |
+| [`driver-run.http.ts`](./http/driver-run.http.ts) | the driver surface (M4)                                                  |
 
 `list-params.ts` holds the two things every adapter needs: `ListQuery` →
 query-string parameters, and the `pageOf()` envelope.

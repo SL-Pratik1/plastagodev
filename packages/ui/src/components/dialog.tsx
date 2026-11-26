@@ -40,7 +40,8 @@ export interface DialogProps {
   children?: ReactNode;
   /** Action row. Rendered right-aligned on desktop, stacked full-width on phones. */
   footer?: ReactNode;
-  size?: 'sm' | 'default' | 'lg';
+  /** `xl` is for a table of prices across several columns (20 Nov). */
+  size?: 'sm' | 'default' | 'lg' | 'xl';
   /**
    * `false` removes the close button and ignores Escape and backdrop clicks —
    * for a step that must be completed or explicitly cancelled. Use sparingly:
@@ -54,6 +55,7 @@ const SIZE = {
   sm: 'sm:max-w-sm',
   default: 'sm:max-w-lg',
   lg: 'sm:max-w-2xl',
+  xl: 'sm:max-w-4xl',
 } as const;
 
 export function Dialog({

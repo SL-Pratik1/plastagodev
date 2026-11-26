@@ -6,7 +6,13 @@ import {
   NonNegativeMoneySchema,
   ObjectIdSchema,
 } from './primitives.js';
-import { FreightItemIdSchema, FreightItemPriceSchema, FreightItemSchema } from './freight-items.js';
+import {
+  FreightItemIdSchema,
+  FreightItemPriceSchema,
+  FreightItemSchema,
+  XeroAccountCodeSchema,
+  XeroItemCodeSchema,
+} from './freight-items.js';
 import { BrandIdSchema, RateCardIdSchema, ZoneSchema, ZoneSlugSchema } from './party.js';
 
 /**
@@ -41,9 +47,34 @@ import { BrandIdSchema, RateCardIdSchema, ZoneSchema, ZoneSlugSchema } from './p
  * charge. `per-m2` is the expected area × the rate, as before. `fixed` is a set
  * amount that ignores the area, which is how Wisdom are charged ($190 + $112).
  */
-export const WEIGHT_CHARGE_KINDS = ['per-m2', 'fixed'] as const;
+/*
+ * `per-kg` (Matt, 16 Nov: "By KG — EG Sydney: $220 + $0.16/kg") is the kg
+ * typed on the job × the rate. Like m², the invoice waits until it is entered;
+ * a share of a truck's weighed load is never billed.
+ */
+export const WEIGHT_CHARGE_KINDS = ['per-m2', 'fixed', 'per-kg'] as const;
 export const WeightChargeKindSchema = z.enum(WEIGHT_CHARGE_KINDS).meta({ id: 'WeightChargeKind' });
 export type WeightChargeKind = z.infer<typeof WeightChargeKindSchema>;
+
+/**
+ * A Multi Rate freight item's OWN figures in one zone (Matt, 16 Nov: "Each
+ * Multi Rate Freight Item should have its own Service Charge based on Zone
+ * [and] Weight Charge based on Zone"). An item with none is priced on the
+ * zone's standard figures — the row's own `serviceCharge`, `ratePerM2` and
+ * weight charge — exactly as every Multi Rate item was before.
+ */
+export const FreightItemRateSchema = z
+  .object({
+    freightItemId: FreightItemIdSchema,
+    serviceCharge: MoneySchema,
+    weightChargeKind: WeightChargeKindSchema,
+    ratePerM2: MoneySchema,
+    /** The rate per kg, on a `per-kg` charge (16 Nov). Zero otherwise. */
+    ratePerKg: MoneySchema.default('0.00'),
+    fixedWeightCharge: MoneySchema.nullable(),
+  })
+  .meta({ id: 'FreightItemRate' });
+export type FreightItemRate = z.infer<typeof FreightItemRateSchema>;
 
 export const ZoneRateSchema = z
   .object({
@@ -60,6 +91,8 @@ export const ZoneRateSchema = z
      */
     serviceCharge: MoneySchema,
     ratePerM2: MoneySchema,
+    /** The rate per kg, on a `per-kg` line (16 Nov). Zero otherwise. */
+    ratePerKg: MoneySchema.default('0.00'),
     /** Whether the second charge is m² × `ratePerM2` or the flat `fixedWeightCharge`. */
     weightChargeKind: WeightChargeKindSchema,
     fixedWeightCharge: MoneySchema.nullable(),
@@ -69,6 +102,11 @@ export const ZoneRateSchema = z
      * offered on this card in this zone.
      */
     itemPrices: z.array(FreightItemPriceSchema),
+    /**
+     * Multi Rate items with their own figures in this zone (16 Nov). An item
+     * missing here is priced on the zone's standard figures above.
+     */
+    itemRates: z.array(FreightItemRateSchema).default([]),
   })
   .meta({ id: 'ZoneRate' });
 
@@ -128,7 +166,8 @@ export const AppliedRateSchema = z
      * and null for `per-m2`. `hook-bin` is on jobs priced before 3 Nov, when
      * hook bins were the only set-price items.
      */
-    weightChargeKind: z.enum(['per-m2', 'fixed', 'hook-bin', 'set-price']),
+    weightChargeKind: z.enum(['per-m2', 'fixed', 'hook-bin', 'set-price', 'per-kg']),
+    /** On `per-kg` (16 Nov), the rate per kg the job was priced at. */
     weightCharge: MoneySchema.nullable(),
   })
   .meta({ id: 'AppliedRate' });
@@ -183,6 +222,17 @@ export const AppliedRateSchema = z
 
 /* ── Pricing (M6) ─────────────────────────────────────────────────────────── */
 
+/**
+ * One additional charge priced differently on one card (Matt, 16 Nov:
+ * "Additional Charges need to be on the rate card so they can be different
+ * for different customers"). A charge with no row here costs its standard
+ * price. `value` is read the same way as the standard: dollars for a fixed
+ * charge, the percentage for a percentage one.
+ */
+export const RateCardServicePriceSchema = z
+  .object({ code: NonEmptyStringSchema, value: MoneySchema })
+  .meta({ id: 'RateCardServicePrice' });
+
 export const RateCardSummarySchema = z
   .object({
     id: RateCardIdSchema,
@@ -217,6 +267,8 @@ export const RateCardSummarySchema = z
      * comes back 409.
      */
     deletable: z.boolean(),
+    /** This card's own prices for additional charges (16 Nov); the rest cost the standard. */
+    servicePrices: z.array(RateCardServicePriceSchema).default([]),
   })
   .meta({ id: 'RateCardSummary' });
 
@@ -245,6 +297,8 @@ export const ZoneRateInputSchema = z
      */
     serviceCharge: NonNegativeMoneySchema,
     ratePerM2: NonNegativeMoneySchema,
+    /** Used when `weightChargeKind` is `per-kg` (16 Nov); zero otherwise. */
+    ratePerKg: NonNegativeMoneySchema.optional(),
     /*
      * Defaulted so a caller written before fixed pricing still issues a
      * per-m² schedule exactly as it did.
@@ -265,8 +319,43 @@ export const ZoneRateInputSchema = z
       )
       .max(100)
       .default([]),
+    /**
+     * Multi Rate items with their own service and weight charge in this zone
+     * (Matt, 16 Nov). An item left out is priced on this zone's standard.
+     */
+    itemRates: z
+      .array(
+        z.object({
+          freightItemId: FreightItemIdSchema,
+          serviceCharge: NonNegativeMoneySchema,
+          weightChargeKind: WeightChargeKindSchema.default('per-m2'),
+          ratePerM2: NonNegativeMoneySchema.default('0.00'),
+          ratePerKg: NonNegativeMoneySchema.optional(),
+          fixedWeightCharge: NonNegativeMoneySchema.nullable().default(null),
+        }),
+      )
+      .max(100)
+      .default([]),
   })
   .superRefine((rate, ctx) => {
+    const rated = new Set<string>();
+    rate.itemRates.forEach((itemRate, index) => {
+      if (rated.has(itemRate.freightItemId)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['itemRates', index, 'freightItemId'],
+          message: 'That freight item has two prices in this zone',
+        });
+      }
+      rated.add(itemRate.freightItemId);
+      if (itemRate.weightChargeKind === 'fixed' && itemRate.fixedWeightCharge === null) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['itemRates', index, 'fixedWeightCharge'],
+          message: 'Enter the fixed weight charge for this item',
+        });
+      }
+    });
     const seen = new Set<string>();
     rate.itemPrices.forEach((itemPrice, index) => {
       if (seen.has(itemPrice.freightItemId)) {
@@ -353,6 +442,23 @@ export const RateCardUpdateSchema = z
   .object({ label: NonEmptyStringSchema.max(80) })
   .meta({ id: 'RateCardUpdate' });
 
+/**
+ * A card's additional-charge prices, all at once (Matt, 16 Nov). `value: null`
+ * — or a charge left out — means the standard price.
+ */
+export const RateCardServicePricesWriteSchema = z
+  .object({
+    prices: z
+      .array(
+        z.object({
+          code: z.string().trim().min(1, 'A charge needs a code').max(40),
+          value: MoneySchema.nullable(),
+        }),
+      )
+      .max(100, 'That is more charges than exist'),
+  })
+  .meta({ id: 'RateCardServicePricesWrite' });
+
 /** M6.5 — the chargeable extras, fixed and percentage. */
 export const AdditionalServiceSettingSchema = z
   .object({
@@ -365,6 +471,9 @@ export const AdditionalServiceSettingSchema = z
     driverRaisable: z.boolean(),
     /** Extra Load Time is `system` — hence *Created By: System* in the queue. */
     systemGenerated: z.boolean(),
+    /** Xero (Matt, 16 Nov): the ledger account and item code its lines go with. */
+    xeroAccountCode: z.string().nullable().default(null),
+    xeroItemCode: z.string().nullable().default(null),
     /**
      * Whether this charge may be deleted (M6.5).
      *
@@ -428,6 +537,9 @@ export const AdditionalServiceUpdateSchema = z
     label: NonEmptyStringSchema.max(80),
     value: MoneySchema,
     requiresApproval: z.boolean(),
+    /** Xero (Matt, 16 Nov). Left out: unchanged. Blank: none. */
+    xeroAccountCode: XeroAccountCodeSchema.nullable().optional(),
+    xeroItemCode: XeroItemCodeSchema.nullable().optional(),
   })
   .meta({ id: 'AdditionalServiceUpdate' });
 
@@ -544,15 +656,25 @@ export const ZoneSummarySchema = z
      * office can run it again — wider, or after new estates appear. Null until
      * the zone has been drawn from a pin.
      */
-    pin: z
-      .object({ latitude: z.number(), longitude: z.number(), radiusKm: z.number() })
-      .nullable(),
+    pin: z.object({ latitude: z.number(), longitude: z.number(), radiusKm: z.number() }).nullable(),
+    /**
+     * The suburb nearest the pin — "Gosford" — so the screen can say "12 km
+     * around Gosford" instead of two coordinates. Null when there is no pin.
+     */
+    pinLabel: z.string().nullable().default(null),
   })
   .meta({ id: 'ZoneSummary' });
 
 export type ZoneSummary = z.infer<typeof ZoneSummarySchema>;
 
-/** A new service area, priced by copying one that already exists. */
+/**
+ * A new service area.
+ *
+ * Since 20 Nov the screen sends a name only: the zone starts with no prices,
+ * shows "Needs prices", and is priced card by card with `ZonePricesSetSchema`.
+ * Copying another zone (with the two shifts) is still accepted for any caller
+ * that sends it.
+ */
 export const ZoneCreateSchema = z
   .object({
     label: z
@@ -569,14 +691,9 @@ export const ZoneCreateSchema = z
      * copying per card preserves each customer's negotiated discount instead of
      * flattening every card to one number.
      *
-     * ⚠️ NULLABLE only for the FIRST zone, and the service enforces that.
-     *
-     * It used to be required outright, which made the very first zone
-     * impossible to create: the form disabled its own button because there was
-     * nothing to copy from, and a system with no zones could never gain one. On
-     * an empty register there is also nothing to break — no card prices
-     * anything yet — so the safety this field provides is exactly as strong
-     * with the exception as without it.
+     * Null (20 Nov): no prices yet. The zone cannot be booked until each rate
+     * card has its price — the quote refuses, naming the zone — and the
+     * settings screen marks it "Needs prices" until then.
      */
     copyRatesFromZoneId: ZoneSchema.nullable().default(null),
     /*
@@ -614,6 +731,37 @@ export const ZoneUpdateSchema = z
   .meta({ id: 'ZoneUpdate' });
 
 export type ZoneUpdate = z.infer<typeof ZoneUpdateSchema>;
+
+/**
+ * A zone's prices, set on one or more rate cards in one go (20 Nov) — what
+ * "Set prices" on a new zone sends.
+ *
+ * Each `rate` is the same row "Change prices" sends for one zone, so every
+ * rule on it (fixed needs its figure, an item priced once) is the same. The
+ * server only fills a card's current and future prices where this zone has
+ * none yet: it never overwrites a price and never writes into the past. A
+ * zone that is already priced is changed with "Change prices", as before.
+ */
+export const ZonePricesSetSchema = z
+  .object({
+    cards: z
+      .array(z.object({ rateCardId: RateCardIdSchema, rate: ZoneRateInputSchema }))
+      .min(1, 'Price the zone on at least one rate card')
+      .max(200)
+      .refine((cards) => new Set(cards.map((card) => card.rateCardId)).size === cards.length, {
+        message: 'Each rate card may appear only once',
+      }),
+  })
+  .meta({ id: 'ZonePricesSet' });
+
+export type ZonePricesSet = z.infer<typeof ZonePricesSetSchema>;
+
+/** What "Set prices" did: the cards that gained a price for the zone. */
+export const ZonePricesResultSchema = z
+  .object({ pricedCardIds: z.array(RateCardIdSchema) })
+  .meta({ id: 'ZonePricesResult' });
+
+export type ZonePricesResult = z.infer<typeof ZonePricesResultSchema>;
 
 /**
  * The whole list, in the order it should read.
@@ -810,6 +958,8 @@ export type ZoneRateInput = z.infer<typeof ZoneRateInputSchema>;
 export type RateCardCreate = z.infer<typeof RateCardCreateSchema>;
 export type RateScheduleCreate = z.infer<typeof RateScheduleCreateSchema>;
 export type RateCardUpdate = z.infer<typeof RateCardUpdateSchema>;
+export type RateCardServicePrice = z.infer<typeof RateCardServicePriceSchema>;
+export type RateCardServicePricesWrite = z.infer<typeof RateCardServicePricesWriteSchema>;
 export type AdditionalServiceSetting = z.infer<typeof AdditionalServiceSettingSchema>;
 export type AdditionalServiceCreate = z.infer<typeof AdditionalServiceCreateSchema>;
 export type AdditionalServiceUpdate = z.infer<typeof AdditionalServiceUpdateSchema>;

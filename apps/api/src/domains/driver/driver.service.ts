@@ -1173,7 +1173,12 @@ export const driverService = {
     await driverRepository.applyImputedWeights(
       reconciliation.lines
         .filter((line): line is typeof line & { imputedKg: number } => line.imputedKg !== null)
-        .map((line) => ({ jobId: line.jobId, imputedKg: line.imputedKg })),
+        .map((line) => ({
+          jobId: line.jobId,
+          imputedKg: line.imputedKg,
+          // The truck carried only this job — weighed, at the weighbridge (16 Nov).
+          wholeLoad: line.wholeLoad === true,
+        })),
     );
 
     log.info(
@@ -1451,7 +1456,10 @@ async function raiseChargeOnce(input: {
    */
   if (await driverRepository.hasCharge(input.jobId, input.code)) return false;
 
-  const priced = await pricingService.priceAdditionalService(input.code);
+  // The customer's own price where their card has one (Matt, 16 Nov).
+  const priced = await pricingService.priceAdditionalService(input.code, {
+    jobId: input.jobId,
+  });
 
   await driverRepository.raiseCharge({
     jobId: input.jobId,
@@ -1817,7 +1825,9 @@ async function syncExtraBagCharge(input: {
    */
   let perBagExGst: string;
   try {
-    perBagExGst = (await pricingService.priceAdditionalService(EXTRA_BAG_CODE)).amountExGst;
+    perBagExGst = (
+      await pricingService.priceAdditionalService(EXTRA_BAG_CODE, { jobId: input.jobId })
+    ).amountExGst;
   } catch (error) {
     log.error(
       { jobId: input.jobId, jobNumber: input.jobNumber, excess, err: error },

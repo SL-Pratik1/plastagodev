@@ -4,6 +4,7 @@ import { renderTemplate } from './email-templates/render.js';
 import type { OutboundEmail, OutboundSms } from './messaging.js';
 import { fitsOneSms, smsSafe } from './sms-templates/gsm.js';
 import { editedSms } from './sms-templates/render.js';
+import { isSmsSwitchedOff } from './sms-templates/send-settings.js';
 
 /**
  * The words people receive from PlastaGo, other than a sign-in code.
@@ -329,6 +330,71 @@ export function buildCertificateEmail(
   };
 }
 
+/* ── The monthly pickup report (Matt, 16 Nov) ───────────────────────────── */
+
+export interface MonthlyPickupReportContext {
+  accountName: string;
+  /** The month it covers, `2026-10`. */
+  month: string;
+  pickups: number;
+  /** Null when nothing was weighed — the sentence about weight is then left out. */
+  weightKg: number | null;
+  areaM2: number;
+  /** The freight items it was narrowed to; empty means every item. */
+  items: readonly string[];
+}
+
+/**
+ * "Monthly pickup report — October 2026", with last month's Pickup Volumes
+ * spreadsheet attached — the same file as "Download Excel" on Reports.
+ *
+ * Attached for the certificate's reason: the recipient's job is to forward it
+ * on. The link to the portal is there for the charts, which the emailed file
+ * carries as tables.
+ */
+export function buildMonthlyPickupReportEmail(
+  to: string,
+  context: MonthlyPickupReportContext,
+  file: { filename: string; content: Buffer },
+): OutboundEmail {
+  return {
+    to,
+    ...renderTemplate('monthly-pickup-report', {
+      values: {
+        accountName: context.accountName,
+        month: monthName(context.month),
+        pickups: `${context.pickups.toLocaleString('en-AU')} ${context.pickups === 1 ? 'pickup' : 'pickups'}`,
+        weight: context.weightKg === null ? null : `${context.weightKg.toLocaleString('en-AU')} kg`,
+        // A kg-only customer collected no m² — the sentence is left out, never "0 m²".
+        areaM2:
+          context.areaM2 > 0
+            ? context.areaM2.toLocaleString('en-AU', { maximumFractionDigits: 2 })
+            : null,
+        items: context.items.length > 0 ? context.items.join(', ') : null,
+        attachment: file.filename,
+      },
+      buttonUrl: `${portal()}/portal/reports`,
+    }),
+    attachments: [
+      {
+        filename: file.filename,
+        contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        content: file.content,
+      },
+    ],
+  };
+}
+
+/** `2026-10` → "October 2026". */
+export function monthName(month: string): string {
+  const [year = '0', number = '1'] = month.split('-');
+  return new Date(Date.UTC(Number(year), Number(number) - 1, 1)).toLocaleString('en-AU', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
 /* ── Job updates (M8.1 · M8.2) ───────────────────────────────────────────── */
 
 export interface JobNoticeContext {
@@ -393,7 +459,7 @@ export function buildJobBookedSms(to: string, context: JobNoticeContext): Outbou
     ...jobValues(context),
     collectionWindow: windowSentence(context),
   });
-  if (edited !== null) return { to, body: edited };
+  if (edited !== null) return { to, body: edited, switchedOff: isSmsSwitchedOff('job-booked') };
 
   const brand = smsSafe(env.OTP_SENDER_NAME);
   const site = smsSafe(context.siteName);
@@ -402,6 +468,7 @@ export function buildJobBookedSms(to: string, context: JobNoticeContext): Outbou
 
   return {
     to,
+    switchedOff: isSmsSwitchedOff('job-booked'),
     body: firstThatFits([
       `${brand}: pickup booked at ${site}. ${window}. ${job}. Please keep the pile clear and the gate open.`,
       `${brand}: pickup booked at ${site}. ${window}. ${job}.`,
@@ -424,12 +491,13 @@ export function buildJobEnRouteEmail(to: string, context: JobNoticeContext): Out
 
 export function buildJobEnRouteSms(to: string, context: JobNoticeContext): OutboundSms {
   const edited = editedSms('job-en-route', jobValues(context));
-  if (edited !== null) return { to, body: edited };
+  if (edited !== null) return { to, body: edited, switchedOff: isSmsSwitchedOff('job-en-route') };
 
   const brand = env.OTP_SENDER_NAME;
 
   return {
     to,
+    switchedOff: isSmsSwitchedOff('job-en-route'),
     body:
       `${brand}: our driver is on the way to ${context.siteName} ` +
       `(job #${String(context.jobNumber)}). Access changed? Call 1300 395 438.`,
@@ -487,13 +555,14 @@ export function buildJobCompletedSms(to: string, context: JobCompletedContext): 
     areaM2: context.areaM2,
     photoCount: context.photoCount > 0 ? context.photoCount : null,
   });
-  if (edited !== null) return { to, body: edited };
+  if (edited !== null) return { to, body: edited, switchedOff: isSmsSwitchedOff('job-completed') };
 
   const brand = env.OTP_SENDER_NAME;
   const area = context.areaM2 === null ? '' : ` ${String(context.areaM2)} m² collected.`;
 
   return {
     to,
+    switchedOff: isSmsSwitchedOff('job-completed'),
     body: `${brand}: pickup at ${context.siteName} is complete.${area} Photos and details are in your portal.`,
   };
 }
@@ -533,7 +602,8 @@ export function buildReadinessSms(to: string, context: ReadinessContext): Outbou
     when: context.when,
     link: url,
   });
-  if (edited !== null) return { to, body: edited };
+  if (edited !== null)
+    return { to, body: edited, switchedOff: isSmsSwitchedOff('pickup-reminder') };
 
   const brand = smsSafe(env.OTP_SENDER_NAME);
   const site = smsSafe(context.siteName);
@@ -541,6 +611,7 @@ export function buildReadinessSms(to: string, context: ReadinessContext): Outbou
 
   return {
     to,
+    switchedOff: isSmsSwitchedOff('pickup-reminder'),
     // The link is the point of the message, so it is never the part dropped.
     body: firstThatFits([
       `${brand}: is ${site} ready for tomorrow's pickup? If not, move it here: ${url}`,
@@ -598,7 +669,10 @@ function messageValues(context: JobMessageContext) {
  *
  * Links to the job's Customer thread in the console, where the reply belongs.
  */
-export function buildJobMessageToOfficeEmail(to: string, context: JobMessageContext): OutboundEmail {
+export function buildJobMessageToOfficeEmail(
+  to: string,
+  context: JobMessageContext,
+): OutboundEmail {
   return {
     to,
     ...renderTemplate('job-message-to-office', {
@@ -639,9 +713,54 @@ export function buildJobFutileEmail(to: string, context: JobFutileContext): Outb
   };
 }
 
+/* ── Charges the office approved (Matt, 16 Nov) ──────────────────────────── */
+
+export interface ChargeNoticeContext {
+  jobNumber: number;
+  siteName: string;
+  accountName: string;
+  quantity: number;
+  unitRate: string;
+  amount: string;
+  /** What the driver wrote — the contaminant. */
+  note: string | null;
+  /** The job's public photo page. */
+  photosUrl: string;
+}
+
+/** "A contamination charge has been added to pickup #61309 … $90.00 plus GST." */
+export function buildContaminationChargeEmail(
+  to: string,
+  context: ChargeNoticeContext,
+): OutboundEmail {
+  return {
+    to,
+    ...renderTemplate('contamination-charge', {
+      values: { ...jobValues(context), amount: context.amount, note: context.note },
+      buttonUrl: context.photosUrl,
+    }),
+  };
+}
+
+/** "We collected 3 bags more than the order allowed … $30.00 each: $90.00 plus GST." */
+export function buildExtraBagsChargeEmail(to: string, context: ChargeNoticeContext): OutboundEmail {
+  return {
+    to,
+    ...renderTemplate('extra-bags-charge', {
+      values: {
+        ...jobValues(context),
+        bags: `${String(context.quantity)} ${context.quantity === 1 ? 'bag' : 'bags'}`,
+        unitRate: context.unitRate,
+        amount: context.amount,
+      },
+      buttonUrl: context.photosUrl,
+    }),
+  };
+}
+
 export function buildJobFutileSms(to: string, context: JobFutileContext): OutboundSms {
   const edited = editedSms('job-futile', { ...jobValues(context), reason: context.reason });
-  if (edited !== null) return { to, body: edited };
+  if (edited !== null) return { to, body: edited, switchedOff: isSmsSwitchedOff('job-futile') };
 
   const brand = smsSafe(env.OTP_SENDER_NAME);
   const site = smsSafe(context.siteName);
@@ -650,6 +769,7 @@ export function buildJobFutileSms(to: string, context: JobFutileContext): Outbou
 
   return {
     to,
+    switchedOff: isSmsSwitchedOff('job-futile'),
     body: firstThatFits([
       `${brand}: we could not collect at ${site} today (${reason}). The office will call you to rebook. Ph 1300 395 438`,
       `${brand}: we could not collect ${job} today (${reason}). The office will call you to rebook. Ph 1300 395 438`,
@@ -665,7 +785,7 @@ export function buildJobCancelledEmail(to: string, context: JobNoticeContext): O
 
 export function buildJobCancelledSms(to: string, context: JobNoticeContext): OutboundSms {
   const edited = editedSms('job-cancelled', jobValues(context));
-  if (edited !== null) return { to, body: edited };
+  if (edited !== null) return { to, body: edited, switchedOff: isSmsSwitchedOff('job-cancelled') };
 
   const brand = smsSafe(env.OTP_SENDER_NAME);
   const site = smsSafe(context.siteName);
@@ -673,6 +793,7 @@ export function buildJobCancelledSms(to: string, context: JobNoticeContext): Out
 
   return {
     to,
+    switchedOff: isSmsSwitchedOff('job-cancelled'),
     body: firstThatFits([
       `${brand}: the pickup at ${site} (${job}) has been cancelled. If this is wrong, call 1300 395 438.`,
       `${brand}: pickup ${job} has been cancelled. If this is wrong, call 1300 395 438.`,
@@ -699,7 +820,7 @@ export function buildJobMovedSms(to: string, context: JobNoticeContext): Outboun
     ...jobValues(context),
     collectionWindow: windowSentence(context),
   });
-  if (edited !== null) return { to, body: edited };
+  if (edited !== null) return { to, body: edited, switchedOff: isSmsSwitchedOff('job-moved') };
 
   const brand = smsSafe(env.OTP_SENDER_NAME);
   const site = smsSafe(context.siteName);
@@ -708,6 +829,7 @@ export function buildJobMovedSms(to: string, context: JobNoticeContext): Outboun
 
   return {
     to,
+    switchedOff: isSmsSwitchedOff('job-moved'),
     body: firstThatFits([
       `${brand}: new date for the pickup at ${site}. ${window}. ${job}.`,
       `${brand}: new pickup date. ${window}. ${job}.`,
@@ -735,7 +857,8 @@ export interface DriverJobContext {
  */
 export function buildDriverJobCancelledSms(to: string, context: DriverJobContext): OutboundSms {
   const edited = editedSms('driver-job-cancelled', driverValues(context));
-  if (edited !== null) return { to, body: edited };
+  if (edited !== null)
+    return { to, body: edited, switchedOff: isSmsSwitchedOff('driver-job-cancelled') };
 
   const brand = smsSafe(env.OTP_SENDER_NAME);
   const site = smsSafe(context.siteName);
@@ -744,6 +867,7 @@ export function buildDriverJobCancelledSms(to: string, context: DriverJobContext
 
   return {
     to,
+    switchedOff: isSmsSwitchedOff('driver-job-cancelled'),
     body: firstThatFits([
       `${brand}: ${job} at ${site} on your ${day} run is CANCELLED. Do not collect it.`,
       `${brand}: ${job} on your ${day} run is CANCELLED. Do not collect it.`,
@@ -767,7 +891,8 @@ function driverValues(context: DriverJobContext) {
 /** The job's date moved past the run's day, so it came off the driver's run. */
 export function buildDriverJobMovedSms(to: string, context: DriverJobContext): OutboundSms {
   const edited = editedSms('driver-job-moved', driverValues(context));
-  if (edited !== null) return { to, body: edited };
+  if (edited !== null)
+    return { to, body: edited, switchedOff: isSmsSwitchedOff('driver-job-moved') };
 
   const brand = smsSafe(env.OTP_SENDER_NAME);
   const site = smsSafe(context.siteName);
@@ -777,6 +902,7 @@ export function buildDriverJobMovedSms(to: string, context: DriverJobContext): O
 
   return {
     to,
+    switchedOff: isSmsSwitchedOff('driver-job-moved'),
     body: firstThatFits([
       `${brand}: ${job} at ${site}${moved} is off your ${day} run. Do not collect it.`,
       `${brand}: ${job}${moved} is off your ${day} run. Do not collect it.`,

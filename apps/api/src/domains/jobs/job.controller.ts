@@ -1,5 +1,6 @@
 import type {
   JobAreaUpdateSchema,
+  JobWeightUpdateSchema,
   JobChargeDraftSchema,
   JobCommentDraftSchema,
   JobDraftSchema,
@@ -11,10 +12,12 @@ import type { ValidatedRequest } from '../../middleware/validate.js';
 import { jobService, type Caller } from './job.service.js';
 import type {
   CancelJobBodySchema,
+  JobChargeParamsSchema,
   JobIdParamsSchema,
   ListJobsQuerySchema,
   PurchaseOrderOptionsQuerySchema,
   RescheduleJobBodySchema,
+  UnofferedItemsQuerySchema,
 } from './job.schemas.js';
 
 /**
@@ -53,6 +56,14 @@ export const jobController = {
   ): Promise<void> => {
     const preview = await jobService.preview(req.validated.body, callerOf(req));
     res.json(preview);
+  },
+
+  /** The items the booking form leaves out for this account, suburb and date (23 Nov). */
+  unofferedItems: async (
+    req: ValidatedRequest<{ query: typeof UnofferedItemsQuerySchema }>,
+    res: Response,
+  ): Promise<void> => {
+    res.json(await jobService.unofferedItems(req.validated.query, callerOf(req)));
   },
 
   /** M2.12 — the purchase orders this account can book a pickup against. */
@@ -96,6 +107,40 @@ export const jobController = {
   ): Promise<void> => {
     await jobService.unarrive(req.validated.params.id, callerOf(req));
     res.status(204).send();
+  },
+
+  /** "Set kg" (16 Nov) — the per-kg twin of "Set m²". */
+  setWeight: async (
+    req: ValidatedRequest<{
+      params: typeof JobIdParamsSchema;
+      body: typeof JobWeightUpdateSchema;
+    }>,
+    res: Response,
+  ): Promise<void> => {
+    res.json(
+      await jobService.setWeight(
+        req.validated.params.id,
+        req.validated.body.expectedWeightKg,
+        callerOf(req),
+      ),
+    );
+  },
+
+  /** An approved charge's email, again (16 Nov). */
+  resendChargeEmail: async (
+    req: ValidatedRequest<{ params: typeof JobChargeParamsSchema }>,
+    res: Response,
+  ): Promise<void> => {
+    const { id, chargeId } = req.validated.params;
+    res.json(await jobService.resendChargeEmail(id, chargeId, callerOf(req)));
+  },
+
+  /** The job's public link (16 Nov) — POST, as it may mint the link's token. */
+  publicLink: async (
+    req: ValidatedRequest<{ params: typeof JobIdParamsSchema }>,
+    res: Response,
+  ): Promise<void> => {
+    res.json(await jobService.publicLink(req.validated.params.id, callerOf(req)));
   },
 
   setArea: async (

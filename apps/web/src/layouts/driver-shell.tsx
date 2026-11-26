@@ -23,6 +23,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { BrandMark } from '@/components/brand/brand-mark';
+import { LocationStatus } from '@/components/driver/location-status';
 import { UnsentActions } from '@/components/driver/unsent-actions';
 import { InstallButton } from '@/components/pwa/install-button';
 import { ThemeToggle } from '@/components/theme/theme-toggle';
@@ -279,6 +280,9 @@ export function DriverShell() {
               label="Install"
               className="hidden sm:inline-flex"
             />
+
+            {/* Live location while a run is started (25 Nov) — sent from here. */}
+            <LocationStatus />
 
             {/* Anything the office has not received, and why (21 Oct). */}
             <UnsentActions />

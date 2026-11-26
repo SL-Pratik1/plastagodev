@@ -555,6 +555,10 @@ const EnvSchema = z
      * lands it in Xero's own draft list where the accountant approves it.
      *
      * This is the client's accountant's decision, not a technical one.
+     *
+     * ⚠️ Since 25 Nov it is only the STARTING value. A Super Admin chooses
+     * "Send invoices as: Draft / Approved" on the Xero page, and once that has
+     * been saved (`xerosettings`) it wins over this.
      */
     XERO_INVOICE_STATUS: z.enum(['DRAFT', 'AUTHORISED']).default('DRAFT'),
 

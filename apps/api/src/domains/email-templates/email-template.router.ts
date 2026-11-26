@@ -1,4 +1,8 @@
-import { EmailTemplateWriteSchema } from '@plastago/shared';
+import {
+  EmailEnabledWriteSchema,
+  EmailKeepCopyWriteSchema,
+  EmailTemplateWriteSchema,
+} from '@plastago/shared';
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { asyncHandler } from '../../lib/async-handler.js';
@@ -42,6 +46,20 @@ emailTemplateRouter.put(
 );
 
 /** Back to the built-in wording. */
+/** The "Keep a copy" switch on one email (Matt, 16 Nov). */
+emailTemplateRouter.put(
+  '/:key/keep-copy',
+  validate({ params: EmailTemplateKeyParamsSchema, body: EmailKeepCopyWriteSchema }),
+  asyncHandler(emailTemplateController.setKeepCopy),
+);
+
+/** The On/Off switch on one email (Matt, 16 Nov). */
+emailTemplateRouter.put(
+  '/:key/enabled',
+  validate({ params: EmailTemplateKeyParamsSchema, body: EmailEnabledWriteSchema }),
+  asyncHandler(emailTemplateController.setEnabled),
+);
+
 emailTemplateRouter.delete(
   '/:key',
   validate({ params: EmailTemplateKeyParamsSchema }),

@@ -52,7 +52,9 @@ function certificate(overrides: Partial<Certificate> = {}): Certificate {
     jobs: 1,
     areaM2: 180,
     kgDiverted: 1840,
+    certificateType: 'm2-and-kg',
     weightBasis: 'weighed',
+    weighingMethod: 'crane-scale',
     docketNumber: 'WB-20481',
     tippedOffAt: '2026-10-20T03:00:00.000Z',
     // 22:30 UTC on the 19th is 9:30 AM on 20 Oct in Sydney — the date printed.
@@ -220,6 +222,18 @@ describe('the figures', () => {
     expect(text).not.toMatch(/tonne/i);
   });
 
+  /* Matt, 16 Nov: the kg-only certificate. */
+  it('prints the kilograms alone on a kg-only certificate — no m², not even "Not supplied"', async () => {
+    const text = textOf(
+      await render({ certificate: { certificateType: 'kg-only', areaM2: null } }),
+    );
+    expect(text).toContain('DIVERTED FROM LANDFILL');
+    expect(text).toContain('1,840 kg');
+    expect(text).not.toContain('JOB SIZE');
+    expect(text).not.toContain('Not supplied');
+    expect(text).not.toContain('m²');
+  });
+
   it('prints "Not supplied" rather than 0 m² when the job has no area', async () => {
     const text = textOf(await render({ certificate: { areaM2: null } }));
     expect(text).toContain('Not supplied');
@@ -266,6 +280,18 @@ describe('Material & recycling outcome', () => {
     expect(words).toContain('Every load is recycled at our **own plant.');
     expect(words).toContain('Thank you.');
     expect(words).not.toContain('Material Type');
+  });
+});
+
+/* Matt, 16 Nov: "2 different types of weighing methods — Crane Scale, Weighbridge". */
+describe('the weighing method', () => {
+  it('says crane scale, or weighbridge when the truck carried the load alone', async () => {
+    const crane = textOf(await render());
+    const weighbridge = textOf(await render({ certificate: { weighingMethod: 'weighbridge' } }));
+
+    expect(crane).toContain('calibrated crane scale');
+    expect(weighbridge).toContain('weighbridge, with the truck carrying this load only');
+    expect(weighbridge).not.toContain('crane scale');
   });
 });
 

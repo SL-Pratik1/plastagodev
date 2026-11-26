@@ -1,3 +1,4 @@
+import type { PlacePageQuery } from '@plastago/shared';
 import type { ListQuery } from '@/services/types';
 
 /**
@@ -34,6 +35,7 @@ export const queryKeys = {
   suburbs: {
     all: ['suburbs'] as const,
     list: () => [...queryKeys.suburbs.all, 'list'] as const,
+    page: (query: PlacePageQuery) => [...queryKeys.suburbs.all, 'page', query] as const,
   },
 
   dashboard: {
@@ -66,6 +68,9 @@ export const queryKeys = {
     /** M2.12 — the purchase orders one account can book a pickup against. */
     purchaseOrders: (accountId: string, search: string) =>
       [...queryKeys.jobs.all, 'purchase-orders', accountId, search] as const,
+    /** The items a booking leaves out for one account, suburb and date (23 Nov). */
+    unofferedItems: (accountId: string, placeId: string, readyDate: string) =>
+      [...queryKeys.jobs.all, 'unoffered-items', accountId, placeId, readyDate] as const,
   },
 
   invoices: {
@@ -83,6 +88,9 @@ export const queryKeys = {
     zoneVolume: (filters: unknown) => [...queryKeys.reports.all, 'zone-volume', filters] as const,
     financial: (filters: unknown) => [...queryKeys.reports.all, 'financial', filters] as const,
     certificates: (query: ListQuery) => [...queryKeys.reports.all, 'certificates', query] as const,
+    /** A customer's monthly pickup report email (16 Nov). */
+    pickupReportEmail: (accountId: string) =>
+      [...queryKeys.reports.all, 'pickup-report-email', accountId] as const,
   },
 
   drivers: {
@@ -236,5 +244,6 @@ export const queryKeys = {
     runSheet: (runId: string) => [...queryKeys.dispatch.all, 'run-sheet', runId] as const,
     map: (date: string) => [...queryKeys.dispatch.all, 'map', date] as const,
     drivers: () => [...queryKeys.dispatch.all, 'drivers'] as const,
+    liveDrivers: () => [...queryKeys.dispatch.all, 'live-drivers'] as const,
   },
 } as const;

@@ -9,6 +9,7 @@ import {
   type BrandId,
   type CaptureMode,
   type CertificateDelivery,
+  type CertificateType,
   type CommercialTermsImpact,
   type CommercialTermsResult,
   type InvitationResult,
@@ -100,6 +101,8 @@ export interface AccountProvision {
   certificateDelivery: CertificateDelivery;
   /** Already parsed into a clean list by `CertificateEmailsSchema`. */
   certificateEmails: string[];
+  /** Matt, 16 Nov — what their certificates show: m² and kg, or kg only. */
+  certificateType: CertificateType;
   /*
    * `termsAgreedOffSystem` used to be here, and was the ONE field the two doors
    * answered differently — the last thing standing between them. It went with
@@ -303,6 +306,7 @@ export const accountService = {
       receivesCertificates: input.receivesCertificates,
       certificateDelivery: input.certificateDelivery,
       certificateEmails: input.certificateEmails,
+      certificateType: input.certificateType,
       /*
        * Matt, 21 Oct — the onboarding tick IS the terms question. Ticked: their
        * administrator signs the terms on first sign-in. Unticked: covered by a
@@ -397,6 +401,7 @@ export const accountService = {
       receivesCertificates: draft.receivesCertificates,
       certificateDelivery: draft.certificateDelivery,
       certificateEmails: draft.certificateEmails,
+      certificateType: draft.certificateType,
     });
 
     // Last, and unable to throw — see `sendWelcome`.
@@ -478,6 +483,7 @@ export const accountService = {
       certificateEmails: input.certificateEmails,
       receivesCertificates: input.receivesCertificates,
       certificateDelivery: input.certificateDelivery,
+      certificateType: input.certificateType,
       notes: input.notes.trim(),
       /*
        * A blank name leaves the existing contact ALONE rather than deleting it.

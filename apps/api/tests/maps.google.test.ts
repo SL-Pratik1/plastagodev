@@ -496,16 +496,41 @@ describe('looking up a picked address', () => {
       suburb: 'Kellyville',
       postcode: '2155',
       state: 'NSW',
+      latitude: null,
+      longitude: null,
     });
   });
 
-  it('closes the session and asks only for the address pieces', async () => {
+  it('gives the point Google placed it at — for dropping a zone pin (16 Nov)', async () => {
+    fetchMock.mockResolvedValueOnce(
+      ok({ addressComponents: ALLAMBIE, location: { latitude: -33.6931, longitude: 150.9545 } }),
+    );
+
+    await expect(
+      createGoogleMapsProvider().lookUpAddress({ id: 'ChIJ46', sessionToken: SESSION }),
+    ).resolves.toMatchObject({ suburb: 'Kellyville', latitude: -33.6931, longitude: 150.9545 });
+  });
+
+  it('drops a point that is not in Australia rather than pinning a zone overseas', async () => {
+    fetchMock.mockResolvedValueOnce(
+      ok({ addressComponents: ALLAMBIE, location: { latitude: 51.5, longitude: -0.12 } }),
+    );
+
+    await expect(
+      createGoogleMapsProvider().lookUpAddress({ id: 'ChIJ46', sessionToken: SESSION }),
+    ).resolves.toMatchObject({ latitude: null, longitude: null });
+  });
+
+  it('closes the session and asks only for the address pieces and their point', async () => {
     await lookUp(ALLAMBIE);
 
     const [url, init] = fetchMock.mock.calls[0] as [URL, RequestInit];
     expect(`${url.origin}${url.pathname}`).toBe('https://places.googleapis.com/v1/places/ChIJ46');
     expect(url.searchParams.get('sessionToken')).toBe(SESSION);
-    expect(init.headers).toMatchObject({ 'X-Goog-Api-Key': KEY, 'X-Goog-FieldMask': 'addressComponents' });
+    expect(init.headers).toMatchObject({
+      'X-Goog-Api-Key': KEY,
+      'X-Goog-FieldMask': 'addressComponents,location',
+    });
   });
 
   it('writes a unit the Australian way', async () => {

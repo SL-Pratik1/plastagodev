@@ -11,7 +11,17 @@ export function useUserList(query: ListQuery) {
     queryFn: () => users.list(query),
     // Keeps the previous page on screen while the next one loads, so paging
     // does not flash an empty grid. The spinner in the toolbar says it is busy.
-    placeholderData: (previous) => previous,
+    //
+    // ⚠️ Not across Staff ↔ Customers (16 Nov): the other tab's people would
+    // sit under this tab's heading until the list arrived. A different scope
+    // — or a different customer's page — loads fresh instead.
+    placeholderData: (previous, previousQuery) => {
+      const before = previousQuery?.queryKey[2];
+      const same =
+        before?.filters?.scope === query.filters?.scope &&
+        before?.filters?.account === query.filters?.account;
+      return same ? previous : undefined;
+    },
   });
 }
 

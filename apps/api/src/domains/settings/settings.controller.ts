@@ -6,10 +6,12 @@ import type {
   InvoicingSettingsSchema,
   LogoUploadRequestSchema,
   RateCardCreateSchema,
+  RateCardServicePricesWriteSchema,
   RateCardUpdateSchema,
   RateScheduleCreateSchema,
   ZoneCreateSchema,
   ZoneOrderSchema,
+  ZonePricesSetSchema,
   ZoneUpdateSchema,
 } from '@plastago/shared';
 import type { Response } from 'express';
@@ -210,6 +212,19 @@ export const settingsController = {
     res.json(await settingsService.archiveZone(req.validated.params.id, callerOf(req)));
   },
 
+  setZonePrices: async (
+    req: ValidatedRequest<{ params: typeof ZoneIdParamsSchema; body: typeof ZonePricesSetSchema }>,
+    res: Response,
+  ): Promise<void> => {
+    res.json(
+      await settingsService.setZonePrices(
+        req.validated.params.id,
+        req.validated.body,
+        callerOf(req),
+      ),
+    );
+  },
+
   restoreZone: async (
     req: ValidatedRequest<{ params: typeof ZoneIdParamsSchema }>,
     res: Response,
@@ -225,6 +240,23 @@ export const settingsController = {
     // 201 with the stored card: the id may have been derived from the label, so
     // the caller cannot know it without being told.
     res.status(201).json(created);
+  },
+
+  /** A card's own additional-charge prices (Matt, 16 Nov). */
+  setRateCardServicePrices: async (
+    req: ValidatedRequest<{
+      params: typeof RateCardIdParamsSchema;
+      body: typeof RateCardServicePricesWriteSchema;
+    }>,
+    res: Response,
+  ): Promise<void> => {
+    res.json(
+      await settingsService.setRateCardServicePrices(
+        req.validated.params.id,
+        req.validated.body,
+        callerOf(req),
+      ),
+    );
   },
 
   renameRateCard: async (

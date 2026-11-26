@@ -2,6 +2,8 @@ import {
   AccountUpdateSchema,
   CERTIFICATE_DELIVERIES,
   CERTIFICATE_DELIVERY_LABELS,
+  CERTIFICATE_TYPES,
+  CERTIFICATE_TYPE_LABELS,
   type Account,
   type AccountUpdate,
   type AccountUpdateInput,
@@ -101,6 +103,7 @@ export function CustomerEditDialog({
       certificateEmails: account.certificateEmails.join(', '),
       receivesCertificates: account.receivesCertificates,
       certificateDelivery: account.certificateDelivery,
+      certificateType: account.certificateType,
       notes: account.notes,
     },
   });
@@ -303,23 +306,43 @@ export function CustomerEditDialog({
             )}
           </div>
 
-          {/* Matt, 2 Nov — some customers only want them in the portal. */}
           {receivesCertificates === true && (
-            <Field
-              id="ce-certificate-delivery"
-              label="How certificates reach them"
-              error={errors.certificateDelivery?.message}
-            >
-              {(aria) => (
-                <Select {...aria} {...register('certificateDelivery')}>
-                  {CERTIFICATE_DELIVERIES.map((delivery) => (
-                    <option key={delivery} value={delivery}>
-                      {CERTIFICATE_DELIVERY_LABELS[delivery]}
-                    </option>
-                  ))}
-                </Select>
-              )}
-            </Field>
+            <>
+              {/* Matt, 16 Nov — "2 different types of recycling certificates". */}
+              <Field
+                id="ce-certificate-type"
+                label="Certificate shows"
+                error={errors.certificateType?.message}
+                hint="A certificate covering a pickup with no m² — a hook bin, say — shows kg only. Certificates already prepared keep theirs."
+              >
+                {(aria) => (
+                  <Select {...aria} {...register('certificateType')}>
+                    {CERTIFICATE_TYPES.map((type) => (
+                      <option key={type} value={type}>
+                        {CERTIFICATE_TYPE_LABELS[type]}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+              </Field>
+
+              {/* Matt, 2 Nov — some customers only want them in the portal. */}
+              <Field
+                id="ce-certificate-delivery"
+                label="How certificates reach them"
+                error={errors.certificateDelivery?.message}
+              >
+                {(aria) => (
+                  <Select {...aria} {...register('certificateDelivery')}>
+                    {CERTIFICATE_DELIVERIES.map((delivery) => (
+                      <option key={delivery} value={delivery}>
+                        {CERTIFICATE_DELIVERY_LABELS[delivery]}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+              </Field>
+            </>
           )}
 
           <Field

@@ -2,7 +2,9 @@ import {
   PICKUP_VOLUME_MAX_ROWS,
   type Certificate,
   type CertificateScope,
+  type CertificateType,
   type CertificateWeightBasis,
+  type CertificateWeighingMethod,
   type PageMeta,
   type PickupVolumeFilters,
   type ReportFilters,
@@ -320,6 +322,11 @@ export const reportRepository = {
       .filter((id) => mongoose.isValidObjectId(id))
       .map((id) => new mongoose.Types.ObjectId(id));
     if (accountIds.length > 0) match.accountId = { $in: accountIds };
+    // What was collected (Matt, 16 Nov). None chosen means every item.
+    const freightItemIds = (filters.freightItemIds ?? [])
+      .filter((id) => mongoose.isValidObjectId(id))
+      .map((id) => new mongoose.Types.ObjectId(id));
+    if (freightItemIds.length > 0) match.freightItemId = { $in: freightItemIds };
     const zoneFilter = filters.zoneId ? toObjectId(filters.zoneId) : null;
     if (zoneFilter) match.zoneId = zoneFilter;
     if (filters.suburb) match.suburb = filters.suburb;
@@ -610,10 +617,14 @@ export const reportRepository = {
   }): Promise<{
     jobs: number;
     areaM2: number | null;
+    /** How many of the jobs carried an m² — fewer than `jobs` makes it kg only (24 Nov). */
+    areaJobs: number;
     weightKg: number;
     siteName: string | null;
     /** The brands the covered jobs were collected under — their freight items' (6 Nov). */
     brandIds: string[];
+    /** Which scale weighed them (16 Nov). */
+    weighingMethod: CertificateWeighingMethod;
   }> {
     /*
      * ⚠️ SYDNEY day boundaries, not UTC ones.
@@ -667,6 +678,7 @@ export const reportRepository = {
       weightKg: number;
       siteName: string;
       brandIds: mongoose.Types.ObjectId[];
+      weighbridgeJobs: number;
     }>([
       { $match: match },
       {
@@ -674,17 +686,35 @@ export const reportRepository = {
           _id: null,
           jobs: { $sum: 1 },
           areaM2: { $sum: { $ifNull: ['$expectedAreaM2', 0] } },
-          // How many jobs carried an area at all — see the null rule below.
-          areaJobs: { $sum: { $cond: [{ $ne: ['$expectedAreaM2', null] }, 1, 0] } },
+          /*
+           * How many jobs carried an area at all — see the null rule below, and
+           * the kg-only rule in the service (24 Nov). Missing, null and zero are
+           * all "no m²": a job is never certified as having installed 0 m².
+           */
+          areaJobs: { $sum: { $cond: [{ $gt: [{ $ifNull: ['$expectedAreaM2', 0] }, 0] }, 1, 0] } },
           weightKg: { $sum: { $ifNull: ['$recoveredWeightKg', 0] } },
           siteName: { $first: '$siteName' },
           brandIds: { $addToSet: '$brandId' },
+          // Which scale weighed them (16 Nov) — a job before then was the crane's.
+          weighbridgeJobs: {
+            $sum: { $cond: [{ $eq: ['$weighingMethod', 'weighbridge'] }, 1, 0] },
+          },
         },
       },
     ]);
 
     const row = rows[0];
-    if (!row) return { jobs: 0, areaM2: null, weightKg: 0, siteName: null, brandIds: [] };
+    if (!row) {
+      return {
+        jobs: 0,
+        areaM2: null,
+        areaJobs: 0,
+        weightKg: 0,
+        siteName: null,
+        brandIds: [],
+        weighingMethod: 'crane-scale' as const,
+      };
+    }
 
     return {
       jobs: row.jobs,
@@ -694,9 +724,16 @@ export const reportRepository = {
        * claim they installed no plasterboard.
        */
       areaM2: row.areaJobs > 0 ? row.areaM2 : null,
+      areaJobs: row.areaJobs,
       weightKg: row.weightKg,
       siteName: row.siteName,
       brandIds: row.brandIds.map((id) => String(id)),
+      weighingMethod:
+        row.weighbridgeJobs === 0
+          ? ('crane-scale' as const)
+          : row.weighbridgeJobs === row.jobs
+            ? ('weighbridge' as const)
+            : ('both' as const),
     };
   },
 
@@ -780,9 +817,9 @@ export const reportRepository = {
    * this returns a list rather than the caller looping: the office may have
    * prepared one by hand before the truck reached the tip.
    */
-  async certifiableJobsOnRun(runId: string): Promise<
-    Array<{ jobId: string; accountId: string; completedOn: string }>
-  > {
+  async certifiableJobsOnRun(
+    runId: string,
+  ): Promise<Array<{ jobId: string; accountId: string; completedOn: string }>> {
     if (!mongoose.isValidObjectId(runId)) return [];
 
     const jobs = await JobModel.find({
@@ -793,7 +830,13 @@ export const reportRepository = {
       completedAt: { $ne: null },
     })
       .select({ accountId: 1, completedAt: 1 })
-      .lean<Array<{ _id: mongoose.Types.ObjectId; accountId: mongoose.Types.ObjectId; completedAt: Date }>>();
+      .lean<
+        Array<{
+          _id: mongoose.Types.ObjectId;
+          accountId: mongoose.Types.ObjectId;
+          completedAt: Date;
+        }>
+      >();
 
     if (jobs.length === 0) return [];
 
@@ -833,7 +876,9 @@ export const reportRepository = {
     jobs: number;
     areaM2: number | null;
     kgDiverted: number;
+    certificateType: CertificateType;
     weightBasis: CertificateWeightBasis;
+    weighingMethod: CertificateWeighingMethod;
     docketNumber: string | null;
     tippedOffAt: Date | null;
   }): Promise<string> {
@@ -954,7 +999,9 @@ interface RawCertificate {
   jobs: number;
   areaM2: number | null;
   kgDiverted: number;
+  certificateType?: CertificateType | null;
   weightBasis: CertificateWeightBasis | null;
+  weighingMethod?: CertificateWeighingMethod | null;
   docketNumber: string | null;
   tippedOffAt: Date | null;
   issuedAt: Date | null;
@@ -998,12 +1045,16 @@ function toCertificate(row: RawCertificate): Certificate {
     jobs: row.jobs,
     areaM2: row.areaM2,
     kgDiverted: row.kgDiverted,
+    // Before 16 Nov there was one certificate, and it printed both figures.
+    certificateType: row.certificateType ?? 'm2-and-kg',
     /*
      * Defaulted for rows written before the basis was recorded. `weighed` is
      * the safe direction: every certificate that existed then was prepared
      * under the same rule this column now makes explicit.
      */
     weightBasis: row.weightBasis ?? 'weighed',
+    // Before 16 Nov every certificate was crane-weighed.
+    weighingMethod: row.weighingMethod ?? 'crane-scale',
     docketNumber: row.docketNumber ?? null,
     tippedOffAt: row.tippedOffAt ? row.tippedOffAt.toISOString() : null,
     issuedAt: row.issuedAt ? row.issuedAt.toISOString() : null,

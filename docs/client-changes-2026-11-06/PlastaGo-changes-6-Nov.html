@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PlastaGo changes, 6 November</title>
+<style>
+@page { size: A4; margin: 16mm 16mm 18mm; }
+:root { --green: #1d3a28; --green-2: #2f5a3f; --tint: #eef4ef; --line: #d8e0da; --muted: #5d6b62; --ink: #1b221e; }
+* { box-sizing: border-box; }
+html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body { margin: 0; background: #fff; color: var(--ink); font: 10.5pt/1.45 "Segoe UI", "Helvetica Neue", Arial, sans-serif; }
+.cover { border-left: 5px solid var(--green); padding: 2mm 0 2mm 6mm; margin-bottom: 7mm; }
+.cover .brand { font-weight: 700; color: var(--green); letter-spacing: .02em; font-size: 12pt; }
+h1 { font-size: 21pt; line-height: 1.2; margin: 1.5mm 0 3mm; color: var(--ink); }
+.lede { font-size: 11.5pt; margin: 0 0 2mm; }
+.note { color: var(--muted); margin: 0; font-size: 9.5pt; }
+h2 { font-size: 13pt; color: var(--green); margin: 0 0 3mm; }
+h2.group { border-bottom: 2px solid var(--green); padding-bottom: 1.5mm; margin-top: 8mm; text-transform: uppercase; letter-spacing: .06em; font-size: 10.5pt; }
+h3 { font-size: 14pt; margin: 6mm 0 2.5mm; display: flex; align-items: center; gap: 3mm; break-after: avoid; }
+.num { display: inline-flex; align-items: center; justify-content: center; width: 8mm; height: 8mm; border-radius: 50%; background: var(--green); color: #fff; font-size: 11pt; flex: none; }
+p { margin: 0 0 2mm; }
+ul, ol { margin: 0 0 3mm; padding-left: 6mm; }
+li { margin: 0 0 1mm; }
+ul.tight { margin-bottom: 0; }
+table.summary { width: 100%; border-collapse: collapse; font-size: 9.5pt; }
+table.summary th { text-align: left; background: var(--green); color: #fff; font-weight: 600; padding: 2mm 2.5mm; }
+table.summary td { padding: 2.2mm 2.5mm; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.summary td:first-child { font-weight: 700; color: var(--green); width: 6mm; }
+table.summary td:last-child { color: var(--muted); width: 44mm; }
+table.summary tr:nth-child(even) td { background: #f7faf7; }
+.result { background: var(--tint); border-left: 4px solid var(--green-2); border-radius: 0 2mm 2mm 0; padding: 3mm 4mm; margin: 3mm 0; break-inside: avoid; }
+.result .label { font-size: 8.5pt; text-transform: uppercase; letter-spacing: .07em; font-weight: 700; color: var(--green-2); margin-bottom: 1.2mm; }
+.result p:last-child { margin-bottom: 0; }
+table.mini { border-collapse: collapse; width: 100%; font-size: 9.5pt; margin-top: 1mm; }
+table.mini th { text-align: left; font-weight: 600; color: var(--muted); padding: 1mm 2mm; border-bottom: 1px solid var(--line); }
+table.mini td { padding: 1.3mm 2mm; border-bottom: 1px solid var(--line); }
+.where { margin: 0 0 4mm; }
+.where span { display: inline-block; background: var(--green); color: #fff; font-size: 8pt; font-weight: 700; text-transform: uppercase; letter-spacing: .07em; border-radius: 1mm; padding: .4mm 1.8mm; margin-right: 2mm; }
+figure { margin: 0 0 5mm; break-inside: avoid; }
+.crop { overflow: hidden; border: 1px solid var(--line); border-radius: 1.5mm; background: #fff; }
+.crop img { display: block; }
+figcaption { font-size: 9pt; color: var(--muted); margin-top: 1.5mm; line-height: 1.35; }
+.row { display: flex; gap: 5mm; align-items: flex-start; justify-content: center; break-inside: avoid; margin-bottom: 1mm; }
+.row figure { flex: none; }
+h2, h3, .result, .lbl { break-after: avoid; }
+.lbl { margin-bottom: 1mm; }
+.beside { display: flex; gap: 6mm; align-items: flex-start; break-inside: avoid; }
+.beside .text { flex: 1; min-width: 0; }
+.beside figure { flex: none; margin-top: 1mm; }
+.break { break-before: page; }
+section { margin-bottom: 2mm; }
+.asks > li { margin-bottom: 2.5mm; }
+.asks ul { margin-top: 1mm; }
+</style>
+</head>
+<body>
+
+<header class="cover">
+  <div class="brand">PlastaGo</div>
+  <h1>Changes from the 6 November show-and-tell</h1>
+  <p class="lede">At the show-and-tell on 6 November you asked for six changes. All six are built and tested.
+  For each one, this document shows what you asked for, what we built, what it means for you, and where to find it.</p>
+  <p class="note">The screenshots come from a demo copy with sample customers, jobs and prices, not your live data.</p>
+</header>
+
+<h2 class="first">Summary</h2>
+<table class="summary">
+  <thead><tr><th>#</th><th>Change</th><th>What it means for you</th><th>Where to find it</th></tr></thead>
+  <tbody>
+    <tr><td>1</td><td><b>No service fee on set-price items</b></td><td>A hook bin or skip bin is charged its set price only. Plasterboard is unchanged.</td><td>Jobs → Create job</td></tr>
+    <tr><td>2</td><td><b>Quantity on set-price items</b></td><td>Book 2 hook bins as one job and it's charged 2 × the price. You can change the number later.</td><td>Jobs → Create job, and a job → Change quantity</td></tr>
+    <tr><td>3</td><td><b>The brand comes from the freight item</b></td><td>A BrickGo item gets a BrickGo invoice and certificate. Customers no longer have a brand.</td><td>Settings → Pricing → Freight items</td></tr>
+    <tr><td>4</td><td><b>Suburbs from a pin and a distance</b></td><td>Pick a centre and a distance. Every NSW suburb inside goes into the zone in one click.</td><td>Settings → Pricing → Zones → Add suburbs from a pin</td></tr>
+    <tr><td>5</td><td><b>Driver messages stay in the bell</b></td><td>A new driver message shows in the bell list without refreshing the page.</td><td>The bell, top right</td></tr>
+    <tr><td>6</td><td><b>The sign-in page updates itself</b></td><td>After a new release, nobody needs to refresh the sign-in page.</td><td>The sign-in page</td></tr>
+  </tbody>
+</table>
+
+<h2 class="group">Pricing and booking</h2>
+
+<section>
+<h3><span class="num">1</span>No service fee on set-price items</h3>
+<p><b>What you asked for:</b> A hook bin or skip bin has one flat price, so it shouldn't also get the zone's service fee. Plasterboard keeps the service fee plus its m² rate or weight charge.</p>
+<p class="lbl"><b>What we built:</b></p>
+<ul>
+  <li>A freight item priced as <b>“Set price per zone”</b>, such as a hook bin, skip bin or bricks, is charged its set price only. There is no service fee line.</li>
+  <li>Plasterboard is unchanged: the service fee plus the m² rate, or the fixed weight charge.</li>
+  <li>The Estimate on Create job and the rate card screen both say which rule applies.</li>
+  <li>When this goes live, open set-price jobs that aren't invoiced yet lose their service fee, once. Each one shows <b>“Price updated”</b> on its timeline. Invoices already raised don't change.</li>
+</ul>
+<div class="result"><div class="label">What it means for you</div><p>Example: Sydney on the Tier 1 rate card, with a $220 service fee, $0.16 per m² and a hook bin 10 m³ at $1,500.</p>
+<table class="mini">
+  <tr><th></th><th>Before</th><th>Now</th></tr>
+  <tr><td>1 hook bin 10 m³</td><td>$220 + $1,500 = <b>$1,720</b> ex GST</td><td><b>$1,500</b> ex GST</td></tr>
+  <tr><td>500 m² of plasterboard</td><td>$220 + 500 × $0.16 = <b>$300</b> ex GST</td><td><b>$300</b> ex GST, the same</td></tr>
+</table></div>
+<p class="where"><span>Where</span>Jobs → Create job (the Estimate on the right). Set prices live in Settings → Pricing → Rate cards.</p>
+<div class="row"><figure style="width:66.7mm"><div class="crop" style="aspect-ratio:0.7098"><img src="screenshots/bins-01-create-two-bins.png" alt="" style="width:403.226%;margin-left:-296.371%;margin-top:-24.924%"></div><figcaption>A hook bin: one line at the set price, and no service fee.</figcaption></figure><figure style="width:66.7mm"><div class="crop" style="aspect-ratio:0.6736"><img src="screenshots/bins-02-plasterboard.png" alt="" style="width:403.226%;margin-left:-296.371%;margin-top:-24.924%"></div><figcaption>Plasterboard: the service fee plus the m² charge, as before.</figcaption></figure></div>
+</section>
+
+<section>
+<h3><span class="num">2</span>Quantity on set-price items</h3>
+<p><b>What you asked for:</b> When a site has two hook bins, book them as one job and charge 2 × the price.</p>
+<p class="lbl"><b>What we built:</b></p>
+<ul>
+  <li>Create job asks for a <b>Quantity</b> (1 to 50) when the freight item has a set price. It replaces “Expected m²” for those items.</li>
+  <li>The price is the quantity × the set price, for example 2 × $1,500 = $3,000.</li>
+  <li>The job page shows the quantity with a <b>Change quantity</b> button. The job is repriced straight away. You can change it until the job is invoiced.</li>
+  <li>The quantity shows on the Jobs list, on Dispatch, on the driver's run sheet, in the customer portal and on the invoice.</li>
+  <li>Super Admin, Operations and Office staff can change a quantity.</li>
+</ul>
+<p class="lbl"><b>How to use it:</b></p>
+<ol>
+  <li>Go to <b>Jobs → Create job</b>, choose a hook bin, and type the Quantity.</li>
+  <li>To change it later, open the job, click <b>Change quantity</b>, then <b>Save quantity</b>.</li>
+</ol>
+<div class="result"><div class="label">What it means for you</div><p>2 hook bins 10 m³ in Sydney: <b>$3,000</b> ex GST ($3,300 inc GST).<br>
+Changed to 3 on the job page: <b>$4,500</b> ex GST ($4,950 inc GST). The invoice line reads <b>3 × $1,500.00</b>.</p></div>
+<p class="where"><span>Where</span>Jobs → Create job, and Jobs → a job → Change quantity.</p>
+<div class="row"><figure style="width:135.7mm"><div class="crop" style="aspect-ratio:2.5054"><img src="screenshots/bins-01-create-two-bins.png" alt="" style="width:198.020%;margin-left:-43.168%;margin-top:-17.961%"></div><figcaption>Create job: a hook bin asks for a Quantity instead of m².</figcaption></figure></div>
+<div class="row"><figure style="width:65.9mm"><div class="crop" style="aspect-ratio:0.7323"><img src="screenshots/bins-03-job-page.png" alt="" style="width:406.504%;margin-left:-299.187%;margin-top:-70.465%"></div><figcaption>The job page: the quantity and the price.</figcaption></figure><figure style="width:107.1mm"><div class="crop" style="aspect-ratio:1.6203"><img src="screenshots/bins-04-change-quantity.png" alt="" style="width:100.000%;margin-left:-0.000%;margin-top:-0.000%"></div><figcaption>Change quantity reprices the job.</figcaption></figure></div>
+</section>
+
+<section>
+<div class="row"><figure style="width:58.1mm"><div class="crop" style="aspect-ratio:0.8286"><img src="screenshots/bins-06-dispatch.png" alt="" style="width:462.963%;margin-left:-107.870%;margin-top:-105.136%"></div><figcaption>Dispatch: each job card shows the count.</figcaption></figure><figure style="width:84.0mm"><div class="crop" style="aspect-ratio:0.9031"><img src="screenshots/bins-07-driver.png" alt="" style="width:100.000%;margin-left:-0.000%;margin-top:-18.275%"></div><figcaption>The driver's run sheet (driver.plastago.com.au).</figcaption></figure></div>
+<div class="row"><figure style="width:150.0mm"><div class="crop" style="aspect-ratio:1.4308"><img src="screenshots/bins-08-invoice.png" alt="" style="width:116.279%;margin-left:-8.140%;margin-top:-4.934%"></div><figcaption>The invoice: Qty 3 at $1,500.00, with no service fee line. In the demo the photo link starts with localhost; on the live site it starts with erp.plastago.com.au.</figcaption></figure></div>
+</section>
+
+<h2 class="group break">Brands</h2>
+
+<section>
+<h3><span class="num">3</span>The brand comes from the freight item</h3>
+<p><b>What you asked for:</b> The brand belongs to what we collect, not to the customer. Customers, the portal and the texts stay the same. Only the invoice and the recycling certificate change. Each freight item gets a Brand dropdown.</p>
+<p class="lbl"><b>What we built:</b></p>
+<ul>
+  <li>Each freight item has a <b>Brand</b>. The freight item list shows which brand each one is <b>“Invoiced as”</b>.</li>
+  <li>A job takes its brand from its freight item when it's booked. Its invoice and recycling certificate use that brand's logo, company name, ABN, invoice prefix, bank account and payment terms.</li>
+  <li>Customers no longer have a brand. The Brand field is gone from New customer, the Customers list and the customer page. Any customer can book any freight item.</li>
+  <li>One customer can have PlastaGo and BrickGo invoices side by side, in the office and in their portal. Each invoice has its own prefix.</li>
+  <li>Settings → Brands shows how many freight items use each brand. A brand can't be archived while a switched-on freight item still uses it.</li>
+  <li>A recycling certificate is issued under one brand, so jobs from two brands go on separate certificates.</li>
+  <li>Jobs already booked and invoices already raised keep the brand they have.</li>
+</ul>
+<p class="lbl"><b>How to use it:</b></p>
+<ol>
+  <li>Go to <b>Settings → Brands → Add brand</b>, and fill in the company name, ABN, bank account, invoice prefix and logo.</li>
+  <li>Go to <b>Settings → Pricing → Freight items</b>, then <b>Add freight item</b> or <b>Edit</b>, and choose the Brand.</li>
+  <li>Give the item a price on each rate card that should offer it.</li>
+</ol>
+<div class="result"><div class="label">What it means for you</div><p>One customer, iPlasta Pty Ltd, with two jobs:</p>
+<ul class="tight">
+  <li>Hook bins → invoice <b>PGE-104244</b> from <b>PlastaGo Pty Ltd</b>.</li>
+  <li>Bricks → invoice <b>BGO-104245</b> from <b>BrickGo Recycling</b>, with BrickGo's ABN and bank account, plus a BrickGo recycling certificate.</li>
+</ul></div>
+<p class="where"><span>Where</span>Settings → Pricing → Freight items (the Brand on each item), and Settings → Brands.</p>
+</section>
+
+<section>
+<div class="row"><figure style="width:107.5mm"><div class="crop" style="aspect-ratio:0.9760"><img src="screenshots/brand-01-item-brand.png" alt="" style="width:250.000%;margin-left:-75.000%;margin-top:-32.922%"></div><figcaption>Add or edit a freight item: choose its Brand. (EasyLift and BrickGo are demo brands.)</figcaption></figure></div>
+<div class="row"><figure style="width:178.0mm"><div class="crop" style="aspect-ratio:2.9690"><img src="screenshots/brand-03-brands.png" alt="" style="width:130.890%;margin-left:-28.534%;margin-top:-23.217%"></div><figcaption>Settings → Brands: how many freight items each brand has.</figcaption></figure></div>
+<div class="row"><figure style="width:178.0mm"><div class="crop" style="aspect-ratio:6.3883"><img src="screenshots/brand-06-customer-invoices.png" alt="" style="width:130.890%;margin-left:-28.534%;margin-top:-32.275%"></div><figcaption>Customers → iPlasta Pty Ltd → Invoices: a BrickGo invoice (BGO-) next to a PlastaGo one (PGE-).</figcaption></figure></div>
+<div class="row"><figure style="width:178.0mm"><div class="crop" style="aspect-ratio:5.0478"><img src="screenshots/brand-07-portal-invoices.png" alt="" style="width:125.471%;margin-left:-23.588%;margin-top:-33.299%"></div><figcaption>The customer portal → Invoices: the customer sees both, each with its own prefix.</figcaption></figure></div>
+</section>
+
+<section>
+<div class="row"><figure style="width:128.0mm"><div class="crop" style="aspect-ratio:1.4308"><img src="screenshots/brand-04-invoice-brickgo.png" alt="" style="width:116.279%;margin-left:-8.140%;margin-top:-4.934%"></div><figcaption>The bricks invoice, issued by BrickGo Recycling with its own ABN, prefix and bank account.</figcaption></figure></div>
+<div class="row"><figure style="width:128.0mm"><div class="crop" style="aspect-ratio:1.4653"><img src="screenshots/brand-05-certificate-brickgo.png" alt="" style="width:116.279%;margin-left:-8.140%;margin-top:-4.934%"></div><figcaption>The recycling certificate for the same job, also under BrickGo.</figcaption></figure></div>
+</section>
+
+<h2 class="group">Zones</h2>
+
+<section>
+<h3><span class="num">4</span>Suburbs from a pin and a distance</h3>
+<p><b>What you asked for:</b> Put a pin on the map and say “everything within 25 km goes into this zone”, instead of adding suburbs one by one.</p>
+<p class="lbl"><b>What we built:</b></p>
+<ul>
+  <li>Every zone has a new <b>Add suburbs from a pin</b> link. It also opens straight after you create a New zone.</li>
+  <li>Choose the centre by typing a suburb or postcode, or by clicking the map. Type the distance (1 to 100 km) and click <b>Find suburbs</b>.</li>
+  <li>PlastaGo lists every NSW suburb inside the circle, nearest first, with its distance. Each one is marked <b>New</b>, <b>Already here</b>, <b>In another zone</b> or <b>Retired</b>.</li>
+  <li>New suburbs are ticked for you. A suburb that's in another zone moves only if you tick it.</li>
+  <li>One click adds them all. The zone remembers its pin and distance for next time.</li>
+  <li>Moving a suburb to another zone changes the price of its next booking. Jobs already booked keep their price.</li>
+  <li>PlastaGo now holds a list of 5,277 NSW suburbs, each with its postcode and centre point. The list comes from a free public list of Australian postcodes.</li>
+</ul>
+<p class="lbl"><b>How to use it:</b></p>
+<ol>
+  <li>Go to <b>Settings → Pricing → Zones</b> and click <b>Add suburbs from a pin</b> on the zone.</li>
+  <li>Choose the centre and the distance, then click <b>Find suburbs</b>.</li>
+  <li>Check the ticks, then click <b>Add … and move …</b>.</li>
+</ol>
+<div class="result"><div class="label">What it means for you</div><p>Sydney, centred on Parramatta, within 5 km: <b>33 suburbs</b> found, 32 of them new and 1 in another zone.
+One click took Sydney from <b>10 suburbs to 43</b>.</p></div>
+<p class="where"><span>Where</span>Settings → Pricing → Zones → Add suburbs from a pin.</p>
+</section>
+
+<section>
+<div class="row"><figure style="width:125.0mm"><div class="crop" style="aspect-ratio:0.8704"><img src="screenshots/zones-02-dialog.png" alt="" style="width:190.840%;margin-left:-45.420%;margin-top:-6.539%"></div><figcaption>Within 5 km of Parramatta. In the demo, Westmead had been put in Wollongong to show a suburb from another zone. The demo can't load Google Maps, so a note shows instead. On the live site you see the map with the pin and the circle.</figcaption></figure></div>
+<div class="row"><figure style="width:178.0mm"><div class="crop" style="aspect-ratio:2.3019"><img src="screenshots/zones-03-added.png" alt="" style="width:130.890%;margin-left:-28.534%;margin-top:-43.443%"></div><figcaption>After one click: Sydney has 43 suburbs.</figcaption></figure></div>
+</section>
+
+<h2 class="group">Everyday use</h2>
+
+<section>
+<h3><span class="num">5</span>Driver messages stay in the bell</h3>
+<p><b>What you saw:</b> In the demo, a driver's message popped up, but it wasn't in the bell list.</p>
+<p><b>Why:</b> The bell list was loaded once, when the page opened. A new message reached the pop-up, but the list only caught up after a page refresh.</p>
+<p class="lbl"><b>What we built:</b></p>
+<ul>
+  <li>The bell list now refreshes every 20 seconds, and again each time you open it.</li>
+  <li>Closing the pop-up with × doesn't lose the message. It stays in the bell until it's read.</li>
+</ul>
+<div class="result"><div class="label">What it means for you</div><p>A driver's message is in the bell within 20 seconds, with no refresh.</p></div>
+<p class="where"><span>Where</span>The bell at the top right of every office screen.</p>
+<div class="row"><figure style="width:73.5mm"><div class="crop" style="aspect-ratio:2.4230"><img src="screenshots/bell-01-popup.png" alt="" style="width:365.631%;margin-left:-78.062%;margin-top:-199.843%"></div><figcaption>The pop-up when a driver sends a message.</figcaption></figure><figure style="width:67.7mm"><div class="crop" style="aspect-ratio:0.7427"><img src="screenshots/bell-02-list.png" alt="" style="width:396.825%;margin-left:-220.635%;margin-top:-4.799%"></div><figcaption>The same message in the bell list.</figcaption></figure></div>
+</section>
+
+<section>
+<h3><span class="num">6</span>The sign-in page updates itself</h3>
+<div class="beside"><div class="text">
+<p><b>What you saw:</b> After the 5 November release, your sign-in page still showed the old email-only screen until it was refreshed.</p>
+<p><b>Why:</b> PlastaGo picks up a new release when you move to another screen. The sign-in page is a single screen, so it kept waiting.</p>
+<p class="lbl"><b>What we built:</b></p>
+<ul>
+  <li>When a new release is out, the sign-in page and the Forgot password page switch to it by themselves.</li>
+  <li>They only do this while nothing has been typed, so they never wipe what someone is typing.</li>
+</ul>
+<div class="result"><div class="label">What it means for you</div><p>Nobody needs to refresh the sign-in page or clear their browser after a release. This time only, someone who still has the old page open may need to refresh it once.</p></div>
+<p class="where"><span>Where</span>The sign-in page.</p>
+</div><figure style="width:58.0mm"><div class="crop" style="aspect-ratio:0.8421"><img src="screenshots/signin-01.png" alt="" style="width:303.030%;margin-left:-171.212%;margin-top:-26.989%"></div><figcaption>The sign-in page.</figcaption></figure></div>
+</section>
+
+</body>
+</html>

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import type { Role } from '@plastago/shared';
+import type { Role, XeroInvoiceStatus } from '@plastago/shared';
 import { env } from '../../config/env.js';
 import {
   isExpired,
@@ -76,8 +76,62 @@ export interface XeroStatus {
   message: string | null;
   /** ISO. When the grant lapses if nothing refreshes it. */
   refreshExpiresAt: string | null;
-  /** What an invoice becomes in Xero, so the page can state it plainly. */
-  invoiceStatus: 'DRAFT' | 'AUTHORISED';
+  /** What an invoice becomes in Xero — the "Send invoices as" setting (25 Nov). */
+  invoiceStatus: XeroInvoiceStatus;
+  /** Who last changed that setting, and when. Null until somebody has. */
+  invoiceStatusChangedBy: string | null;
+  invoiceStatusChangedAt: string | null;
+}
+
+/**
+ * What one invoice goes into Xero as, and why (25 Nov).
+ *
+ * - Already Approved in Xero → stays Approved. Xero will not take an approved
+ *   invoice back to Draft, so a re-send must not ask it to.
+ * - Setting is Draft → Draft.
+ * - Setting is Approved, but a line has no Xero account code → Draft, with
+ *   the reason. An approved invoice goes straight into the books, and a line
+ *   with no account has nowhere in them to go; the accountant codes it in
+ *   Xero, or the office adds the code and sends it again.
+ * - Otherwise → Approved.
+ */
+export function chooseInvoiceStatus(input: {
+  setting: XeroInvoiceStatus;
+  previouslySentAs: XeroInvoiceStatus | null;
+  lines: ReadonlyArray<{ description: string; accountCode: string | null }>;
+}): { status: XeroInvoiceStatus; reason: string | null } {
+  if (input.previouslySentAs === 'AUTHORISED') return { status: 'AUTHORISED', reason: null };
+  if (input.setting === 'DRAFT') return { status: 'DRAFT', reason: null };
+
+  const uncoded = input.lines.filter((line) => !line.accountCode?.trim());
+  if (uncoded.length === 0) return { status: 'AUTHORISED', reason: null };
+
+  const shown = uncoded.slice(0, 3).map((line) => `“${shorten(line.description)}”`);
+  const more =
+    uncoded.length > shown.length ? ` and ${String(uncoded.length - shown.length)} more` : '';
+  const total = input.lines.length;
+  const count =
+    total === 1
+      ? 'This invoice’s only line has'
+      : uncoded.length === total
+        ? `All ${String(total)} of this invoice’s lines have`
+        : uncoded.length === 1
+          ? `1 of this invoice’s ${String(total)} lines has`
+          : `${String(uncoded.length)} of this invoice’s ${String(total)} lines have`;
+
+  // The cause, not a heading: the invoice page titles it "Sent as Draft, not Approved".
+  return {
+    status: 'DRAFT',
+    reason:
+      `${count} no Xero account code — ${shown.join(', ')}${more}. ` +
+      'Add the account code to the freight item or charge in Settings, then send it to Xero again.',
+  };
+}
+
+/** A line description, short enough for a sentence. */
+function shorten(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > 60 ? `${flat.slice(0, 57)}…` : flat;
 }
 
 export const xeroService = {
@@ -91,9 +145,12 @@ export const xeroService = {
   async status(caller: Caller): Promise<XeroStatus> {
     assertXeroAdmin(caller);
 
+    const setting = await xeroRepository.findSetting();
     const base = {
       configured: xeroClient.enabled,
-      invoiceStatus: env.XERO_INVOICE_STATUS,
+      invoiceStatus: setting?.invoiceStatus ?? env.XERO_INVOICE_STATUS,
+      invoiceStatusChangedBy: setting?.updatedByName ?? null,
+      invoiceStatusChangedAt: setting ? setting.updatedAt.toISOString() : null,
     };
 
     if (!xeroClient.enabled) {
@@ -139,7 +196,11 @@ export const xeroService = {
       connectedAt: connection.connectedAt.toISOString(),
       lastRefreshAt: connection.lastRefreshAt?.toISOString() ?? null,
       state:
-        connection.status === 'needs-reconnect' ? 'needs-reconnect' : expiring ? 'expiring' : 'connected',
+        connection.status === 'needs-reconnect'
+          ? 'needs-reconnect'
+          : expiring
+            ? 'expiring'
+            : 'connected',
       message:
         connection.statusMessage ??
         (expiring
@@ -147,6 +208,32 @@ export const xeroService = {
           : null),
       refreshExpiresAt: connection.refreshExpiresAt.toISOString(),
     };
+  },
+
+  /**
+   * "Send invoices as: Draft / Approved" (25 Nov). Super Admin only.
+   *
+   * Applies to every invoice sent to Xero from now on, and to a re-send of one
+   * still in Draft. An invoice already Approved in Xero stays Approved.
+   * Answers with the page's new status, so the page shows who changed it.
+   */
+  async setInvoiceStatus(
+    input: { invoiceStatus: XeroInvoiceStatus },
+    caller: Caller,
+  ): Promise<XeroStatus> {
+    assertXeroAdmin(caller);
+
+    await xeroRepository.saveInvoiceStatus({
+      invoiceStatus: input.invoiceStatus,
+      userId: caller.userId,
+      name: caller.name,
+    });
+    log.info(
+      { invoiceStatus: input.invoiceStatus, by: caller.name },
+      'xero invoice status changed',
+    );
+
+    return xeroService.status(caller);
   },
 
   /**
@@ -283,10 +370,7 @@ export const xeroService = {
       connectedByName: pending.name,
     });
 
-    log.info(
-      { organisation: chosen.tenantName, by: pending.name },
-      'xero connected',
-    );
+    log.info({ organisation: chosen.tenantName, by: pending.name }, 'xero connected');
 
     return { ok: true, message: `Connected to ${chosen.tenantName}.` };
   },
@@ -367,7 +451,8 @@ export const xeroService = {
     try {
       token = await withAccessToken(connection);
     } catch (error) {
-      const message = error instanceof AppError ? error.message : 'Could not authenticate with Xero';
+      const message =
+        error instanceof AppError ? error.message : 'Could not authenticate with Xero';
       await invoiceRepository.recordXeroResult({ id: invoiceId, state: 'failed', message });
       return { pushed: false, message };
     }
@@ -390,13 +475,28 @@ export const xeroService = {
 
     /* ── The invoice ──────────────────────────────────────────────────── */
 
-    const lines: XeroInvoiceLine[] = full.lines.map((line) => ({
-      description: line.description,
-      quantity: line.quantity,
-      // Already a decimal STRING (§6A.10 #1). Never converted to a float —
-      // that is how a cent goes missing on a hundred-line invoice.
-      unitAmount: line.unitRate,
-    }));
+    /*
+     * Each line's Xero account and item code (Matt, 16 Nov), found through the
+     * charge it came from — read NOW, not frozen on the line, so a code fixed
+     * after a failed send is the one the retry carries. A line with no code
+     * goes without one, as before.
+     */
+    const [codes, setting] = await Promise.all([
+      invoiceRepository.xeroCodesForLines(invoiceId),
+      xeroRepository.findSetting(),
+    ]);
+    const lines: XeroInvoiceLine[] = full.lines.map((line) => {
+      const { accountCode, itemCode } = codes.get(line.id) ?? { accountCode: null, itemCode: null };
+      return {
+        description: line.description,
+        quantity: line.quantity,
+        // Already a decimal STRING (§6A.10 #1). Never converted to a float —
+        // that is how a cent goes missing on a hundred-line invoice.
+        unitAmount: line.unitRate,
+        ...(accountCode ? { accountCode } : {}),
+        ...(itemCode ? { itemCode } : {}),
+      };
+    });
 
     if (lines.length === 0) {
       const message = 'This invoice has no lines, so there is nothing to send to Xero.';
@@ -404,7 +504,21 @@ export const xeroService = {
       return { pushed: false, message };
     }
 
+    /*
+     * Draft or Approved (25 Nov) — the setting, unless a line has no account
+     * code, in which case Draft and the invoice records why.
+     */
+    const decision = chooseInvoiceStatus({
+      setting: setting?.invoiceStatus ?? env.XERO_INVOICE_STATUS,
+      previouslySentAs: invoice.xeroSentAs,
+      lines: lines.map((line) => ({
+        description: line.description,
+        accountCode: line.accountCode ?? null,
+      })),
+    });
+
     const pushed = await xeroClient.upsertInvoice(token, connection.tenantId, {
+      status: decision.status,
       ...(invoice.xeroInvoiceId ? { xeroInvoiceId: invoice.xeroInvoiceId } : {}),
       contactId: contact.value.contactId,
       invoiceNumber: String(invoice.invoiceNumber),
@@ -422,15 +536,32 @@ export const xeroService = {
       return { pushed: false, message: pushed.detail };
     }
 
+    /*
+     * Recorded as what XERO says it now is, where that is one of the two — the
+     * honest answer to "what was it sent as" if Xero ever kept something other
+     * than what was asked. The reason only stands if it went as Draft.
+     */
+    const sentAs: XeroInvoiceStatus =
+      pushed.value.status === 'DRAFT' || pushed.value.status === 'AUTHORISED'
+        ? pushed.value.status
+        : decision.status;
+
     await invoiceRepository.recordXeroResult({
       id: invoiceId,
       state: 'synced',
       message: null,
       xeroInvoiceId: pushed.value.invoiceId,
+      sentAs: { status: sentAs, reason: sentAs === 'DRAFT' ? decision.reason : null },
     });
 
     log.info(
-      { invoiceId, invoiceNumber: invoice.invoiceNumber, xeroInvoiceId: pushed.value.invoiceId },
+      {
+        invoiceId,
+        invoiceNumber: invoice.invoiceNumber,
+        xeroInvoiceId: pushed.value.invoiceId,
+        sentAs,
+        downgraded: decision.reason !== null,
+      },
       'invoice pushed to Xero',
     );
 
@@ -488,7 +619,8 @@ export const xeroService = {
       // `PAID` is Xero's own terminal state. `amountDue === 0` is checked too
       // because an invoice settled by a credit note reaches zero without ever
       // being stamped PAID, and the office would otherwise chase it forever.
-      const settled = remote.status === 'PAID' || (remote.amountDue !== null && remote.amountDue <= 0);
+      const settled =
+        remote.status === 'PAID' || (remote.amountDue !== null && remote.amountDue <= 0);
 
       if (settled) {
         await xeroRepository.markPaid(
@@ -668,9 +800,7 @@ function today(): string {
 
 function assertXeroAdmin(caller: Caller): void {
   if (!caller.roles.some((role) => XERO_ADMIN_ROLES.has(role))) {
-    throw AppError.forbidden(
-      'Only a super administrator can manage the Xero connection',
-    );
+    throw AppError.forbidden('Only a super administrator can manage the Xero connection');
   }
 }
 

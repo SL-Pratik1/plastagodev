@@ -179,6 +179,33 @@ describe('filling a run', () => {
   });
 
   /*
+   * "Add to run" from the job page (Matt, 16 Nov) reaches jobs the board never
+   * offered. A cancelled job also has no run — it must not become a stop.
+   */
+  it.each(['cancelled', 'completed', 'futile'] as const)(
+    'refuses a %s job, and says why',
+    async (status) => {
+      const { run } = await runWithStops(1);
+      const [job] = runs.seedJobs('closed'.padStart(24, '0'));
+      runs.setStopStatus(job!, status);
+
+      await expect(dispatchService.addJobToRun(run.id, job!)).rejects.toMatchObject({
+        status: 409,
+        message: expect.stringContaining('cannot go on a run') as unknown,
+      });
+      expect(runs.run(run.id)?.stops).toHaveLength(1);
+    },
+  );
+
+  it('says when there is no such job', async () => {
+    const { run } = await runWithStops(1);
+
+    await expect(
+      dispatchService.addJobToRun(run.id, 'nojob'.padStart(24, '0')),
+    ).rejects.toMatchObject({ status: 404 });
+  });
+
+  /*
    * A job on two runs is a stop that gets collected twice or not at all. The
    * allocator is told to take it off the other run rather than having it
    * silently moved.

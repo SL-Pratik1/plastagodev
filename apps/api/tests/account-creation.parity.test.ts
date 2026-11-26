@@ -159,11 +159,11 @@ const TERMS = {
 } as const;
 
 function directDraft(overrides: Partial<AccountDraft> = {}): AccountDraft {
-  return { ...TERMS, notes: '', sendInvitation: false, receivesCertificates: false, certificateDelivery: 'email', certificateEmails: [], ...overrides };
+  return { ...TERMS, notes: '', sendInvitation: false, receivesCertificates: false, certificateDelivery: 'email', certificateEmails: [], certificateType: 'm2-and-kg', ...overrides };
 }
 
 function conversion(overrides: Partial<LeadConversion> = {}): LeadConversion {
-  return { ...TERMS, notes: '', sendInvitation: false, receivesCertificates: false, certificateDelivery: 'email', certificateEmails: [], ...overrides };
+  return { ...TERMS, notes: '', sendInvitation: false, receivesCertificates: false, certificateDelivery: 'email', certificateEmails: [], certificateType: 'm2-and-kg', ...overrides };
 }
 
 beforeEach(() => {
@@ -207,12 +207,13 @@ describe('both doors into the customer list', () => {
     );
   });
 
-  // Matt, 2 Nov — certificate delivery and several addresses, through both doors.
-  it('write the same certificate delivery and addresses', async () => {
+  // Matt, 2 Nov — certificate delivery and several addresses; 16 Nov — the certificate type.
+  it('write the same certificate delivery, addresses and type', async () => {
     const certificates = {
       receivesCertificates: true,
       certificateDelivery: 'portal' as const,
       certificateEmails: ['esg@acme.com.au', 'site@acme.com.au'],
+      certificateType: 'kg-only' as const,
     };
     await accountService.create(directDraft(certificates));
     await leadService.convert(LEAD_ID, conversion(certificates), OPERATIONS);

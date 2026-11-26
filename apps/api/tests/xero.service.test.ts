@@ -58,6 +58,14 @@ let connectionsResponse: Record<string, unknown> = { ok: true, value: [] };
 let getInvoicesResponse: Record<string, unknown> = { ok: true, value: [] };
 /** The payload the last `upsertInvoice` was given, for assertions. */
 let lastUpsertPayload: Record<string, unknown> | null = null;
+/** Each line's Xero codes, by line id (16 Nov). None unless a test says. */
+let lineCodes = new Map<string, { accountCode: string | null; itemCode: string | null }>();
+/** The saved "Send invoices as" choice (25 Nov). None unless a test says. */
+let setting: {
+  invoiceStatus: 'DRAFT' | 'AUTHORISED';
+  updatedByName: string | null;
+  updatedAt: Date;
+} | null = null;
 
 vi.mock('../src/domains/xero/xero.repository.js', () => ({
   xeroRepository: {
@@ -98,7 +106,12 @@ vi.mock('../src/domains/xero/xero.repository.js', () => ({
       connection = null;
       return Promise.resolve();
     },
-    createState: (input: { state: string; startedByUserId: string; startedByName: string; expiresAt: Date }) => {
+    createState: (input: {
+      state: string;
+      startedByUserId: string;
+      startedByName: string;
+      expiresAt: Date;
+    }) => {
       states.set(input.state, {
         userId: input.startedByUserId,
         name: input.startedByName,
@@ -110,6 +123,15 @@ vi.mock('../src/domains/xero/xero.repository.js', () => ({
       const row = states.get(state) ?? null;
       states.delete(state);
       return Promise.resolve(row);
+    },
+    findSetting: () => Promise.resolve(setting),
+    saveInvoiceStatus: (input: { invoiceStatus: 'DRAFT' | 'AUTHORISED'; name: string }) => {
+      setting = {
+        invoiceStatus: input.invoiceStatus,
+        updatedByName: input.name,
+        updatedAt: new Date(),
+      };
+      return Promise.resolve();
     },
     findPushable: () => Promise.resolve(pushableInvoice),
     findAwaitingPayment: () => Promise.resolve(awaitingPayment),
@@ -128,6 +150,7 @@ vi.mock('../src/domains/invoices/invoice.repository.js', () => ({
       return Promise.resolve(true);
     },
     findById: () => Promise.resolve(fullInvoice),
+    xeroCodesForLines: () => Promise.resolve(lineCodes),
   },
 }));
 
@@ -154,7 +177,9 @@ vi.mock('../src/integrations/xero.js', async () => {
       },
       refresh: () => {
         vendorCalls.push('refresh');
-        return Promise.resolve(refreshResponses.shift() ?? { ok: false, status: 400, detail: 'no response queued' });
+        return Promise.resolve(
+          refreshResponses.shift() ?? { ok: false, status: 400, detail: 'no response queued' },
+        );
       },
       connections: () => Promise.resolve(connectionsResponse),
       disconnect: () => {
@@ -162,7 +187,8 @@ vi.mock('../src/integrations/xero.js', async () => {
         return Promise.resolve({ ok: true, value: null });
       },
       findContact: () => Promise.resolve({ ok: true, value: { contactId: 'c1', name: 'Builder' } }),
-      createContact: () => Promise.resolve({ ok: true, value: { contactId: 'c1', name: 'Builder' } }),
+      createContact: () =>
+        Promise.resolve({ ok: true, value: { contactId: 'c1', name: 'Builder' } }),
       upsertInvoice: (_t: string, _tid: string, payload: Record<string, unknown>) => {
         vendorCalls.push('upsert');
         lastUpsertPayload = payload;
@@ -192,11 +218,19 @@ vi.mock('../src/config/env.js', async () => {
   };
 });
 
-const { xeroService } = await import('../src/domains/xero/xero.service.js');
+const { xeroService, chooseInvoiceStatus } = await import('../src/domains/xero/xero.service.js');
 const { seal } = await import('../src/lib/secret-box.js');
 
-const SUPER_ADMIN = { userId: '6aa25516f406854d6538653d', name: 'Matthew Browne', roles: ['super-admin'] as const };
-const OFFICE = { userId: '6aa25516f406854d6538653e', name: 'Office Person', roles: ['office-staff'] as const };
+const SUPER_ADMIN = {
+  userId: '6aa25516f406854d6538653d',
+  name: 'Matthew Browne',
+  roles: ['super-admin'] as const,
+};
+const OFFICE = {
+  userId: '6aa25516f406854d6538653e',
+  name: 'Office Person',
+  roles: ['office-staff'] as const,
+};
 
 /** A live connection whose ACCESS token has already expired. */
 function expiredConnection(): StoredConnection {
@@ -221,6 +255,8 @@ function liveConnection(): StoredConnection {
 }
 
 beforeEach(() => {
+  lineCodes = new Map();
+  setting = null;
   connection = null;
   states = new Map();
   invoiceResults = [];
@@ -282,7 +318,11 @@ describe('who may manage the connection', () => {
 
 describe('the OAuth handshake', () => {
   it('rejects a callback whose state was never issued', async () => {
-    const result = await xeroService.completeCallback({ code: 'abc', state: 'forged', error: null });
+    const result = await xeroService.completeCallback({
+      code: 'abc',
+      state: 'forged',
+      error: null,
+    });
 
     expect(result.ok).toBe(false);
     // Nothing was stored: the forged callback is inert.
@@ -404,7 +444,10 @@ describe('refresh token rotation', () => {
 describe('pushing an invoice', () => {
   it('sends the stored Xero id on a retry, so no duplicate is raised', async () => {
     connection = liveConnection();
-    pushableInvoice = { ...(pushableInvoice as Record<string, unknown>), xeroInvoiceId: 'x-existing' };
+    pushableInvoice = {
+      ...(pushableInvoice as Record<string, unknown>),
+      xeroInvoiceId: 'x-existing',
+    };
 
     await xeroService.pushInvoice('inv1');
 
@@ -456,6 +499,26 @@ describe('pushing an invoice', () => {
     const lines = (lastUpsertPayload?.lines ?? []) as { unitAmount: unknown }[];
     expect(lines[0]?.unitAmount).toBe('30.00');
     expect(typeof lines[0]?.unitAmount).toBe('string');
+  });
+
+  /* Matt, 16 Nov: "Xero ledger account" and "Xero Item Code" on every line. */
+  it('sends each line with its own account and item code, and a line without with none', async () => {
+    connection = liveConnection();
+    fullInvoice = {
+      accountName: 'Big Builder Pty Ltd',
+      lines: [
+        { id: 'line1', description: 'Service charge', quantity: 1, unitRate: '220.00' },
+        { id: 'line2', description: 'Recycling bags', quantity: 2, unitRate: '30.00' },
+      ],
+    };
+    lineCodes = new Map([['line1', { accountCode: '200', itemCode: 'PG-SVC' }]]);
+
+    await xeroService.pushInvoice('inv1');
+
+    const lines = (lastUpsertPayload?.lines ?? []) as Array<Record<string, unknown>>;
+    expect(lines[0]).toMatchObject({ accountCode: '200', itemCode: 'PG-SVC' });
+    expect(lines[1]).not.toHaveProperty('accountCode');
+    expect(lines[1]).not.toHaveProperty('itemCode');
   });
 
   it('records a rejection on the invoice rather than throwing at the batch', async () => {
@@ -512,7 +575,15 @@ describe('the payment sweep', () => {
     getInvoicesResponse = {
       ok: true,
       // Never stamped PAID, but nothing is owed.
-      value: [{ invoiceId: 'x-1', status: 'AUTHORISED', amountDue: 0, amountPaid: 0, fullyPaidOnDate: null }],
+      value: [
+        {
+          invoiceId: 'x-1',
+          status: 'AUTHORISED',
+          amountDue: 0,
+          amountPaid: 0,
+          fullyPaidOnDate: null,
+        },
+      ],
     };
 
     const result = await xeroService.syncPayments();
@@ -525,7 +596,15 @@ describe('the payment sweep', () => {
     awaitingPayment = [{ id: 'inv1', xeroInvoiceId: 'x-1' }];
     getInvoicesResponse = {
       ok: true,
-      value: [{ invoiceId: 'x-1', status: 'AUTHORISED', amountDue: 110, amountPaid: 0, fullyPaidOnDate: null }],
+      value: [
+        {
+          invoiceId: 'x-1',
+          status: 'AUTHORISED',
+          amountDue: 110,
+          amountPaid: 0,
+          fullyPaidOnDate: null,
+        },
+      ],
     };
 
     const result = await xeroService.syncPayments();
@@ -558,5 +637,203 @@ describe('disconnecting', () => {
     connection = null;
 
     await expect(xeroService.disconnect(SUPER_ADMIN)).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+/* ── Send invoices as: Draft / Approved (25 Nov) ──────────────────────────── */
+
+describe('chooseInvoiceStatus — what one invoice goes into Xero as', () => {
+  const coded = { description: 'Service charge', accountCode: '200' };
+  const uncoded = { description: 'Extra bags', accountCode: null };
+
+  it('sends Draft when the setting is Draft, with no reason to give', () => {
+    expect(
+      chooseInvoiceStatus({ setting: 'DRAFT', previouslySentAs: null, lines: [uncoded] }),
+    ).toEqual({
+      status: 'DRAFT',
+      reason: null,
+    });
+  });
+
+  it('sends Approved when the setting is Approved and every line has an account code', () => {
+    expect(
+      chooseInvoiceStatus({ setting: 'AUTHORISED', previouslySentAs: null, lines: [coded, coded] }),
+    ).toEqual({ status: 'AUTHORISED', reason: null });
+  });
+
+  it('falls back to Draft and names the line when one has no account code', () => {
+    const result = chooseInvoiceStatus({
+      setting: 'AUTHORISED',
+      previouslySentAs: null,
+      lines: [coded, uncoded],
+    });
+
+    expect(result.status).toBe('DRAFT');
+    expect(result.reason).toContain('1 of this invoice’s 2 lines has no Xero account code');
+    expect(result.reason).toContain('“Extra bags”');
+    expect(result.reason).toContain('send it to Xero again');
+  });
+
+  it('treats a blank account code as none', () => {
+    const result = chooseInvoiceStatus({
+      setting: 'AUTHORISED',
+      previouslySentAs: null,
+      lines: [{ description: 'Service charge', accountCode: '   ' }],
+    });
+    expect(result.status).toBe('DRAFT');
+    expect(result.reason).toContain('This invoice’s only line has no Xero account code');
+  });
+
+  it('names three lines and counts the rest', () => {
+    const lines = ['A', 'B', 'C', 'D', 'E'].map((description) => ({
+      description,
+      accountCode: null,
+    }));
+    const result = chooseInvoiceStatus({ setting: 'AUTHORISED', previouslySentAs: null, lines });
+    expect(result.reason).toContain('All 5 of this invoice’s lines have');
+    expect(result.reason).toContain('“A”, “B”, “C” and 2 more');
+  });
+
+  it('keeps an invoice already Approved in Xero Approved — Xero will not take it back to Draft', () => {
+    expect(
+      chooseInvoiceStatus({ setting: 'DRAFT', previouslySentAs: 'AUTHORISED', lines: [uncoded] }),
+    ).toEqual({ status: 'AUTHORISED', reason: null });
+  });
+
+  it('lets an invoice that went as Draft go Approved on a re-send once its codes are in', () => {
+    expect(
+      chooseInvoiceStatus({ setting: 'AUTHORISED', previouslySentAs: 'DRAFT', lines: [coded] }),
+    ).toEqual({ status: 'AUTHORISED', reason: null });
+  });
+});
+
+describe('pushing with the Draft / Approved setting', () => {
+  const twoLines = {
+    accountName: 'Big Builder Pty Ltd',
+    lines: [
+      { id: 'line1', description: 'Service charge', quantity: 1, unitRate: '220.00' },
+      { id: 'line2', description: 'Recycling bags', quantity: 2, unitRate: '30.00' },
+    ],
+  };
+
+  it('uses the environment default (Draft) until somebody saves a choice', async () => {
+    connection = liveConnection();
+
+    await xeroService.pushInvoice('inv1');
+
+    expect(lastUpsertPayload).toMatchObject({ status: 'DRAFT' });
+    expect(invoiceResults.at(-1)).toMatchObject({ sentAs: { status: 'DRAFT', reason: null } });
+  });
+
+  it('sends Approved when the setting is Approved and every line is coded', async () => {
+    connection = liveConnection();
+    setting = {
+      invoiceStatus: 'AUTHORISED',
+      updatedByName: 'Matthew Browne',
+      updatedAt: new Date(),
+    };
+    fullInvoice = twoLines;
+    lineCodes = new Map([
+      ['line1', { accountCode: '200', itemCode: null }],
+      ['line2', { accountCode: '200', itemCode: 'PG-BAG' }],
+    ]);
+    upsertResponse = {
+      ok: true,
+      value: { invoiceId: 'x-1', status: 'AUTHORISED', amountDue: 286 },
+    };
+
+    await xeroService.pushInvoice('inv1');
+
+    expect(lastUpsertPayload).toMatchObject({ status: 'AUTHORISED' });
+    expect(invoiceResults.at(-1)).toMatchObject({
+      state: 'synced',
+      sentAs: { status: 'AUTHORISED', reason: null },
+    });
+  });
+
+  it('sends Draft and records why when a line has no account code', async () => {
+    connection = liveConnection();
+    setting = {
+      invoiceStatus: 'AUTHORISED',
+      updatedByName: 'Matthew Browne',
+      updatedAt: new Date(),
+    };
+    fullInvoice = twoLines;
+    lineCodes = new Map([['line1', { accountCode: '200', itemCode: null }]]);
+
+    await xeroService.pushInvoice('inv1');
+
+    expect(lastUpsertPayload).toMatchObject({ status: 'DRAFT' });
+    const recorded = invoiceResults.at(-1) as { sentAs: { status: string; reason: string } };
+    expect(recorded.sentAs.status).toBe('DRAFT');
+    expect(recorded.sentAs.reason).toContain('“Recycling bags”');
+  });
+
+  it('records what Xero says it became, if that differs from what was asked', async () => {
+    connection = liveConnection();
+    setting = { invoiceStatus: 'AUTHORISED', updatedByName: null, updatedAt: new Date() };
+    lineCodes = new Map([['line1', { accountCode: '200', itemCode: null }]]);
+    fullInvoice = {
+      accountName: 'Big Builder Pty Ltd',
+      lines: [{ id: 'line1', description: 'Service charge', quantity: 1, unitRate: '220.00' }],
+    };
+    upsertResponse = { ok: true, value: { invoiceId: 'x-1', status: 'DRAFT', amountDue: 220 } };
+
+    await xeroService.pushInvoice('inv1');
+
+    expect(lastUpsertPayload).toMatchObject({ status: 'AUTHORISED' });
+    expect(invoiceResults.at(-1)).toMatchObject({ sentAs: { status: 'DRAFT', reason: null } });
+  });
+
+  it('keeps an already-Approved invoice Approved on a re-send, whatever the setting', async () => {
+    connection = liveConnection();
+    setting = { invoiceStatus: 'DRAFT', updatedByName: null, updatedAt: new Date() };
+    pushableInvoice = {
+      ...(pushableInvoice as Record<string, unknown>),
+      xeroInvoiceId: 'x-1',
+      xeroSentAs: 'AUTHORISED',
+    };
+    upsertResponse = { ok: true, value: { invoiceId: 'x-1', status: 'AUTHORISED', amountDue: 60 } };
+
+    await xeroService.pushInvoice('inv1');
+
+    expect(lastUpsertPayload).toMatchObject({ status: 'AUTHORISED', xeroInvoiceId: 'x-1' });
+  });
+
+  it('leaves "sent as" alone when Xero rejects the push', async () => {
+    connection = liveConnection();
+    upsertResponse = { ok: false, status: 400, detail: 'Account code 999 does not exist' };
+
+    await xeroService.pushInvoice('inv1');
+
+    expect(invoiceResults.at(-1)).toMatchObject({ state: 'failed' });
+    expect(invoiceResults.at(-1)).not.toHaveProperty('sentAs');
+  });
+});
+
+describe('the "Send invoices as" setting', () => {
+  it('lets a super admin change it, and says who did', async () => {
+    const status = await xeroService.setInvoiceStatus({ invoiceStatus: 'AUTHORISED' }, SUPER_ADMIN);
+
+    expect(status.invoiceStatus).toBe('AUTHORISED');
+    expect(status.invoiceStatusChangedBy).toBe('Matthew Browne');
+    expect(status.invoiceStatusChangedAt).not.toBeNull();
+  });
+
+  it('refuses anyone else, and changes nothing', async () => {
+    await expect(
+      xeroService.setInvoiceStatus({ invoiceStatus: 'AUTHORISED' }, OFFICE as never),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(setting).toBeNull();
+  });
+
+  it('reports Draft, changed by nobody, before any choice is saved', async () => {
+    const status = await xeroService.status(SUPER_ADMIN);
+
+    expect(status).toMatchObject({
+      invoiceStatus: 'DRAFT',
+      invoiceStatusChangedBy: null,
+      invoiceStatusChangedAt: null,
+    });
   });
 });

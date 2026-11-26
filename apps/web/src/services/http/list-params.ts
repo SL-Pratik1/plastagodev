@@ -16,9 +16,7 @@ import type { ListQuery } from '../types.js';
  * `?status=` reaches the server as an empty string that fails an enum check —
  * so the user sees a validation error for a filter they just turned off.
  */
-export function listParams(
-  query: ListQuery,
-): Record<string, string | number | undefined> {
+export function listParams(query: ListQuery): Record<string, string | number | undefined> {
   const params: Record<string, string | number | undefined> = {
     page: query.page,
     pageSize: query.pageSize,

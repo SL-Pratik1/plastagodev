@@ -19,6 +19,7 @@ import { useEffect, useState, useRef } from 'react';
 import { useSearchParams } from 'react-router';
 import { DetailList } from '@/components/detail-list';
 import { PageHeader } from '@/components/page-header';
+import { XeroInvoiceStatusCard } from '@/features/xero/components/invoice-status-card';
 import { useConnectXero, useDisconnectXero, useXeroStatus } from '@/features/xero/queries';
 import { describeError } from '@/lib/error-message';
 import { formatDate, formatDateTime, formatRelative } from '@/lib/format';
@@ -142,6 +143,8 @@ export function AdminXeroPage(): React.JSX.Element {
           title="Xero is not configured on this environment"
           description="Set XERO_PROVIDER=xero and the Xero client credentials in the API environment, then restart the API."
         />
+        {/* Choosable before Xero is set up, so it is right from the first invoice. */}
+        <XeroInvoiceStatusCard status={data} />
       </div>
     );
   }
@@ -274,7 +277,8 @@ export function AdminXeroPage(): React.JSX.Element {
             items={[
               {
                 label: 'Invoices out',
-                value: 'Pushed to Xero when the office marks them Sent. A retry updates the same invoice rather than raising a second one.',
+                value:
+                  'Pushed to Xero when the office marks them Sent. A retry updates the same invoice rather than raising a second one.',
               },
               {
                 label: 'Contacts',
@@ -282,34 +286,16 @@ export function AdminXeroPage(): React.JSX.Element {
               },
               {
                 label: 'Payment in',
-                value: 'When an invoice is settled in Xero, PlastaGo moves it from Sent to Paid on its own.',
-              },
-              {
-                label: 'They become',
-                value: (
-                  <span className="flex items-center gap-2">
-                    <Badge variant={data.invoiceStatus === 'DRAFT' ? 'outline' : 'success'}>
-                      {data.invoiceStatus}
-                    </Badge>
-                    <span className="text-muted-foreground">
-                      {data.invoiceStatus === 'DRAFT'
-                        ? 'in Xero — the accountant approves them there'
-                        : 'in Xero — live in the books immediately, with no review'}
-                    </span>
-                  </span>
-                ),
+                value:
+                  'When an invoice is settled in Xero, PlastaGo moves it from Sent to Paid on its own.',
               },
             ]}
           />
-
-          {data.invoiceStatus === 'AUTHORISED' && (
-            <Alert variant="warning" title="Invoices go straight into the ledger">
-              Nothing reviews them between PlastaGo and the books. Set XERO_INVOICE_STATUS=DRAFT in
-              the API environment if the accountant would rather approve them first.
-            </Alert>
-          )}
         </CardContent>
       </Card>
+
+      {/* ── Draft or Approved (25 Nov) ───────────────────────────────── */}
+      <XeroInvoiceStatusCard status={data} />
 
       <ConfirmDialog
         open={confirmOpen}

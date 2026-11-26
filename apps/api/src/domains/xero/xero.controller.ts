@@ -1,3 +1,4 @@
+import type { XeroInvoiceSettingSchema } from '@plastago/shared';
 import type { Request, Response } from 'express';
 import { publicUrlFor } from '../../config/env.js';
 import { AppError } from '../../lib/app-error.js';
@@ -25,6 +26,13 @@ const XERO_PAGE = '/admin/xero';
 export const xeroController = {
   status: async (req: Request, res: Response): Promise<void> => {
     res.json(await xeroService.status(callerFrom(req)));
+  },
+
+  setInvoiceStatus: async (
+    req: ValidatedRequest<{ body: typeof XeroInvoiceSettingSchema }>,
+    res: Response,
+  ): Promise<void> => {
+    res.json(await xeroService.setInvoiceStatus(req.validated.body, callerFrom(req)));
   },
 
   /**

@@ -39,6 +39,22 @@ export function useSaveEmailTemplate() {
   );
 }
 
+/** The "Keep a copy" switch (Matt, 16 Nov). */
+export function useSetEmailKeepCopy() {
+  const { emailTemplates } = useServices();
+  return useTemplateMutation(({ key, keepCopy }: { key: EmailTemplateKey; keepCopy: boolean }) =>
+    emailTemplates.setKeepCopy(key, keepCopy),
+  );
+}
+
+/** The On/Off switch (Matt, 16 Nov). */
+export function useSetEmailEnabled() {
+  const { emailTemplates } = useServices();
+  return useTemplateMutation(({ key, enabled }: { key: EmailTemplateKey; enabled: boolean }) =>
+    emailTemplates.setEnabled(key, enabled),
+  );
+}
+
 export function useResetEmailTemplate() {
   const { emailTemplates } = useServices();
   return useTemplateMutation((key: EmailTemplateKey) => emailTemplates.reset(key));

@@ -6,10 +6,12 @@ import {
   InvoicingSettingsSchema,
   LogoUploadRequestSchema,
   RateCardCreateSchema,
+  RateCardServicePricesWriteSchema,
   RateCardUpdateSchema,
   RateScheduleCreateSchema,
   ZoneCreateSchema,
   ZoneOrderSchema,
+  ZonePricesSetSchema,
   ZoneUpdateSchema,
 } from '@plastago/shared';
 import { Router } from 'express';
@@ -210,6 +212,17 @@ settingsRouter.post(
   asyncHandler(settingsController.restoreZone),
 );
 
+/**
+ * A new zone's prices on the cards that have none for it (20 Nov). The same
+ * roles as "Change prices" — it is a price, and it never overwrites one.
+ */
+settingsRouter.put(
+  '/zones/:id/prices',
+  ADMIN,
+  validate({ params: ZoneIdParamsSchema, body: ZonePricesSetSchema }),
+  asyncHandler(settingsController.setZonePrices),
+);
+
 /** ⚠️ RETIRES the zone. It is never removed — see `zoneSchema.archived`. */
 settingsRouter.delete(
   '/zones/:id',
@@ -242,6 +255,14 @@ settingsRouter.patch(
  * Making the safe operation the only representable one is stronger than
  * validating against the unsafe one.
  */
+/** A card's own additional-charge prices (Matt, 16 Nov) — the whole list at once. */
+settingsRouter.put(
+  '/rate-cards/:id/service-prices',
+  ADMIN,
+  validate({ params: RateCardIdParamsSchema, body: RateCardServicePricesWriteSchema }),
+  asyncHandler(settingsController.setRateCardServicePrices),
+);
+
 settingsRouter.post(
   '/rate-cards/:id/schedules',
   ADMIN,

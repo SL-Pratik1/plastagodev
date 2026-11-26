@@ -8,6 +8,7 @@ import type {
   DriverLists,
   DriverListWrite,
   RateCardCreate,
+  RateCardServicePricesWrite,
   RateCardSummary,
   RateCardUpdate,
   RateScheduleCreate,
@@ -16,6 +17,8 @@ import type {
   ZoneCreate,
   ZoneRateInput,
   ZoneOrder,
+  ZonePricesResult,
+  ZonePricesSet,
   ZoneSummary,
   ZoneUpdate,
   InvoiceTemplate,
@@ -28,6 +31,7 @@ import type {
 } from '@plastago/shared';
 import { AppError } from '../../lib/app-error.js';
 import { logger } from '../../lib/logger.js';
+import { withTransaction } from '../../lib/transaction.js';
 import { settingsRepository } from './settings.repository.js';
 import { buildKey, getStorage, SETTINGS_OWNER } from '../../integrations/storage.js';
 import { renderInvoicePdf } from '../../integrations/invoice-pdf.js';
@@ -369,28 +373,14 @@ export const settingsService = {
     }
 
     /*
-     * ── The first zone is the exception, and only the first ────────────────
-     * Copying is what stops a new zone pricing nothing. On an EMPTY register
-     * there is nothing to copy and nothing to break: no rate card prices any
-     * zone yet, so the card the administrator creates next will price this one
-     * as a matter of course.
-     *
-     * ⚠️ The moment one zone exists, a source is required again. Otherwise a
-     * second zone could be added with no rates beside a priced one, and the
-     * first sign of it would be a booking refused with a 503 weeks later —
-     * which is the failure this field was added to prevent.
+     * ── No source means no prices yet (20 Nov) ────────────────────────────
+     * It used to be refused for any zone but the first, because an unpriced
+     * zone surfaced weeks later as a 503 on a booking. That failure is gone:
+     * the settings screen marks the zone "Needs prices" on every card that
+     * lacks it, "Set prices" fills them in one table, and a booking there is
+     * refused on the suburb with a sentence saying so. Prices belong on the
+     * rate cards, so the zone form asks for a name only.
      */
-    const existing = await settingsRepository.countZones();
-
-    if (input.copyRatesFromZoneId === null && existing > 0) {
-      throw AppError.validation('Pick a zone to copy prices from', [
-        {
-          path: 'copyRatesFromZoneId',
-          message: 'Choose one of the zones from the list — a zone with no prices cannot be booked',
-        },
-      ]);
-    }
-
     const source =
       input.copyRatesFromZoneId === null
         ? null
@@ -418,9 +408,11 @@ export const settingsService = {
      * the screen where that gets fixed. Logged at `warn` because the zone prices
      * nothing until a schedule is issued, and nobody would otherwise be told.
      */
-    if (rowsCopied === 0) {
+    if (source === null) {
+      log.info({ zoneId: id, slug }, 'zone created — no prices yet, set them per card');
+    } else if (rowsCopied === 0) {
       log.warn(
-        { zoneId: id, slug, copiedFrom: source?.slug ?? null },
+        { zoneId: id, slug, copiedFrom: source.slug },
         'zone created with NO rates — no card had a schedule to copy',
       );
     } else {
@@ -428,6 +420,78 @@ export const settingsService = {
     }
 
     return findZoneOrThrow(id);
+  },
+
+  /**
+   * A zone's prices on rate cards that have none for it (20 Nov) — "Set prices".
+   *
+   * All or nothing: every card is checked before anything is written, so a
+   * refusal on the third card never leaves the first two half-done. A card that
+   * already prices the zone is refused by name — changing a price is "Change
+   * prices", which keeps the old one as history; this never overwrites.
+   */
+  async setZonePrices(
+    zoneId: string,
+    input: ZonePricesSet,
+    caller: Caller,
+  ): Promise<ZonePricesResult> {
+    assertWriter(caller);
+    const zone = await findZoneOrThrow(zoneId);
+    if (zone.archived) {
+      throw AppError.conflict(
+        `${zone.label} is switched off. Switch it back on before pricing it.`,
+      );
+    }
+
+    const elsewhere = input.cards.filter((card) => card.rate.zoneId !== zoneId);
+    if (elsewhere.length > 0) {
+      throw AppError.validation('Those prices are for another zone', [
+        { path: 'cards', message: 'Reload the page and try again' },
+      ]);
+    }
+    await assertItemRules(input.cards.map((card) => card.rate));
+
+    const plans: Array<{
+      rateCardId: string;
+      rate: ZonePricesSet['cards'][number]['rate'];
+      gaps: Array<{ from: Date; to: Date | null }>;
+    }> = [];
+    const problems: Array<{ path: string; message: string }> = [];
+    for (const [index, entry] of input.cards.entries()) {
+      const card = await assertCardExists(entry.rateCardId);
+      const { windows, gaps } = await settingsRepository.zoneRateGaps(entry.rateCardId, zoneId);
+      if (windows === 0) {
+        problems.push({
+          path: `cards.${String(index)}`,
+          message: `${card.label} has no prices in force yet — give it prices with Change prices first`,
+        });
+      } else if (gaps.length === 0) {
+        problems.push({
+          path: `cards.${String(index)}`,
+          message: `${card.label} already has prices for ${zone.label} — change them with Change prices`,
+        });
+      } else {
+        plans.push({ rateCardId: entry.rateCardId, rate: entry.rate, gaps });
+      }
+    }
+    if (problems.length > 0) {
+      throw AppError.validation(problems[0]?.message ?? 'Check the prices', problems);
+    }
+
+    await withTransaction(
+      async (session) => {
+        for (const plan of plans) {
+          await settingsRepository.fillZoneRates(plan.rateCardId, plan.rate, plan.gaps, session);
+        }
+      },
+      { label: 'set-zone-prices' },
+    );
+
+    log.info(
+      { zoneId, cards: plans.map((plan) => plan.rateCardId), by: caller.userId ?? null },
+      'zone priced on rate cards',
+    );
+    return { pricedCardIds: plans.map((plan) => plan.rateCardId) };
   },
 
   /**
@@ -599,6 +663,52 @@ export const settingsService = {
     });
 
     log.info({ rateCardId: id, effectiveFrom: input.effectiveFrom }, 'rate card created');
+    return findCardOrThrow(id);
+  },
+
+  /**
+   * A card's own prices for additional charges (Matt, 16 Nov: "Additional
+   * Charges need to be on the rate card so they can be different for different
+   * customers"). Blank goes back to the standard price.
+   *
+   * Prices a charge from the moment it is raised; a charge already on a job
+   * keeps what it was raised at.
+   */
+  async setRateCardServicePrices(
+    id: string,
+    input: RateCardServicePricesWrite,
+    caller: Caller,
+  ): Promise<RateCardSummary> {
+    assertWriter(caller);
+    await assertCardExists(id);
+
+    const services = await settingsRepository.additionalServiceIndex();
+    const seen = new Set<string>();
+    const prices: Array<{ additionalServiceId: string; value: string }> = [];
+
+    for (const [index, entry] of input.prices.entries()) {
+      const service = services.get(entry.code);
+      if (!service) {
+        throw AppError.validation('A charge on the list no longer exists — reload and try again', [
+          { path: `prices.${String(index)}.code`, message: `No charge "${entry.code}"` },
+        ]);
+      }
+      if (seen.has(entry.code)) {
+        throw AppError.validation(`${service.label} is on the list twice`, [
+          { path: `prices.${String(index)}.code`, message: 'Give each charge one price' },
+        ]);
+      }
+      seen.add(entry.code);
+      if (entry.value === null) continue;
+      assertPercentageInRange(service.kind, entry.value);
+      prices.push({ additionalServiceId: service.id, value: entry.value });
+    }
+
+    await settingsRepository.setCardServicePrices(id, prices);
+    log.info(
+      { rateCardId: id, prices: prices.length, by: caller.name },
+      'card charge prices saved',
+    );
     return findCardOrThrow(id);
   },
 
@@ -1090,6 +1200,42 @@ async function assertPricesEveryZone(rates: readonly ZoneRateInput[]): Promise<v
     );
   }
 
+  await assertItemRules(rates);
+}
+
+/**
+ * The freight-item rules on a zone's prices, shared by "Change prices" and
+ * "Set prices" (20 Nov): own figures only for Multi Rate items, a price only
+ * for Single Rate ones.
+ */
+async function assertItemRules(rates: readonly ZoneRateInput[]): Promise<void> {
+  /*
+   * Own figures for a freight item that is not Multi Rate (16 Nov) — a Single
+   * Rate item has its one price above, and figures stored for it would price
+   * nothing. A switched-off item may keep them, as with prices.
+   */
+  const ratedItems = rates.flatMap((rate) =>
+    rate.itemRates.map((itemRate) => itemRate.freightItemId),
+  );
+  if (ratedItems.length > 0) {
+    const multiRate = new Set(
+      (await freightItemRepository.list())
+        .filter((item) => item.pricing === 'plasterboard-rate')
+        .map((item) => item.id),
+    );
+    const wrong = [...new Set(ratedItems)].filter((id) => !multiRate.has(id));
+    if (wrong.length > 0) {
+      throw AppError.validation(
+        'Only Multi Rate freight items have their own service and weight charge',
+        wrong.map(() => ({
+          path: 'zones',
+          message:
+            'A service and weight charge is for a freight item that is not Multi Rate — reload and try again',
+        })),
+      );
+    }
+  }
+
   /*
    * A price for a freight item that is not a set-price item (Matt, 2 Nov).
    * Stored, it would price nothing and confuse whoever reads the table next.
@@ -1108,11 +1254,10 @@ async function assertPricesEveryZone(rates: readonly ZoneRateInput[]): Promise<v
     const wrong = [...new Set(named)].filter((id) => !setPrice.has(id));
     if (wrong.length > 0) {
       throw AppError.validation(
-        'Only set-price freight items have a price on a rate card',
+        'Only Single Rate freight items have a price on a rate card',
         wrong.map(() => ({
           path: 'zones',
-          message:
-            'A price is for a freight item that does not have a set price — reload and try again',
+          message: 'A price is for a freight item that is not Single Rate — reload and try again',
         })),
       );
     }
@@ -1259,6 +1404,7 @@ function sampleInvoice(templateName: string, brandId: string): Invoice {
         unitRate: '220.00',
         amount: '220.00',
         raisedBy: null,
+        removable: false,
       },
       {
         id: '2',
@@ -1267,6 +1413,7 @@ function sampleInvoice(templateName: string, brandId: string): Invoice {
         unitRate: '0.1600',
         amount: '131.68',
         raisedBy: null,
+        removable: false,
       },
     ],
     templateName,
@@ -1275,9 +1422,13 @@ function sampleInvoice(templateName: string, brandId: string): Invoice {
     xeroState: 'not-synced',
     xeroLastSyncAt: null,
     xeroMessage: null,
+    xeroSentAs: null,
+    xeroSentAsReason: null,
     paymentTermsDays: 7,
     notes: 'This is a sample invoice, produced to preview a template. It is not a real invoice.',
     emails: [],
+    editable: false,
+    changes: [],
   };
 }
 
