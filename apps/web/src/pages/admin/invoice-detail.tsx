@@ -3,6 +3,7 @@ import {
   XERO_INVOICE_STATUS_LABELS,
   XERO_SYNC_LABELS,
   type XeroConnectionState,
+  type XeroLinkState,
   type XeroSyncState,
 } from '@plastago/shared';
 import {
@@ -114,6 +115,34 @@ const SENT_TOASTS: Record<XeroStanding, string> = {
   'not-yet': 'Emailed to the customer. It isn’t in Xero yet.',
   unknown: 'Emailed to the customer.',
 };
+
+/**
+ * What "Approve & send" says it will do (30 Nov live check): from the Xero
+ * connection and the customer's Xero link, like the rest of this page. It
+ * promised "sent to Xero" while Xero was not connected at all.
+ */
+function sendConfirmation(
+  accountName: string,
+  connection: XeroConnectionState | null,
+  link: XeroLinkState | null,
+): string {
+  const emailed = `It is emailed to ${accountName}’s billing contact`;
+  if (connection === 'not-configured' || connection === 'not-connected') {
+    return `${emailed}. Xero isn’t connected, so it won’t go to Xero.`;
+  }
+  if (connection === 'needs-reconnect') {
+    return `${emailed}. Xero needs reconnecting, so it won’t go to Xero.`;
+  }
+  // Still loading, or a role that may not read it: promise nothing either way.
+  if (connection === null) return `${emailed}, and sent to Xero if Xero is connected.`;
+  if (link === 'not-linked') {
+    return `${emailed}, and sent to Xero if a Xero contact has exactly this customer’s name — if not, it waits for you to link the customer.`;
+  }
+  if (link === 'needs-relink') {
+    return `${emailed}. It won’t reach Xero until you relink the customer to its Xero contact.`;
+  }
+  return `${emailed} and sent to Xero.`;
+}
 
 /**
  * One invoice (M7).
@@ -914,7 +943,7 @@ export function AdminInvoiceDetailPage() {
         }}
         onConfirm={() => void send()}
         title={`Approve and send invoice ${formatInvoiceNumber(invoice.invoiceNumber, prefix)}?`}
-        description={`${kgWarning === null ? '' : `${kgWarning} `}It is emailed to ${invoice.accountName}’s billing contact and sent to Xero. This cannot be undone.`}
+        description={`${kgWarning === null ? '' : `${kgWarning} `}${sendConfirmation(invoice.accountName, xeroConnection, customerLink)} This cannot be undone.`}
         confirmLabel="Approve & send"
         pending={sendInvoices.isPending}
       />

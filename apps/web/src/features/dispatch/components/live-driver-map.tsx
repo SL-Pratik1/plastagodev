@@ -24,6 +24,16 @@ function markerTitle(driver: LiveDriver, lastSeenAgo: string): string {
 const SYDNEY = { lat: -33.8688, lng: 151.2093 };
 
 /**
+ * Points closer together than this (degrees, about a kilometre) are centred at
+ * street zoom rather than framed (30 Nov live check). A driver who has just
+ * started has one fix, sent twice — as the route's first point and as their
+ * position — and framing that zero-size box zoomed Google to its limit: a
+ * blank grey square with no streets.
+ */
+const FRAME_MIN_SPAN = 0.01;
+const STREET_ZOOM = 14;
+
+/**
  * The live driver map on Google's tiles (25 Nov): each driver at their newest
  * fix, with today's route behind them in their colour. Grey once nothing has
  * come in for 5 minutes.
@@ -149,10 +159,15 @@ export function LiveDriverGoogleMap({
     ]);
     if (!framed.current && everything.length > 0) {
       framed.current = true;
-      const [only] = everything;
-      if (everything.length === 1 && only) {
-        current.setCenter(only);
-        current.setZoom(14);
+      const lats = everything.map((point) => point.lat);
+      const lngs = everything.map((point) => point.lng);
+      const north = Math.max(...lats);
+      const south = Math.min(...lats);
+      const east = Math.max(...lngs);
+      const west = Math.min(...lngs);
+      if (north - south < FRAME_MIN_SPAN && east - west < FRAME_MIN_SPAN) {
+        current.setCenter({ lat: (north + south) / 2, lng: (east + west) / 2 });
+        current.setZoom(STREET_ZOOM);
       } else {
         const bounds = new api.LatLngBounds();
         for (const point of everything) bounds.extend(point);

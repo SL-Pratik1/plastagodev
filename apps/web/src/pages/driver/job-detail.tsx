@@ -60,7 +60,7 @@ import { todayInSydney } from '@/lib/business-day';
 import { serviceErrorCode } from '@/services/service-error';
 import { currentPosition } from '@/lib/geolocation';
 import { cachedDriverLists } from '@/offline/driver-lists-cache';
-import { formatBags, formatBookedArea } from '@/components/driver/area';
+import { formatBags, formatBookedArea, formatExpectedLoad } from '@/components/driver/area';
 import { formatItemCount, formatTime } from '@/lib/format';
 import { useHideSupportBubble } from '@/components/support/use-hide-support-bubble';
 
@@ -365,7 +365,8 @@ function JobScreen({ job }: { job: DriverJob }) {
               <dt className="text-xs text-muted-foreground">Expected</dt>
               {/* A hook bin is counted, not measured (6 Nov). */}
               <dd className="font-medium">
-                {job.setPriceItem ? formatItemCount(job) : formatBookedArea(job.expectedAreaM2)}
+                {/* Per kg (30 Nov): the kg it was booked at, not an m² it usually lacks. */}
+                {job.setPriceItem ? formatItemCount(job) : formatExpectedLoad(job)}
               </dd>
             </div>
             <div>

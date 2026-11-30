@@ -9,6 +9,7 @@ import {
   type Job,
   type JobAreaResult,
   type JobCharge,
+  type JobChargeAdded,
   type JobChargeChange,
   type JobChargeChangeResult,
   type JobChargeDraft,
@@ -17,6 +18,7 @@ import {
   type JobCommentDraft,
   type JobDraft,
   type JobListItem,
+  type JobStatus,
   type LocationSource,
   type Money,
   type PageMeta,
@@ -52,7 +54,11 @@ import {
 import { pricingService, withAddedLine } from '../settings/pricing.service.js';
 import { settingsRepository } from '../settings/settings.repository.js';
 import { invoiceService } from '../invoices/invoice.service.js';
-import { UNSENT_STATUSES, invoiceRepository } from '../invoices/invoice.repository.js';
+import {
+  UNSENT_STATUSES,
+  invoiceRepository,
+  type JobInvoiceRow,
+} from '../invoices/invoice.repository.js';
 import { brandRepository } from '../brands/brand.repository.js';
 import {
   CHARGE_CHANGE_LABELS,
@@ -1724,8 +1730,17 @@ export const jobService = {
    * the same charge costs the same whoever adds it and changing it stays one
    * edit on one screen. A free-typed amount here would be a second, invisible
    * price list.
+   *
+   * ── Onto the invoice, there and then (30 Nov live check) ──────────────────
+   * A charge that needs no approval, on a finished job with an invoice, is
+   * billed at once — the billing an approval runs, so it joins the unsent
+   * invoice, or the additional-charges one once the first has gone out. It
+   * used to sit on the job only: the job page showed the higher total and the
+   * customer could be sent the invoice without it. If it cannot be billed it is
+   * taken off again and the office is told why. One that needs approval is
+   * billed when it is approved, as before.
    */
-  async addCharge(jobId: string, draft: JobChargeDraft, caller: Caller): Promise<JobCharge> {
+  async addCharge(jobId: string, draft: JobChargeDraft, caller: Caller): Promise<JobChargeAdded> {
     /*
      * ⚠️ Office only, and deliberately not `scopeFor(caller)`. A customer
      * administrator can read their own job; letting them add a billable line to
@@ -1783,6 +1798,11 @@ export const jobService = {
      */
     const unitCents = Math.round(moneyToCents(priced.amountExGst) / draft.quantity);
 
+    // Read before anything is written: a job whose invoices have all gone out is refused.
+    const invoices = priced.requiresApproval
+      ? null
+      : await invoicesToBillAddedCharge(job, priced.label);
+
     const chargeId = await jobRepository.addOfficeCharge({
       jobId,
       code: draft.code,
@@ -1807,9 +1827,33 @@ export const jobService = {
       'office charge added to job',
     );
 
+    const billedOn = invoices
+      ? await billAddedCharge(
+          job,
+          invoices,
+          chargeId,
+          {
+            description: priced.label,
+            figures: {
+              quantity: draft.quantity,
+              unitRate: centsToMoney(unitCents),
+              amount: priced.amountExGst,
+            },
+            reason: draft.note?.trim() ? draft.note.trim() : 'Added on the job page',
+          },
+          caller,
+        )
+      : null;
+
     const charge = (await jobRepository.findCharge(chargeId)) ?? null;
     if (!charge) throw new Error('charge vanished immediately after it was created');
-    return charge;
+    return {
+      ...charge,
+      onInvoice: billedOn
+        ? { id: billedOn.id, label: billedOn.label, sent: false }
+        : charge.onInvoice,
+      billedOn,
+    };
   },
 
   /**
@@ -2263,6 +2307,119 @@ async function rebillChargeInvoice(
   );
 }
 
+/* ── A charge added on the job page, billed at once (30 Nov live check) ─────── */
+
+/**
+ * The job's invoices, when a charge the office adds on the job page is billed
+ * there and then: a finished job whose invoices are built from its charges.
+ *
+ * Null leaves it as before — billed with the job when it is invoiced: not
+ * finished yet, no invoice yet, a futile job (billed its fee only; an extra
+ * for it is added on its invoice), or an invoice typed in by hand, which is
+ * never rebuilt (`assertBuiltFromCharges`).
+ *
+ * Refuses outright when the job's invoices have all gone out: billing would
+ * have nowhere to put it, and a charge no invoice will ever carry is the money
+ * this check found going missing.
+ */
+async function invoicesToBillAddedCharge(
+  job: { id: string; jobNumber: number; status: JobStatus },
+  description: string,
+): Promise<JobInvoiceRow[] | null> {
+  if (!isFinished(job.status)) return null;
+  const invoices = await invoiceRepository.forJob(job.id);
+  if (invoices.length === 0) return null;
+  if (invoices.some((invoice) => invoice.lines.some((line) => line.sourceChargeId === null))) {
+    return null;
+  }
+
+  // `billJob`'s rule: after the first invoice, an extra rides on the additional-charges one.
+  const goneOut = (kind: JobInvoiceRow['kind']): boolean =>
+    invoices.some((invoice) => invoice.kind === kind && !UNSENT_STATUSES.includes(invoice.status));
+  if (goneOut('base') && goneOut('additional-charges')) {
+    throw AppError.conflict(
+      `Job #${String(job.jobNumber)}’s invoices have all been sent, so there is no invoice left to put ${description} on — nothing was added. Bill it in Xero instead.`,
+    );
+  }
+  return invoices;
+}
+
+/**
+ * Puts a charge just added on the job page onto the job's invoice — the
+ * billing an approval runs. It joins the unsent invoice; once the first
+ * invoice has gone out it goes on the additional-charges one, a new one if
+ * need be (`billJob`). Says where it went.
+ *
+ * If it lands on no invoice — billing refused it, or could not finish — the
+ * charge is taken off again and the invoice put back, and the office is told
+ * why: never the job saying one figure and its invoice another.
+ */
+async function billAddedCharge(
+  job: { id: string; jobNumber: number },
+  before: readonly JobInvoiceRow[],
+  chargeId: string,
+  added: { description: string; figures: ChargeFigures; reason: string },
+  caller: Caller,
+): Promise<NonNullable<JobChargeAdded['billedOn']>> {
+  const billing = await invoiceService.billApprovedCharges([job.id]);
+  const invoice = (await invoicesForCharges([chargeId])).get(chargeId) ?? null;
+
+  if (!invoice) {
+    await jobRepository.deleteChargeIf(job.id, chargeId, {
+      quantity: added.figures.quantity,
+      amount: added.figures.amount,
+      approvalState: 'not-required',
+    });
+    await invoiceService.billApprovedCharges([job.id]);
+    const reason = billing.notInvoiced.find((entry) => entry.jobNumber === job.jobNumber)?.reason;
+    log.warn(
+      { jobId: job.id, chargeId, reason, by: caller.name },
+      'office charge could not be billed, so it was taken off again',
+    );
+    throw AppError.conflict(
+      `${added.description} was not added, so nothing was changed — ${
+        reason ??
+        `job #${String(job.jobNumber)}’s invoice could not be brought up to date. Reload the job and try again.`
+      }`,
+    );
+  }
+
+  const raised = billing.invoices.find(
+    (entry) => entry.invoiceNumber === invoice.raw.invoiceNumber,
+  );
+  const kind =
+    raised?.kind ??
+    before.find((row) => row.invoiceNumber === invoice.raw.invoiceNumber)?.kind ??
+    'base';
+
+  await recordOnInvoice(invoice, job.id, caller, {
+    action: 'charge-added',
+    description: added.description,
+    before: null,
+    after: added.figures,
+    reason: added.reason,
+  });
+  log.info(
+    {
+      jobId: job.id,
+      chargeId,
+      invoice: invoice.rule.label,
+      kind,
+      created: raised?.change === 'created',
+      by: caller.name,
+    },
+    'office charge billed onto the job’s invoice',
+  );
+
+  return {
+    id: invoice.raw.invoiceId,
+    label: invoice.rule.label,
+    kind,
+    created: raised?.change === 'created',
+    awaitingPo: invoice.raw.status === 'awaiting-po',
+  };
+}
+
 /* ── The billed kg of a per-kg job (27 Nov) ──────────────────────────────── */
 
 /** What `applyBilledWeight` did. */
@@ -2405,9 +2562,9 @@ async function recordOnInvoice(
   jobId: string,
   caller: Caller,
   change: {
-    action: 'line-changed' | 'line-removed';
+    action: 'line-changed' | 'line-removed' | 'charge-added';
     description: string;
-    before: ChargeFigures;
+    before: ChargeFigures | null;
     after: ChargeFigures | null;
     reason: string;
   },

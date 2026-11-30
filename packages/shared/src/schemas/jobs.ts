@@ -1391,6 +1391,40 @@ export const JobChargeDraftSchema = z
 
 export type JobChargeDraft = z.infer<typeof JobChargeDraftSchema>;
 
+/**
+ * What adding a charge on the job page did (30 Nov live check): the charge, and
+ * the invoice it went on, so the office is told where the money went.
+ *
+ * A charge that needs no approval, on a job whose invoice is still waiting,
+ * goes onto that invoice there and then — it used to sit on the job only, and
+ * the customer could be sent an invoice without it.
+ */
+export const JobChargeAddedSchema = JobChargeSchema.extend({
+  /**
+   * The invoice the charge went on straight away. Null when it went on none:
+   * it needs approval first (it is billed when approved), the job is not
+   * finished, or the job has no invoice yet.
+   *
+   * Defaulted so a console updated before the API still parses.
+   */
+  billedOn: z
+    .object({
+      id: ObjectIdSchema,
+      /** As the customer's PDF names it — "PGE-104238". */
+      label: z.string(),
+      /** `additional-charges`: the job's first invoice had already gone out. */
+      kind: z.enum(['base', 'additional-charges']),
+      /** Raised for this charge, rather than an invoice it joined. */
+      created: z.boolean(),
+      /** Waiting for a purchase order, rather than for the office to approve it. */
+      awaitingPo: z.boolean(),
+    })
+    .nullable()
+    .default(null),
+}).meta({ id: 'JobChargeAdded' });
+
+export type JobChargeAdded = z.infer<typeof JobChargeAddedSchema>;
+
 /* ── Changing a charge on the job card (Matt, 27 Nov) ────────────────────── */
 
 /**

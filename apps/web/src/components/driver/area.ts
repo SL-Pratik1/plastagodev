@@ -1,3 +1,5 @@
+import { formatWeight } from '@/lib/format';
+
 /**
  * A job's booked m², as the driver reads it.
  *
@@ -8,6 +10,22 @@
  */
 export function formatBookedArea(squareMetres: number): string {
   return squareMetres > 0 ? `${squareMetres.toLocaleString('en-AU')} m²` : 'm² not given';
+}
+
+/**
+ * What a stop is expected to be, as the driver reads it: on a job charged per
+ * kg, the kg it was booked at — it usually has no m², and the card read
+ * "m² not given" (30 Nov live check) — else the booked m². As the weights
+ * screen shows it.
+ */
+export function formatExpectedLoad(job: {
+  chargedPerKg: boolean;
+  expectedWeightKg: number | null;
+  expectedAreaM2: number;
+}): string {
+  return job.chargedPerKg && job.expectedWeightKg !== null
+    ? formatWeight(job.expectedWeightKg)
+    : formatBookedArea(job.expectedAreaM2);
 }
 
 /**

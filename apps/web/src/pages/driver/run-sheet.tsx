@@ -22,7 +22,7 @@ import {
 import { Link } from 'react-router';
 import { todayInSydney } from '@/lib/geolocation';
 import { useRunSheet } from '@/features/driver/queries';
-import { formatBags, formatBookedArea } from '@/components/driver/area';
+import { formatBags, formatExpectedLoad } from '@/components/driver/area';
 import { formatItemCount, TIMEZONE_LABEL } from '@/lib/format';
 
 /**
@@ -267,7 +267,8 @@ function StopCard({
           <span aria-hidden>·</span>
           {/* A hook bin is counted, not measured (6 Nov). */}
           <span>
-            {stop.setPriceItem ? formatItemCount(stop) : formatBookedArea(stop.expectedAreaM2)}
+            {/* Per kg (30 Nov): the kg it was booked at, not an m² it usually lacks. */}
+            {stop.setPriceItem ? formatItemCount(stop) : formatExpectedLoad(stop)}
           </span>
           <span aria-hidden>·</span>
           {/* Once weighed this is what was collected; before that, what to expect. */}

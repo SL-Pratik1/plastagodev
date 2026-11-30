@@ -1635,8 +1635,8 @@ function MapView({ date }: { date: string }) {
     <div className="space-y-4">
       {mapProblem === null ? (
         <Alert variant="info" title="Where the work is">
-          Each job at its site pin — six in Oran Park and one in Newcastle tells the allocator what
-          to do. Click a pin to open the job.
+          Each job at its site pin, so you can see where the work is and group it into runs. Click a
+          pin to open the job.
         </Alert>
       ) : (
         <Alert variant="warning" title="The map could not load">

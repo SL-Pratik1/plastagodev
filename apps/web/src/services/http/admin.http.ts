@@ -18,8 +18,8 @@ import {
   InvoiceResendResultSchema,
   RaisedInvoiceSchema,
   InvoiceSchema,
+  JobChargeAddedSchema,
   JobChargeChangeResultSchema,
-  JobChargeSchema,
   JobCommentSchema,
   JobAreaResultSchema,
   JobListItemSchema,
@@ -358,8 +358,9 @@ export function createHttpJobService(api: ApiClient): JobService {
           method: 'POST',
           body: draft,
           // Returns the created charge: the server decides its approval state
-          // from the configured charge, and the screen has to say which.
-          schema: JobChargeSchema,
+          // from the configured charge, and the screen has to say which — and
+          // (30 Nov) which invoice it went straight onto.
+          schema: JobChargeAddedSchema,
         }),
       ),
 

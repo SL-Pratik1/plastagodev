@@ -1,3 +1,4 @@
+import type { JobChargeAdded } from '@plastago/shared';
 import {
   Alert,
   Button,
@@ -27,6 +28,26 @@ import { useAddJobCharge } from '../queries';
 const OWN_WORKFLOW: ReadonlySet<string> = new Set(['contamination', 'futile-pickup']);
 
 const MAX_QUANTITY = 999;
+
+/**
+ * The toast's second line: where the new charge went (30 Nov live check). A
+ * charge that needs no approval goes straight onto the job's invoice when it
+ * has one — the office must know which, since that is what the customer gets.
+ */
+function whereItWent(charge: JobChargeAdded): string {
+  if (charge.approvalState === 'pending') {
+    return 'It needs approval before it can be invoiced — it is in the Approvals queue.';
+  }
+  const amount = `${formatMoney(charge.amount)} ex GST`;
+  const placed = charge.billedOn;
+  if (!placed) return `${amount}, ready to invoice.`;
+
+  const waiting = placed.awaitingPo ? 'waiting for a purchase order' : 'waiting for approval';
+  const invoice = placed.created ? `a new invoice, ${placed.label}` : `invoice ${placed.label}`;
+  return placed.kind === 'additional-charges'
+    ? `${amount}. The job’s invoice had already been sent, so it went on ${invoice} — ${waiting}.`
+    : `${amount}, added to ${invoice} — ${waiting}.`;
+}
 
 /**
  * "Add charge" on the job page (Matt, 16 Nov: "A place to add Additional
@@ -107,12 +128,10 @@ export function AddChargeDialog({
         },
       });
 
-      // Says which of the two happened: they mean different things.
+      // Says which happened, and where the money went: they mean different things.
       toast.success(
         `${charge.description} added to job #${String(job.jobNumber)}`,
-        charge.approvalState === 'pending'
-          ? 'It needs approval before it can be invoiced — it is in the Approvals queue.'
-          : `${formatMoney(charge.amount)} ex GST, ready to invoice.`,
+        whereItWent(charge),
       );
       close();
     } catch (caught) {

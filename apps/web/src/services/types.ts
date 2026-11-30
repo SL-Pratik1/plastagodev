@@ -91,7 +91,7 @@ import type {
   TermsSigning,
   RaisedInvoice,
   Job,
-  JobCharge,
+  JobChargeAdded,
   JobChargeChange,
   JobChargeChangeResult,
   JobChargeDraft,
@@ -503,9 +503,10 @@ export interface JobService {
    * Add a charge from the price list to a job (Matt, 16 Nov: "A place to add
    * Additional Charges to a job (eg Fuel Levy)"). The draft names a CODE and a
    * quantity, never an amount — the price comes from Settings → Pricing.
-   * Returns the charge because the server decides whether it needs approval.
+   * Returns the charge because the server decides whether it needs approval —
+   * and, since 30 Nov, the invoice it went straight onto, if any.
    */
-  addCharge: (jobId: string, draft: JobChargeDraft) => Promise<JobCharge>;
+  addCharge: (jobId: string, draft: JobChargeDraft) => Promise<JobChargeAdded>;
   /**
    * A charge's new quantity — or, with no quantity, a percentage re-worked
    * from the job's price — from the job card (Matt, 27 Nov). An unsent invoice

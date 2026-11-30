@@ -258,6 +258,9 @@ export function useAddJobCharge() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.jobs.detail(variables.id) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.jobs.all });
       void queryClient.invalidateQueries({ queryKey: queryKeys.queues.all });
+      // 30 Nov — it can go straight onto the job's invoice, so its figures move too.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.invoices.all });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard.all });
     },
   });
 }
