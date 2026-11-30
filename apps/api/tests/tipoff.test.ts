@@ -379,6 +379,129 @@ describe('a truck carrying one job — weighed at the weighbridge', () => {
   });
 });
 
+/*
+ * 27 Nov — a job charged per kg is booked with its kg, and its m² is optional
+ * ("for the record only"). With no m² it cannot share the leftover by size, but
+ * it has a figure to bill on: the kg it was booked at. So it keeps that, and a
+ * driver is never stuck at the weighbridge over an m² nobody was asked for.
+ */
+describe('a job charged per kg with no m² (27 Nov)', () => {
+  it('records the docket when every unweighed stop is per kg — each keeps its booked kg', () => {
+    const result = reconcileTipOff({
+      ...RUN,
+      totalKg: 900,
+      stops: [
+        stop({ jobNumber: 1, chargedPerKg: true }),
+        stop({ jobNumber: 2, chargedPerKg: true }),
+      ],
+    });
+
+    expect(result.looksWrong).toBe(false);
+    expect(result.warning).toBe(
+      '2 per-kg jobs have no m², so they keep the kg they were booked at. The 900 kg left over is not given to any job.',
+    );
+    expect(result.lines.every((line) => line.imputedKg === null)).toBe(true);
+    expect(result.lines.every((line) => line.keepsBookedKg === true)).toBe(true);
+  });
+
+  it('records the docket beside crane-weighed bags too', () => {
+    const result = reconcileTipOff({
+      ...RUN,
+      totalKg: 1100,
+      stops: [
+        stop({ jobNumber: 1, loadType: 'bagged', craneScaleKg: 800 }),
+        stop({ jobNumber: 2, chargedPerKg: true }),
+      ],
+    });
+
+    expect(result.looksWrong).toBe(false);
+    expect(result.warning).toMatch(/^1 per-kg job has no m², so it keeps the kg it was booked at\. The 300 kg/);
+    expect(result.lines[0]).toMatchObject({ measuredKg: 800, keepsBookedKg: false });
+    expect(result.lines[1]).toMatchObject({ imputedKg: null, keepsBookedKg: true });
+  });
+
+  it('still refuses when an unsized stop that is NOT per kg has nothing to share by', () => {
+    const result = reconcileTipOff({
+      ...RUN,
+      totalKg: 900,
+      stops: [stop({ jobNumber: 1, chargedPerKg: true }), stop({ jobNumber: 2 })],
+    });
+
+    // Unchanged for the stop with nothing to bill on — the office adds its area.
+    expect(result.looksWrong).toBe(true);
+    expect(result.warning).toMatch(/cannot be split by size/);
+    // A refused docket is saved for nobody, so nobody "keeps" anything from it.
+    expect(result.lines.every((line) => line.keepsBookedKg === false)).toBe(true);
+  });
+
+  it('shares by size with the stops that have m², and says the per-kg one keeps its kg', () => {
+    const result = reconcileTipOff({
+      ...RUN,
+      totalKg: 900,
+      stops: [
+        stop({ jobNumber: 1, expectedAreaM2: 600 }),
+        stop({ jobNumber: 2, chargedPerKg: true }),
+      ],
+    });
+
+    expect(result.looksWrong).toBe(false);
+    expect(result.lines[0]).toMatchObject({ imputedKg: 900, keepsBookedKg: false });
+    expect(result.lines[1]).toMatchObject({ imputedKg: null, keepsBookedKg: true });
+    expect(result.warning).toBe('1 per-kg job has no m², so it keeps the kg it was booked at.');
+  });
+
+  it('names both kinds when an unsized stop of each is left out', () => {
+    const result = reconcileTipOff({
+      ...RUN,
+      totalKg: 900,
+      stops: [
+        stop({ jobNumber: 1, expectedAreaM2: 600 }),
+        stop({ jobNumber: 2, chargedPerKg: true }),
+        stop({ jobNumber: 3 }),
+      ],
+    });
+
+    expect(result.warning).toBe(
+      '1 stop without a crane weight has no expected m², so it is excluded from the split. 1 per-kg job has no m², so it keeps the kg it was booked at.',
+    );
+  });
+
+  it('shares with a per-kg job that does have m², like any other', () => {
+    const result = reconcileTipOff({
+      ...RUN,
+      totalKg: 900,
+      stops: [
+        stop({ jobNumber: 1, expectedAreaM2: 600 }),
+        stop({ jobNumber: 2, expectedAreaM2: 300, chargedPerKg: true }),
+      ],
+    });
+
+    expect(result.lines[1]).toMatchObject({ imputedKg: 300, keepsBookedKg: false });
+    expect(result.warning).toBeNull();
+  });
+
+  it('weighs a per-kg job alone on the truck at the weighbridge — it does not keep its booked kg', () => {
+    const result = reconcileTipOff({
+      ...RUN,
+      totalKg: 260,
+      stops: [stop({ jobNumber: 1, chargedPerKg: true })],
+    });
+
+    expect(result.lines[0]).toMatchObject({ imputedKg: 260, wholeLoad: true, keepsBookedKg: false });
+    expect(result.warning).toBeNull();
+  });
+
+  it('keeps a crane-weighed per-kg job on its crane weight', () => {
+    const result = reconcileTipOff({
+      ...RUN,
+      totalKg: 205,
+      stops: [stop({ jobNumber: 1, loadType: 'bagged', craneScaleKg: 205, chargedPerKg: true })],
+    });
+
+    expect(result.lines[0]).toMatchObject({ measuredKg: 205, keepsBookedKg: false });
+  });
+});
+
 describe('edges', () => {
   it('handles a single hand-load stop taking the lot', () => {
     const result = reconcileTipOff({

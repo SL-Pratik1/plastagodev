@@ -55,7 +55,8 @@ export const userService = {
     caller: Caller,
   ): Promise<{ data: UserListItem[]; meta: PageMeta }> {
     assertAdmin(caller);
-    return userRepository.list(query);
+    // Operations sees customer users only, whatever scope it asked for.
+    return userRepository.list(managesStaff(caller) ? query : { ...query, scope: 'customers' });
   },
 
   async get(id: string, caller: Caller): Promise<User> {
@@ -76,6 +77,7 @@ export const userService = {
    */
   async create(draft: UserDraft, caller: Caller): Promise<InvitedUser> {
     assertAdmin(caller);
+    assertMayManage(caller, [draft.role, ...draft.additionalRoles]);
 
     const normalised = await normalise(draft, caller);
 
@@ -127,6 +129,9 @@ export const userService = {
 
     const existing = await userRepository.findById(id);
     if (!existing) throw AppError.notFound('No such user');
+    // Both sides: a customer user cannot be turned into staff, nor staff edited.
+    assertMayManage(caller, existing.roles);
+    assertMayManage(caller, [draft.role, ...draft.additionalRoles]);
 
     const normalised = await normalise(draft, caller);
 
@@ -173,6 +178,7 @@ export const userService = {
 
     const existing = await userRepository.findById(id);
     if (!existing) throw AppError.notFound('No such user');
+    assertMayManage(caller, existing.roles);
 
     if (id === caller.userId && status !== 'active') {
       // Suspending yourself is always a mistake, and it is one nobody else can
@@ -212,6 +218,7 @@ export const userService = {
 
     const user = await userRepository.findById(id);
     if (!user) throw AppError.notFound('No such user');
+    assertMayManage(caller, user.roles);
 
     if (user.status === 'suspended') {
       throw AppError.conflict(`${user.name} is suspended — reactivate them first`);
@@ -254,6 +261,10 @@ export const userService = {
    */
   async sendPasswordLink(id: string, caller: Caller): Promise<{ sentTo: string }> {
     assertAdmin(caller);
+    const user = await userRepository.findById(id);
+    if (!user) throw AppError.notFound('No such user');
+    // Only staff have passwords, so this is the administrator's alone.
+    assertMayManage(caller, user.roles);
     const result = await passwordService.sendLinkFor(id);
     log.info({ userId: id, by: caller.name }, 'password link sent by the office');
     return result;
@@ -434,6 +445,27 @@ async function assertNotLastAdmin(userId: string, action: 'suspend' | 'demote'):
       `This is the only active super-admin — make somebody else one before you ${action} them`,
     );
   }
+}
+
+/** Super-admins administer everybody; operations administers customer users. */
+function managesStaff(caller: Caller): boolean {
+  return caller.roles.includes(SUPER_ADMIN);
+}
+
+/**
+ * ⚠️ Operations onboards customers; it does not administer the office (the
+ * web's `users:manage-customers`). The screen narrows /admin/users to customer
+ * users, but that is UI — found in QA (26 Nov) that the API still let
+ * operations list staff, mint an office account and change a staff member's
+ * role. This is the boundary: from that seat, every user touched — the one
+ * being edited and the roles being given — is a customer user.
+ */
+function assertMayManage(caller: Caller, roles: readonly Role[]): void {
+  if (managesStaff(caller)) return;
+  if (roles.length > 0 && roles.every((role) => CUSTOMER_ROLES.has(role))) return;
+  throw AppError.forbidden(
+    "Staff accounts are the administrator's — operations manages customer users only",
+  );
 }
 
 function assertAdmin(caller: Caller): void {

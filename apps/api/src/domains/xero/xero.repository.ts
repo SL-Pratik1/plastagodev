@@ -1,7 +1,13 @@
 import mongoose from 'mongoose';
+import { AccountModel } from '../accounts/account.model.js';
 import { InvoiceModel } from '../invoices/invoice.model.js';
-import type { XeroInvoiceStatus } from '@plastago/shared';
-import { XeroConnectionModel, XeroOAuthStateModel, XeroSettingModel } from './xero.model.js';
+import type { XeroInvoiceStatus, XeroLinkSource, XeroLinkState } from '@plastago/shared';
+import {
+  XeroConnectionModel,
+  XeroContactLinkModel,
+  XeroOAuthStateModel,
+  XeroSettingModel,
+} from './xero.model.js';
 
 /**
  * Repository layer — the ONLY file in this domain that touches Mongoose
@@ -72,7 +78,282 @@ export interface XeroSettingRow {
   updatedAt: Date;
 }
 
+/** One customer's Xero contact link (27 Nov). */
+export interface XeroContactLinkRow {
+  accountId: string;
+  contactId: string;
+  contactName: string;
+  tenantId: string;
+  tenantName: string;
+  source: XeroLinkSource;
+  linkedByName: string | null;
+  linkedAt: Date;
+  problem: string | null;
+}
+
+/** A customer as the link screens name it. */
+export interface LinkableAccount {
+  id: string;
+  code: string;
+  name: string;
+  status: string;
+}
+
+/**
+ * The ONE rule for where a customer stands with Xero (27 Nov).
+ *
+ * Shared by the customer card, the Customers grid, its filter and the banner,
+ * so none of them can disagree. `connectedTenantId` is the organisation
+ * connected now, or null with nothing connected — in which case a link cannot
+ * be judged against one and counts as linked.
+ */
+export function linkStateOf(
+  link: { tenantId: string; problem: string | null } | null,
+  connectedTenantId: string | null,
+): XeroLinkState {
+  if (!link) return 'not-linked';
+  if (link.problem) return 'needs-relink';
+  if (connectedTenantId !== null && link.tenantId !== connectedTenantId) return 'needs-relink';
+  return 'linked';
+}
+
 export const xeroRepository = {
+  /* ── Customer ↔ Xero contact links (27 Nov) ────────────────────────── */
+
+  async findContactLink(accountId: string): Promise<XeroContactLinkRow | null> {
+    if (!mongoose.isValidObjectId(accountId)) return null;
+    const row = await XeroContactLinkModel.findOne({
+      accountId: new mongoose.Types.ObjectId(accountId),
+    }).lean<RawContactLink>();
+    return row ? toContactLink(row) : null;
+  },
+
+  /**
+   * Link or change — somebody picked the contact. Replaces whatever was there
+   * and clears any problem: a fresh pick is the repair for every one of them.
+   */
+  async saveContactLink(input: {
+    accountId: string;
+    contactId: string;
+    contactName: string;
+    tenantId: string;
+    tenantName: string;
+    userId: string;
+    name: string;
+  }): Promise<void> {
+    await XeroContactLinkModel.updateOne(
+      { accountId: new mongoose.Types.ObjectId(input.accountId) },
+      {
+        $set: {
+          contactId: input.contactId,
+          contactName: input.contactName,
+          tenantId: input.tenantId,
+          tenantName: input.tenantName,
+          source: 'manual',
+          linkedByUserId: mongoose.isValidObjectId(input.userId)
+            ? new mongoose.Types.ObjectId(input.userId)
+            : null,
+          linkedByName: input.name,
+          linkedAt: new Date(),
+          problem: null,
+          problemAt: null,
+        },
+      },
+      { upsert: true },
+    );
+  },
+
+  /**
+   * The exact-name match a push found for a customer nobody had linked.
+   *
+   * Insert-only: a link somebody picked while the push was in flight wins and
+   * is never overwritten by a guess. Two pushes for the same customer racing
+   * here both try to insert; the unique index lets one through, and the
+   * loser's duplicate-key error is the expected outcome, not a failure.
+   */
+  async autoLinkContact(input: {
+    accountId: string;
+    contactId: string;
+    contactName: string;
+    tenantId: string;
+    tenantName: string;
+  }): Promise<void> {
+    try {
+      await XeroContactLinkModel.updateOne(
+        { accountId: new mongoose.Types.ObjectId(input.accountId) },
+        {
+          $setOnInsert: {
+            contactId: input.contactId,
+            contactName: input.contactName,
+            tenantId: input.tenantId,
+            tenantName: input.tenantName,
+            source: 'auto-name',
+            linkedByUserId: null,
+            linkedByName: null,
+            linkedAt: new Date(),
+            problem: null,
+            problemAt: null,
+          },
+        },
+        { upsert: true },
+      );
+    } catch (error) {
+      if ((error as { code?: number }).code !== 11000) throw error;
+    }
+  },
+
+  /** True when there was a link to remove. */
+  async deleteContactLink(accountId: string): Promise<boolean> {
+    if (!mongoose.isValidObjectId(accountId)) return false;
+    const result = await XeroContactLinkModel.deleteOne({
+      accountId: new mongoose.Types.ObjectId(accountId),
+    });
+    return result.deletedCount === 1;
+  },
+
+  /**
+   * A push found the linked contact unusable. Stamped only onto the contact it
+   * read — a relink that landed meanwhile is a different contact and stays clean.
+   */
+  async markLinkProblem(accountId: string, contactId: string, problem: string): Promise<void> {
+    await XeroContactLinkModel.updateOne(
+      { accountId: new mongoose.Types.ObjectId(accountId), contactId },
+      { $set: { problem, problemAt: new Date() } },
+    );
+  },
+
+  /** A push found the linked contact active: keep Xero's current name, clear any problem. */
+  async confirmContactLink(
+    accountId: string,
+    contactId: string,
+    contactName: string,
+  ): Promise<void> {
+    await XeroContactLinkModel.updateOne(
+      { accountId: new mongoose.Types.ObjectId(accountId), contactId },
+      { $set: { contactName, problem: null, problemAt: null } },
+    );
+  },
+
+  /** The customer a link screen is about. Null when there is no such customer. */
+  async findLinkableAccount(accountId: string): Promise<LinkableAccount | null> {
+    if (!mongoose.isValidObjectId(accountId)) return null;
+    const row = await AccountModel.findById(new mongoose.Types.ObjectId(accountId), {
+      code: 1,
+      name: 1,
+      status: 1,
+    }).lean<{ _id: mongoose.Types.ObjectId; code: string; name: string; status: string }>();
+    return row
+      ? { id: row._id.toHexString(), code: row.code, name: row.name, status: row.status }
+      : null;
+  },
+
+  /** The organisation connected now (whatever its health), or null. */
+  async connectedTenantId(): Promise<string | null> {
+    const row = await XeroConnectionModel.findById(SINGLETON, { tenantId: 1 }).lean<{
+      tenantId: string;
+    }>();
+    return row?.tenantId ?? null;
+  },
+
+  /** Each customer's link state, for the Customers grid. */
+  async linkStatesFor(accountIds: readonly string[]): Promise<Map<string, XeroLinkState>> {
+    const ids = accountIds.filter((id) => mongoose.isValidObjectId(id));
+    if (ids.length === 0) return new Map();
+
+    const [links, tenantId] = await Promise.all([
+      XeroContactLinkModel.find(
+        { accountId: { $in: ids.map((id) => new mongoose.Types.ObjectId(id)) } },
+        { accountId: 1, tenantId: 1, problem: 1 },
+      ).lean<RawContactLink[]>(),
+      xeroRepository.connectedTenantId(),
+    ]);
+
+    const byAccount = new Map(links.map((link) => [link.accountId.toHexString(), link]));
+    return new Map(ids.map((id) => [id, stateOfRow(byAccount.get(id) ?? null, tenantId)]));
+  },
+
+  /**
+   * The Customers grid's "Xero" filter, as an id constraint on accounts.
+   *
+   * `not-linked` is "no link row" — `$nin` every linked customer. The other two
+   * are the linked customers in that state — `$in`. One link per customer, so
+   * this reads at most one small row per customer.
+   */
+  async accountIdsInLinkState(
+    state: XeroLinkState,
+  ): Promise<{ op: '$in' | '$nin'; ids: mongoose.Types.ObjectId[] }> {
+    const [links, tenantId] = await Promise.all([
+      XeroContactLinkModel.find({}, { accountId: 1, tenantId: 1, problem: 1 }).lean<
+        RawContactLink[]
+      >(),
+      xeroRepository.connectedTenantId(),
+    ]);
+
+    if (state === 'not-linked') return { op: '$nin', ids: links.map((link) => link.accountId) };
+
+    return {
+      op: '$in',
+      ids: links
+        .filter((link) => stateOfRow(link, tenantId) === state)
+        .map((link) => link.accountId),
+    };
+  },
+
+  /** The customers already linked to each of these contacts, for "Also linked to". */
+  async customersLinkedTo(
+    tenantId: string,
+    contactIds: readonly string[],
+  ): Promise<Map<string, { accountId: string; code: string; name: string }[]>> {
+    const result = new Map<string, { accountId: string; code: string; name: string }[]>();
+    if (contactIds.length === 0) return result;
+
+    const links = await XeroContactLinkModel.find(
+      { tenantId, contactId: { $in: contactIds.map((id) => id.toLowerCase()) } },
+      { accountId: 1, contactId: 1 },
+    ).lean<RawContactLink[]>();
+    if (links.length === 0) return result;
+
+    const accounts = await AccountModel.find(
+      { _id: { $in: links.map((link) => link.accountId) } },
+      { code: 1, name: 1 },
+    )
+      .sort({ name: 1 })
+      .lean<{ _id: mongoose.Types.ObjectId; code: string; name: string }[]>();
+    const contactOf = new Map(links.map((link) => [link.accountId.toHexString(), link.contactId]));
+
+    for (const account of accounts) {
+      const contactId = contactOf.get(account._id.toHexString());
+      if (!contactId) continue;
+      const list = result.get(contactId) ?? [];
+      list.push({ accountId: account._id.toHexString(), code: account.code, name: account.name });
+      result.set(contactId, list);
+    }
+    return result;
+  },
+
+  /** The Customers banner: active customers not linked, and needing relinking. */
+  async linkSummary(): Promise<{ active: number; notLinked: number; needsRelink: number }> {
+    const [active, links, tenantId] = await Promise.all([
+      AccountModel.find({ status: 'active' }, { _id: 1 }).lean<
+        { _id: mongoose.Types.ObjectId }[]
+      >(),
+      XeroContactLinkModel.find({}, { accountId: 1, tenantId: 1, problem: 1 }).lean<
+        RawContactLink[]
+      >(),
+      xeroRepository.connectedTenantId(),
+    ]);
+
+    const byAccount = new Map(links.map((link) => [link.accountId.toHexString(), link]));
+    let notLinked = 0;
+    let needsRelink = 0;
+    for (const account of active) {
+      const state = stateOfRow(byAccount.get(account._id.toHexString()) ?? null, tenantId);
+      if (state === 'not-linked') notLinked += 1;
+      if (state === 'needs-relink') needsRelink += 1;
+    }
+    return { active: active.length, notLinked, needsRelink };
+  },
+
   /* ── The setting (25 Nov) ────────────────────────────────────────────── */
 
   /** Null until somebody has saved a choice. */
@@ -345,5 +626,38 @@ function toPushable(row: RawPushable): PushableInvoice {
     dueOn: row.dueOn ?? null,
     xeroInvoiceId: row.xeroInvoiceId ?? null,
     xeroSentAs: row.xeroSentAs ?? null,
+  };
+}
+
+interface RawContactLink {
+  accountId: mongoose.Types.ObjectId;
+  contactId: string;
+  contactName: string;
+  tenantId: string;
+  tenantName: string;
+  source: XeroLinkSource;
+  linkedByName?: string | null;
+  linkedAt: Date;
+  problem?: string | null;
+}
+
+function stateOfRow(link: RawContactLink | null, connectedTenantId: string | null): XeroLinkState {
+  return linkStateOf(
+    link ? { tenantId: link.tenantId, problem: link.problem ?? null } : null,
+    connectedTenantId,
+  );
+}
+
+function toContactLink(row: RawContactLink): XeroContactLinkRow {
+  return {
+    accountId: row.accountId.toHexString(),
+    contactId: row.contactId,
+    contactName: row.contactName,
+    tenantId: row.tenantId,
+    tenantName: row.tenantName,
+    source: row.source,
+    linkedByName: row.linkedByName ?? null,
+    linkedAt: row.linkedAt,
+    problem: row.problem ?? null,
   };
 }

@@ -7,6 +7,7 @@ import {
   ObjectIdSchema,
 } from './primitives.js';
 import { BrandIdSchema } from './party.js';
+import { WeightBillingSchema } from './jobs.js';
 
 /**
  * Invoices (M7).
@@ -50,8 +51,13 @@ export const INVOICE_STATUSES = [
 export const InvoiceStatusSchema = z.enum(INVOICE_STATUSES).meta({ id: 'InvoiceStatus' });
 export type InvoiceStatus = z.infer<typeof InvoiceStatusSchema>;
 
+/*
+ * `draft` reads "Waiting for approval" (27 Nov): every invoice in it is raised
+ * and has gone to nobody — not the customer, not Xero — until the office
+ * presses Approve & send. Also keeps it apart from Xero's own "Draft".
+ */
 export const INVOICE_STATUS_LABELS: Record<InvoiceStatus, string> = {
-  draft: 'Draft',
+  draft: 'Waiting for approval',
   'awaiting-po': 'Awaiting PO',
   sent: 'Sent',
   paid: 'Paid',
@@ -84,6 +90,18 @@ export const InvoiceListItemSchema = z
   .meta({ id: 'InvoiceListItem' });
 
 export type InvoiceListItem = z.infer<typeof InvoiceListItemSchema>;
+
+/**
+ * The Invoices page's two worklists, counted (27 Nov): raised and waiting for
+ * the office to approve and send, and waiting on a customer's purchase order.
+ */
+export const InvoiceCountsSchema = z
+  .object({
+    waitingForApproval: z.number().int().nonnegative(),
+    awaitingPo: z.number().int().nonnegative(),
+  })
+  .meta({ id: 'InvoiceCounts' });
+export type InvoiceCounts = z.infer<typeof InvoiceCountsSchema>;
 
 /**
  * An invoice that billing a job produced or changed.
@@ -329,6 +347,11 @@ export const InvoiceSchema = InvoiceListItemSchema.extend({
   editable: z.boolean().default(false),
   /** Every change made to its lines, newest first. Office only. */
   changes: z.array(InvoiceChangeSchema).default([]),
+  /**
+   * The kg its per-kg line bills, where that came from, and whether to check it
+   * before sending (27 Nov). Office only; null on an invoice with no such line.
+   */
+  weightBilling: WeightBillingSchema.nullable().default(null),
 }).meta({ id: 'Invoice' });
 
 export type InvoiceLine = z.infer<typeof InvoiceLineSchema>;

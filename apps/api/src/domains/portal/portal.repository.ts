@@ -8,8 +8,15 @@ import type {
 } from '@plastago/shared';
 import mongoose from 'mongoose';
 import { zoneLabelFor } from '../settings/zone-lookup.js';
-import { fromDecimal128 } from '../../lib/money.js';
-import { JobCommentModel, JobEventModel, JobModel, JobPhotoModel } from '../jobs/job.model.js';
+import { centsToMoney, fromDecimal128, moneyToCents } from '../../lib/money.js';
+import {
+  JobChargeModel,
+  JobCommentModel,
+  JobEventModel,
+  JobModel,
+  JobPhotoModel,
+} from '../jobs/job.model.js';
+import { CHARGE_CHANGE_LABELS } from '../jobs/charge-changes.js';
 import { toJobPhotoViews } from '../jobs/job-photo.view.js';
 import { InvoiceModel } from '../invoices/invoice.model.js';
 import { RunModel } from '../dispatch/run.model.js';
@@ -113,6 +120,8 @@ interface RawJob {
   targetDate: string;
   serviceLevel: 'standard' | 'urgent';
   expectedAreaM2: number | null;
+  expectedWeightKg?: number | null;
+  appliedRate?: { weightChargeKind?: string | null } | null;
   recoveredWeightKg: number | null;
   bagCount: number;
   freightItemId: mongoose.Types.ObjectId;
@@ -210,16 +219,17 @@ export const portalRepository = {
     ]);
 
     const jobIds = rows.map((row) => row._id);
-    const [photoCounts, certifications, plannedDates, items] = await Promise.all([
+    const [photoCounts, certifications, plannedDates, items, totals] = await Promise.all([
       countPhotos(jobIds),
       latestCertifications(jobIds),
       runDates(rows),
       freightItemRepository.labelsByIds(rows.map((row) => String(row.freightItemId))),
+      canSeePricing ? chargeTotals(rows) : new Map<string, string>(),
     ]);
 
     return {
       data: rows.map((row) =>
-        toListItem(row, canSeePricing, photoCounts, certifications, plannedDates, items),
+        toListItem(row, canSeePricing, photoCounts, certifications, plannedDates, items, totals),
       ),
       meta: {
         page: query.page,
@@ -274,9 +284,10 @@ export const portalRepository = {
     const photoCounts = new Map([[row._id.toHexString(), photos.length]]);
     const plannedDates = await runDates([row]);
     const items = await freightItemRepository.labelsByIds([String(row.freightItemId)]);
+    const totals = canSeePricing ? await chargeTotals([row]) : new Map<string, string>();
 
     return {
-      ...toListItem(row, canSeePricing, photoCounts, certifications, plannedDates, items),
+      ...toListItem(row, canSeePricing, photoCounts, certifications, plannedDates, items, totals),
       builderName: row.builderName,
       zoneId: row.zoneId.toString(),
       /*
@@ -570,13 +581,21 @@ export const portalRepository = {
 const DRIVER_ONLY_STEPS: ReadonlySet<string> = new Set(['Weights captured', 'Extra bags']);
 
 /**
+ * The office correcting a charge (27 Nov) — its own bookkeeping, with its own
+ * reasons. The customer sees the new figures on the job and the invoice.
+ */
+const OFFICE_CORRECTION_STEPS: ReadonlySet<string> = new Set(Object.values(CHARGE_CHANGE_LABELS));
+
+/**
  * The timeline as the customer sees it: driver-only steps left out, and the
  * same step twice in a row shown once.
  */
 function customerSteps<T extends { label: string }>(events: readonly T[]): T[] {
   return events.filter(
     (event, index) =>
-      !DRIVER_ONLY_STEPS.has(event.label) && event.label !== events[index - 1]?.label,
+      !DRIVER_ONLY_STEPS.has(event.label) &&
+      !OFFICE_CORRECTION_STEPS.has(event.label) &&
+      event.label !== events[index - 1]?.label,
   );
 }
 
@@ -593,6 +612,8 @@ function toListItem(
   plannedDates: Map<string, string>,
   /** Freight items by id: today's name, and whether counted (6 Nov). */
   items: ReadonlyMap<string, { name: string; setPrice: boolean }>,
+  /** What each job comes to from its charges, inc GST — see `chargeTotals`. */
+  totals: ReadonlyMap<string, string>,
 ): PortalJobListItem {
   const certification = certifications.get(row._id.toHexString());
   const item = items.get(String(row.freightItemId));
@@ -614,6 +635,8 @@ function toListItem(
         : null,
     serviceLevel: row.serviceLevel,
     expectedAreaM2: row.expectedAreaM2,
+    weightPriced: row.appliedRate?.weightChargeKind === 'per-kg',
+    expectedWeightKg: row.expectedWeightKg ?? null,
     recoveredWeightKg: row.recoveredWeightKg,
     bagCount: row.bagCount,
     freightItemName: item?.name ?? 'Unknown freight item',
@@ -627,13 +650,64 @@ function toListItem(
      * sits in the network tab and in any cached response. What a supervisor
      * must not see, they must not receive.
      */
-    totalIncGst: canSeePricing ? fromDecimal128(row.totalIncGst) : null,
+    totalIncGst: canSeePricing
+      ? (totals.get(row._id.toHexString()) ?? fromDecimal128(row.totalIncGst))
+      : null,
     completedAt: row.completedAt ? row.completedAt.toISOString() : null,
     photoCount: photoCounts.get(row._id.toHexString()) ?? 0,
     editable: isEditable(row.status, row.runId),
     readinessCertifiedAt: certification ? certification.certifiedAt.toISOString() : null,
     readinessCertifiedBy: certification?.certifiedByName ?? null,
   };
+}
+
+/**
+ * What each job comes to, from its charges, inc GST (27 Nov) — the same sum the
+ * office job card shows: approved charges and those needing no approval, a
+ * futile job's fee alone, GST worked out once on the total.
+ *
+ * The booked price alone missed everything added after booking — an
+ * out-of-area charge, a fuel levy — and every correction the office makes on
+ * the job card. A job with no charge lines at all (priced before itemised
+ * charges) is left out, and keeps its booked price.
+ */
+async function chargeTotals(
+  rows: ReadonlyArray<Pick<RawJob, '_id' | 'status'>>,
+): Promise<Map<string, string>> {
+  if (rows.length === 0) return new Map();
+
+  const groups = await JobChargeModel.aggregate<{
+    _id: { jobId: mongoose.Types.ObjectId; code: string; billable: boolean };
+    amount: mongoose.Types.Decimal128;
+  }>([
+    { $match: { jobId: { $in: rows.map((row) => row._id) } } },
+    {
+      $group: {
+        _id: {
+          jobId: '$jobId',
+          code: '$code',
+          billable: { $in: ['$approvalState', ['approved', 'not-required']] },
+        },
+        amount: { $sum: '$amount' },
+      },
+    },
+  ]);
+
+  const futile = new Set(
+    rows.filter((row) => row.status === 'futile').map((row) => row._id.toHexString()),
+  );
+  const cents = new Map<string, number>();
+  for (const group of groups) {
+    const jobId = group._id.jobId.toHexString();
+    const sum = cents.get(jobId) ?? 0;
+    const counted =
+      group._id.billable && (!futile.has(jobId) || group._id.code === 'futile-pickup');
+    cents.set(jobId, counted ? sum + moneyToCents(fromDecimal128(group.amount)) : sum);
+  }
+
+  return new Map(
+    [...cents].map(([jobId, exGst]) => [jobId, centsToMoney(exGst + Math.round(exGst / 10))]),
+  );
 }
 
 /* ── Shared reads ────────────────────────────────────────────────────────── */
@@ -697,6 +771,19 @@ function todayIso(): string {
   return new Date().toLocaleDateString('en-CA', { timeZone: 'Australia/Sydney' });
 }
 
+/**
+ * The status a customer sees (30 Nov): a sent invoice due before today
+ * (Sydney) reads as overdue — the rule `listInvoices` filters by.
+ */
+function portalInvoiceStatus(
+  status: string,
+  dueOn: string | null,
+  today: string,
+): PortalInvoice['status'] {
+  if (status === 'sent' && dueOn !== null && dueOn < today) return 'overdue';
+  return status as PortalInvoice['status'];
+}
+
 function shiftDays(days: number): string {
   const now = new Date();
   now.setDate(now.getDate() + days);
@@ -742,12 +829,27 @@ export async function listInvoices(
     status: { $in: VISIBLE_INVOICE_STATUSES },
   };
 
+  /*
+   * Overdue is read off the DUE DATE as well as the status (30 Nov live check).
+   * Nothing ever flips a row to `overdue`, so the Overdue box, badge and filter
+   * all sat at nothing. The admin dashboard's rule: marked overdue, or sent and
+   * due before today in Sydney. `sent` is the rest of the sent ones.
+   */
+  const today = todayIso();
+  const conditions: Array<Record<string, unknown>> = [];
+
   // A facet may only ever NARROW what is already visible — never widen it to a
   // draft the office has not sent.
   const requested = query.status as PortalInvoice['status'] | undefined;
   if (query.status === 'outstanding') {
     // Same definition as the dashboard's outstanding card: owed, not yet paid.
     filter.status = { $in: ['sent', 'overdue'] };
+  } else if (requested === 'overdue') {
+    filter.status = { $in: ['sent', 'overdue'] };
+    conditions.push({ $or: [{ status: 'overdue' }, { status: 'sent', dueOn: { $lt: today } }] });
+  } else if (requested === 'sent') {
+    filter.status = 'sent';
+    conditions.push({ $or: [{ dueOn: null }, { dueOn: { $gte: today } }] });
   } else if (requested && VISIBLE_INVOICE_STATUSES.includes(requested)) {
     filter.status = requested;
   }
@@ -771,12 +873,19 @@ export async function listInvoices(
       Array<{ _id: mongoose.Types.ObjectId }>
     >();
 
-    filter.$or = [
-      { poNumber: like },
-      ...(Number.isFinite(digits) && digits > 0 ? [{ invoiceNumber: digits }] : []),
-      ...(matchingJobs.length > 0 ? [{ jobId: { $in: matchingJobs.map((job) => job._id) } }] : []),
-    ];
+    conditions.push({
+      $or: [
+        { poNumber: like },
+        ...(Number.isFinite(digits) && digits > 0 ? [{ invoiceNumber: digits }] : []),
+        ...(matchingJobs.length > 0
+          ? [{ jobId: { $in: matchingJobs.map((job) => job._id) } }]
+          : []),
+      ],
+    });
   }
+
+  // Both can apply at once — the Overdue filter and a search — so neither owns `$or`.
+  if (conditions.length > 0) filter.$and = conditions;
 
   const [rows, total] = await Promise.all([
     InvoiceModel.find(filter)
@@ -805,7 +914,7 @@ export async function listInvoices(
       invoiceNumber: row.invoiceNumber,
       invoiceNumberPrefix: letterheads.get(String(row.brandId))?.invoicePrefix.trim() ?? '',
       kind: row.kind,
-      status: row.status as PortalInvoice['status'],
+      status: portalInvoiceStatus(row.status, row.dueOn, today),
       jobId: row.jobId ? row.jobId.toHexString() : null,
       jobNumber: row.jobNumber,
       siteName: row.jobId ? (siteByJob.get(row.jobId.toHexString()) ?? null) : null,

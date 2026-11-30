@@ -1,9 +1,13 @@
-import type { XeroInvoiceSettingSchema } from '@plastago/shared';
+import type {
+  XeroContactLinkBodySchema,
+  XeroContactSearchQuerySchema,
+  XeroInvoiceSettingSchema,
+} from '@plastago/shared';
 import type { Request, Response } from 'express';
 import { publicUrlFor } from '../../config/env.js';
 import { AppError } from '../../lib/app-error.js';
 import type { ValidatedRequest } from '../../middleware/validate.js';
-import { type XeroCallbackQuerySchema } from './xero.schemas.js';
+import { type XeroAccountParamsSchema, type XeroCallbackQuerySchema } from './xero.schemas.js';
 import { xeroService, type Caller } from './xero.service.js';
 
 /** Controller layer — HTTP in, HTTP out. No business rules, no Mongoose. */
@@ -83,5 +87,48 @@ export const xeroController = {
   disconnect: async (req: Request, res: Response): Promise<void> => {
     await xeroService.disconnect(callerFrom(req));
     res.status(204).send();
+  },
+
+  /* ── Customer ↔ Xero contact links (27 Nov) ────────────────────────── */
+
+  searchContacts: async (
+    req: ValidatedRequest<{ query: typeof XeroContactSearchQuerySchema }>,
+    res: Response,
+  ): Promise<void> => {
+    res.json(await xeroService.searchContacts(req.validated.query, callerFrom(req)));
+  },
+
+  linkSummary: async (req: Request, res: Response): Promise<void> => {
+    res.json(await xeroService.linkSummary(callerFrom(req)));
+  },
+
+  contactLink: async (
+    req: ValidatedRequest<{ params: typeof XeroAccountParamsSchema }>,
+    res: Response,
+  ): Promise<void> => {
+    res.json(await xeroService.contactLink(req.validated.params.accountId, callerFrom(req)));
+  },
+
+  linkContact: async (
+    req: ValidatedRequest<{
+      params: typeof XeroAccountParamsSchema;
+      body: typeof XeroContactLinkBodySchema;
+    }>,
+    res: Response,
+  ): Promise<void> => {
+    res.json(
+      await xeroService.linkContact(
+        req.validated.params.accountId,
+        req.validated.body,
+        callerFrom(req),
+      ),
+    );
+  },
+
+  unlinkContact: async (
+    req: ValidatedRequest<{ params: typeof XeroAccountParamsSchema }>,
+    res: Response,
+  ): Promise<void> => {
+    res.json(await xeroService.unlinkContact(req.validated.params.accountId, callerFrom(req)));
   },
 };

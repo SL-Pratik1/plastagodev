@@ -82,15 +82,20 @@ import type {
   InvoiceChargeAdd,
   InvoiceLineChange,
   InvoiceLineRemove,
+  InvoiceCounts,
   InvoiceListItem,
   InvoiceResendResult,
+  InvoiceSendingSetting,
   PortalTermsStatus,
   TermsLibrary,
   TermsSigning,
   RaisedInvoice,
   Job,
   JobCharge,
+  JobChargeChange,
+  JobChargeChangeResult,
   JobChargeDraft,
+  JobChargeRemove,
   JobComment,
   JobCommentDraft,
   BookablePurchaseOrder,
@@ -98,7 +103,10 @@ import type {
   JobListItem,
   LiveDriverMap,
   MapPin,
+  XeroContactSearchResult,
+  XeroCustomerLink,
   XeroInvoiceStatus,
+  XeroLinkSummary,
   OtpChallenge,
   OtpRequest,
   OtpVerify,
@@ -460,7 +468,11 @@ export interface JobService {
    * The Single Rate items the account's rate card has no price for in the
    * suburb's zone on the ready date (23 Nov) — left out of the booking list.
    */
-  unofferedItems: (accountId: string, placeId: string, readyDate: string) => Promise<UnofferedItems>;
+  unofferedItems: (
+    accountId: string,
+    placeId: string,
+    readyDate: string,
+  ) => Promise<UnofferedItems>;
   create: (draft: JobDraft) => Promise<JobListItem>;
   /** M2.4 — cancel with a structured reason, never free text. */
   cancel: (id: string, reason: OfficeCancelReason, note: string) => Promise<void>;
@@ -494,6 +506,22 @@ export interface JobService {
    * Returns the charge because the server decides whether it needs approval.
    */
   addCharge: (jobId: string, draft: JobChargeDraft) => Promise<JobCharge>;
+  /**
+   * A charge's new quantity — or, with no quantity, a percentage re-worked
+   * from the job's price — from the job card (Matt, 27 Nov). An unsent invoice
+   * it is on changes with it; a sent one refuses.
+   */
+  changeCharge: (
+    jobId: string,
+    chargeId: string,
+    input: JobChargeChange,
+  ) => Promise<JobChargeChangeResult>;
+  /** Take a charge off a job (27 Nov), with a reason. */
+  removeCharge: (
+    jobId: string,
+    chargeId: string,
+    input: JobChargeRemove,
+  ) => Promise<JobChargeChangeResult>;
   /**
    * Email an approved contamination or extra-bags charge to the customer again
    * (Matt, 16 Nov: "an option to resend … additional charge job notifications").
@@ -564,6 +592,8 @@ export interface DashboardService {
  */
 export interface InvoiceService {
   list: (query: ListQuery) => Promise<ListResult<InvoiceListItem>>;
+  /** Waiting for approval, and awaiting a PO (27 Nov) — the Invoices page's tab badges. */
+  counts: () => Promise<InvoiceCounts>;
   get: (id: string) => Promise<Invoice>;
   /**
    * M7.1 — turn a finished job's charges into an invoice.
@@ -592,7 +622,7 @@ export interface InvoiceService {
   /** I1 — re-push to Xero after a failure. */
   /** Resolves with what Xero actually did — `pushed: false` is a rejection, not an error. */
   retryXero: (id: string) => Promise<{ pushed: boolean; message: string | null }>;
-  /** Emails a sent invoice again (21 Oct) — invoices now go out on completion. */
+  /** Emails a sent invoice again (21 Oct). */
   resend: (id: string) => Promise<InvoiceResendResult>;
   /**
    * Changing an UNSENT invoice (Matt, 16 Nov) — a line's quantity and price, a
@@ -797,6 +827,12 @@ export interface BrandService {
 export interface SettingsService {
   get: () => Promise<Settings>;
   saveInvoicing: (input: InvoicingSettings) => Promise<Settings['invoicing']>;
+  /**
+   * "When a job is completed: Hold for approval / Send automatically" (27 Nov).
+   * Super Admin only. Answers with the invoicing block, so the card shows who
+   * changed it.
+   */
+  setInvoiceSending: (input: InvoiceSendingSetting) => Promise<Settings['invoicing']>;
 
   /*
    * The invoice logo is not here any more — each brand has its own (2 Nov).
@@ -864,7 +900,9 @@ export interface SettingsService {
     code: string,
     input: AdditionalServiceUpdate,
   ) => Promise<AdditionalServiceSetting>;
-  /** Refused by the server for the codes the application looks up by name. */
+  /** Switch a charge type off or back on (27 Nov). Refused for the built-ins the system needs. */
+  setAdditionalServiceActive: (code: string, active: boolean) => Promise<AdditionalServiceSetting>;
+  /** Refused by the server for the built-ins, and for a type already charged on a job. */
   deleteAdditionalService: (code: string) => Promise<void>;
 
   /* ── Invoice templates (M7.5) ────────────────────────────────────────── */
@@ -1207,6 +1245,21 @@ export interface XeroService {
   disconnect(): Promise<void>;
   /** "Send invoices as: Draft / Approved" (25 Nov). Answers with the new status. */
   setInvoiceStatus(invoiceStatus: XeroInvoiceStatus): Promise<XeroConnectionStatus>;
+
+  /*
+   * 27 Nov — each customer linked to its Xero contact. Super Admin, Operations
+   * and Office Staff (the invoice finance roles), not just the Super Admin.
+   */
+  /** One customer's link and the connection's state. Never calls Xero. */
+  contactLink(accountId: string): Promise<XeroCustomerLink>;
+  /** The picker: the connected organisation's active contacts, 50 a page. */
+  searchContacts(input: { search: string; page: number }): Promise<XeroContactSearchResult>;
+  /** Link or change. Answers with the customer's new link. */
+  linkContact(accountId: string, contactId: string): Promise<XeroCustomerLink>;
+  /** Unlink. Answers with the customer's link — now none. */
+  unlinkContact(accountId: string): Promise<XeroCustomerLink>;
+  /** The Customers banner: active customers not linked, and needing relinking. */
+  linkSummary(): Promise<XeroLinkSummary>;
 }
 
 export interface XeroConnectionStatus {

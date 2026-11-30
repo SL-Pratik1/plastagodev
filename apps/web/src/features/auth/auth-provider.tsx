@@ -1,7 +1,9 @@
 import type { OtpChallenge, Role, Session } from '@plastago/shared';
+import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { CURRENT_SURFACE } from '@/config/surfaces';
-import { isNoSignal, savedSession, saveSession } from '@/offline/snapshots';
+import { clearDrafts } from '@/lib/use-draft';
+import { clearReadSnapshots, isNoSignal, savedSession, saveSession } from '@/offline/snapshots';
 import { ServiceError, serviceErrorCode } from '@/services/service-error';
 import { useServices } from '@/services/services-context';
 import { AuthContext, type AuthContextValue, type AuthStatus } from './auth-context';
@@ -29,6 +31,7 @@ const KEEPS_SESSION_OFFLINE = CURRENT_SURFACE === 'driver';
  */
 export function AuthProvider({ children }: { children: ReactNode }) {
   const { auth, support } = useServices();
+  const queryClient = useQueryClient();
 
   const [status, setStatus] = useState<AuthStatus>('loading');
   const [session, setSession] = useState<Session | null>(null);
@@ -77,6 +80,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [auth]);
 
+  /*
+   * Forget everything read for whoever was signed in, on every sign-out and
+   * every sign-in, on all three surfaces (30 Nov live check).
+   *
+   * ⚠️ It used to happen only on a role switch. Signing out and straight back
+   * in as another customer, in the same tab, showed the LAST company's name in
+   * the portal menu — the account is cached for ten minutes — and the driver
+   * app showed the last driver's run sheet, until somebody reloaded the page.
+   *
+   * Also forgotten: the tab's unsent form drafts and, on the driver app, the
+   * saved offline copies. NOT the driver outbox — that is work already done on
+   * site, and it is kept on the phone until it sends, as the sign-out dialog
+   * says.
+   *
+   * The cache is cleared LAST, in the same synchronous run as the session
+   * change that follows it, so no screen of the old session renders against
+   * an empty cache in between.
+   */
+  const forgetPreviousUser = useCallback(async () => {
+    if (KEEPS_SESSION_OFFLINE) await clearReadSnapshots();
+    clearDrafts('');
+    queryClient.clear();
+  }, [queryClient]);
+
   const requestCode = useCallback(
     async (value: string) => {
       const issued = await auth.requestCode({ identifier: value });
@@ -105,12 +132,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return null;
       }
       // A PC trusted in the last 7 days: no code to enter (Matt, 2 Nov).
+      await forgetPreviousUser();
       setSession(result.session);
       setStatus('authenticated');
       setSignedOut(false);
       return result.session;
     },
-    [auth],
+    [auth, forgetPreviousUser],
   );
 
   const verifyCode = useCallback(
@@ -124,6 +152,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         code,
         ...(options.trustDevice ? { trustDevice: true } : {}),
       });
+      // Before the session is saved: forgetting clears the offline store it lives in.
+      await forgetPreviousUser();
       if (KEEPS_SESSION_OFFLINE) await saveSession(issued);
       setSession(issued);
       setStatus('authenticated');
@@ -132,7 +162,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setIdentifier(null);
       return issued;
     },
-    [auth, challenge],
+    [auth, challenge, forgetPreviousUser],
   );
 
   const signOut = useCallback(async () => {
@@ -153,12 +183,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (serviceErrorCode(error) !== 'UNAUTHENTICATED') throw error;
     });
     await saveSession(null);
+    await forgetPreviousUser();
     setSignedOut(true);
     setSession(null);
     setStatus('anonymous');
     setChallenge(null);
     setIdentifier(null);
-  }, [auth, support]);
+  }, [auth, support, forgetPreviousUser]);
 
   /**
    * Change the active role.

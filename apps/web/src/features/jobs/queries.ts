@@ -1,5 +1,7 @@
 import type {
+  JobChargeChange,
   JobChargeDraft,
+  JobChargeRemove,
   JobCommentDraft,
   JobDraft,
   OfficeCancelReason,
@@ -258,4 +260,47 @@ export function useAddJobCharge() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.queues.all });
     },
   });
+}
+
+/**
+ * Everything a changed charge can move: the job, an unsent invoice it is on,
+ * a pending amount in Approvals, and the dashboard's money. Refreshed on a
+ * refusal too — "somebody changed it a moment ago" means the page is stale.
+ */
+function useChargeChangeMutation<TInput, TResult>(
+  mutationFn: (input: TInput & { jobId: string }) => Promise<TResult>,
+) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn,
+    onSettled: (_result, _error, variables) => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.jobs.detail(variables.jobId) });
+      for (const queryKey of [
+        queryKeys.jobs.all,
+        queryKeys.invoices.all,
+        queryKeys.queues.all,
+        queryKeys.dashboard.all,
+      ]) {
+        void queryClient.invalidateQueries({ queryKey });
+      }
+    },
+  });
+}
+
+/** A charge's new quantity, or a percentage re-worked (Matt, 27 Nov). */
+export function useChangeJobCharge() {
+  const { jobs } = useServices();
+  return useChargeChangeMutation(
+    ({ jobId, chargeId, input }: { jobId: string; chargeId: string; input: JobChargeChange }) =>
+      jobs.changeCharge(jobId, chargeId, input),
+  );
+}
+
+/** Take a charge off a job (Matt, 27 Nov). */
+export function useRemoveJobCharge() {
+  const { jobs } = useServices();
+  return useChargeChangeMutation(
+    ({ jobId, chargeId, input }: { jobId: string; chargeId: string; input: JobChargeRemove }) =>
+      jobs.removeCharge(jobId, chargeId, input),
+  );
 }

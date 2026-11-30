@@ -1,6 +1,7 @@
 import * as z from 'zod';
 import {
   IsoDateSchema,
+  IsoDateTimeSchema,
   MoneySchema,
   NonEmptyStringSchema,
   NonNegativeMoneySchema,
@@ -477,14 +478,112 @@ export const AdditionalServiceSettingSchema = z
     /**
      * Whether this charge may be deleted (M6.5).
      *
-     * False for the codes the application looks up BY NAME — see
-     * `PROTECTED_SERVICE_CODES`. Their price and label are editable; their
-     * existence is not, because deleting one breaks a workflow rather than
-     * removing a line from a list.
+     * False for the types the application looks up BY NAME — see
+     * `SYSTEM_CHARGE_TYPES` — and, since 27 Nov, for any type already raised
+     * on a job: its invoices name it, so it is switched off instead.
      */
     deletable: z.boolean(),
+    /*
+     * ── Worked out by the server (27 Nov) ─────────────────────────────────
+     * So the screen never offers what the API would refuse. Defaulted so a
+     * console updated before the API still parses the settings.
+     */
+    /** Switched on. Off: not offered on Add charge; charges already raised are untouched. */
+    active: z.boolean().default(true),
+    /** Whether the office may switch it off — false for the built-ins the system relies on. */
+    canSwitchOff: z.boolean().default(true),
+    /** "Needs approval" fixed on: the driver's and the system's charges always go to Approvals. */
+    approvalLocked: z.boolean().default(false),
+    /**
+     * Offered on "Add charge" (the job's and the invoice's). False while
+     * switched off, and for the types only a driver's report or the system raises.
+     */
+    addable: z.boolean().default(true),
+    /** What the system does with this built-in, in the office's words. Null on the office's own types. */
+    systemNote: z.string().nullable().default(null),
   })
   .meta({ id: 'AdditionalServiceSetting' });
+
+/**
+ * The built-in charge types some piece of code reaches for by name (27 Nov),
+ * and so what the office may and may not do to each. Everything else on the
+ * list — the fuel levies included — is an ordinary type: renamed, switched
+ * off, or deleted while no job uses it.
+ *
+ *  • `canSwitchOff` — false where the system raises or prices it and would
+ *    fail (or bill nothing) without it.
+ *  • `alwaysNeedsApproval` — the driver's and the system's raises are ALWAYS
+ *    pending (driver.repository), whatever the setting said; the tick is
+ *    shown fixed on rather than as a box that changes nothing.
+ *  • `addedByHand` — offered on "Add charge". Contamination and a futile
+ *    pickup come with the driver's photos and a review; extra bags and extra
+ *    load time are worked out by the system.
+ *
+ * None of these can be deleted: each is looked up by its code.
+ */
+export const SYSTEM_CHARGE_TYPES = {
+  'recycling-bags': {
+    canSwitchOff: false,
+    alwaysNeedsApproval: false,
+    addedByHand: true,
+    note: 'Every booking prices its recycling bags from this charge, so it is always on.',
+  },
+  'extra-bags': {
+    canSwitchOff: false,
+    alwaysNeedsApproval: true,
+    addedByHand: false,
+    note: 'Added by the system when the driver counts more bags than the order allowed. It always goes to Approvals, and the customer is emailed once it is approved.',
+  },
+  contamination: {
+    canSwitchOff: false,
+    alwaysNeedsApproval: true,
+    addedByHand: false,
+    note: 'Raised by the driver from the phone, with photos. It always goes to Approvals, and the customer is emailed once it is approved.',
+  },
+  'futile-pickup': {
+    canSwitchOff: false,
+    alwaysNeedsApproval: true,
+    addedByHand: false,
+    note: 'Raised when the driver reports a futile pickup. It always goes to Approvals, and a futile job is billed only this fee.',
+  },
+  'out-of-area': {
+    canSwitchOff: true,
+    alwaysNeedsApproval: false,
+    addedByHand: true,
+    note: 'Bookings outside your zones add it automatically, per km by road. Switched off, they stop adding it.',
+  },
+  'extra-load-time': {
+    canSwitchOff: false,
+    alwaysNeedsApproval: false,
+    addedByHand: false,
+    note: 'Kept for time on site. Nothing bills it yet.',
+  },
+} as const satisfies Record<
+  string,
+  { canSwitchOff: boolean; alwaysNeedsApproval: boolean; addedByHand: boolean; note: string }
+>;
+export type SystemChargeCode = keyof typeof SYSTEM_CHARGE_TYPES;
+
+export function systemChargeType(
+  code: string,
+): (typeof SYSTEM_CHARGE_TYPES)[SystemChargeCode] | null {
+  return Object.prototype.hasOwnProperty.call(SYSTEM_CHARGE_TYPES, code)
+    ? SYSTEM_CHARGE_TYPES[code as SystemChargeCode]
+    : null;
+}
+
+/**
+ * The built-ins "Add charge" in Settings can put back when one is missing
+ * from the list — a database seeded before one existed. Extra load time is
+ * left out: nothing bills it, and the list hides it.
+ */
+export const RESTORABLE_SYSTEM_CHARGE_CODES = [
+  'recycling-bags',
+  'extra-bags',
+  'contamination',
+  'futile-pickup',
+  'out-of-area',
+] as const satisfies readonly SystemChargeCode[];
 
 /**
  * The charges the code reaches for by literal code, and so may never be
@@ -511,10 +610,11 @@ export const PROTECTED_SERVICE_CODES = [
 ] as const;
 
 /**
- * A `code` an administrator may type.
+ * A charge type's code, as it appears in a URL.
  *
  * Slug-shaped for the same reason a rate card id is: it is an identifier the
- * driver app and the invoice both carry, not a display string.
+ * driver app and the invoice both carry, not a display string. Nobody types
+ * one any more (27 Nov): the server makes `custom-…` from the name.
  */
 export const ServiceCodeSchema = z
   .string()
@@ -534,9 +634,18 @@ export const ServiceCodeSchema = z
  */
 export const AdditionalServiceUpdateSchema = z
   .object({
-    label: NonEmptyStringSchema.max(80),
-    value: MoneySchema,
-    requiresApproval: z.boolean(),
+    /** Unique on the list, whatever the case (27 Nov) — the API answers 409 on a clash. */
+    label: z
+      .string({ error: 'Give the charge a name — it prints on the invoice' })
+      .trim()
+      .min(1, 'Give the charge a name — it prints on the invoice')
+      .max(80, 'Keep the name to 80 characters'),
+    /** Never negative: a charge that pays the customer is a credit note in Xero. */
+    value: z
+      .string({ error: 'Enter the price' })
+      .trim()
+      .regex(/^\d+(\.\d{1,4})?$/, 'Enter an amount like 90.00, or a percentage like 7.5'),
+    requiresApproval: z.boolean({ error: 'Say whether it needs approval' }),
     /** Xero (Matt, 16 Nov). Left out: unchanged. Blank: none. */
     xeroAccountCode: XeroAccountCodeSchema.nullable().optional(),
     xeroItemCode: XeroItemCodeSchema.nullable().optional(),
@@ -557,9 +666,20 @@ export const AdditionalServiceUpdateSchema = z
  * gone is the ability to change it and the screen that offered to.
  */
 
+/**
+ * A new charge type (27 Nov: the office's own — "Skip hire", "Admin fee").
+ *
+ * `code` is LEFT OUT for one of the office's own: the server makes it from the
+ * name, and it never changes when the type is renamed. It is given only to
+ * put back a built-in the system relies on that is missing from the list.
+ */
 export const AdditionalServiceCreateSchema = AdditionalServiceUpdateSchema.extend({
-  code: ServiceCodeSchema,
-  kind: z.enum(['fixed', 'percentage']),
+  code: z
+    .enum(RESTORABLE_SYSTEM_CHARGE_CODES, {
+      error: 'Only a built-in charge can be put back — add your own with just a name',
+    })
+    .optional(),
+  kind: z.enum(['fixed', 'percentage'], { error: 'Choose how it is charged' }),
 })
   /*
    * `systemGenerated` is NOT settable. It means "derived by the application
@@ -568,6 +688,11 @@ export const AdditionalServiceCreateSchema = AdditionalServiceUpdateSchema.exten
    * on the approvals queue next to something a person invented.
    */
   .meta({ id: 'AdditionalServiceCreate' });
+
+/** Switching a charge type on or off (27 Nov). */
+export const AdditionalServiceActiveSchema = z
+  .object({ active: z.boolean({ error: 'Say whether the charge is on or off' }) })
+  .meta({ id: 'AdditionalServiceActive' });
 
 /**
  * M7.5 — asking for somewhere to put the invoice logo.
@@ -938,9 +1063,59 @@ export const InvoicingSettingsSchema = z
  * server ignores the field if a client sends it, which is what Zod's default
  * stripping already does.
  */
+/**
+ * What happens to a job's invoice when the driver completes it (27 Nov).
+ *
+ * Matthew, at the 27 Nov show-and-tell: *"approve every invoice for now would
+ * be the go."* So the invoice is raised and then WAITS — not emailed, not in
+ * Xero — until the office checks it and presses Approve & send. The automatic
+ * sending Matt asked for on 21 Oct is kept behind this switch, off, so it can
+ * be turned back on later (Wendyll).
+ *
+ *  • `hold` — raised and waiting for approval. The default, and what an
+ *    install that has never saved this reads as.
+ *  • `automatic` — raised and sent straight away, as from 21 Oct.
+ *
+ * Neither changes Awaiting PO, or the holds for missing photos, m² or kg.
+ */
+export const INVOICE_SENDING_MODES = ['hold', 'automatic'] as const;
+export const InvoiceSendingModeSchema = z
+  .enum(INVOICE_SENDING_MODES, { error: 'Choose Hold for approval or Send automatically' })
+  .meta({ id: 'InvoiceSendingMode' });
+export type InvoiceSendingMode = z.infer<typeof InvoiceSendingModeSchema>;
+
+export const INVOICE_SENDING_MODE_LABELS: Record<InvoiceSendingMode, string> = {
+  hold: 'Hold for approval',
+  automatic: 'Send automatically',
+};
+
+/** The Super Admin's choice: "When a job is completed: Hold / Send automatically". */
+export const InvoiceSendingSettingSchema = z
+  .object({ mode: InvoiceSendingModeSchema })
+  .meta({ id: 'InvoiceSendingSetting' });
+export type InvoiceSendingSetting = z.infer<typeof InvoiceSendingSettingSchema>;
+
+/** The choice as the settings screen shows it — with who last changed it, and when. */
+export const InvoiceSendingStateSchema = z
+  .object({
+    mode: InvoiceSendingModeSchema,
+    /** Null until somebody changes it — `hold` is then the untouched default. */
+    changedBy: z.string().nullable(),
+    changedAt: IsoDateTimeSchema.nullable(),
+  })
+  .meta({ id: 'InvoiceSendingState' });
+export type InvoiceSendingState = z.infer<typeof InvoiceSendingStateSchema>;
+
 export const InvoicingSettingsReadSchema = InvoicingSettingsSchema.extend({
   /** Null when no signature has been uploaded, or when the stored one cannot be read. */
   certificateSignatureUrl: z.string().nullable(),
+  /**
+   * Read-only here: it has its own Super Admin endpoint
+   * (`PUT /settings/invoicing/sending`), so the Workflow form's save — open
+   * to operations too — can never change it. Defaulted so a console newer
+   * than the API still reads the response.
+   */
+  sending: InvoiceSendingStateSchema.default({ mode: 'hold', changedBy: null, changedAt: null }),
 }).meta({ id: 'InvoicingSettingsRead' });
 
 export const SettingsSchema = z
@@ -963,6 +1138,7 @@ export type RateCardServicePricesWrite = z.infer<typeof RateCardServicePricesWri
 export type AdditionalServiceSetting = z.infer<typeof AdditionalServiceSettingSchema>;
 export type AdditionalServiceCreate = z.infer<typeof AdditionalServiceCreateSchema>;
 export type AdditionalServiceUpdate = z.infer<typeof AdditionalServiceUpdateSchema>;
+export type AdditionalServiceActive = z.infer<typeof AdditionalServiceActiveSchema>;
 export type PricingSettings = z.infer<typeof PricingSettingsSchema>;
 export type InvoiceTemplate = z.infer<typeof InvoiceTemplateSchema>;
 export type InvoiceTemplateWrite = z.infer<typeof InvoiceTemplateWriteSchema>;

@@ -76,7 +76,15 @@ const STATIC_FILTERS: readonly FilterDefinition[] = [
   },
 ];
 
-function columns(): readonly DataTableColumn<PortalInvoice>[] {
+/** The row's own PDF button, and which row's PDF is being prepared. */
+interface RowPdf {
+  onDownload: (row: PortalInvoice) => void;
+  busyId: string | null;
+  /** Any PDF on its way, the bulk download included — one at a time. */
+  disabled: boolean;
+}
+
+function columns(pdf: RowPdf): readonly DataTableColumn<PortalInvoice>[] {
   return [
     {
       id: 'invoiceNumber',
@@ -162,6 +170,35 @@ function columns(): readonly DataTableColumn<PortalInvoice>[] {
       priority: 'secondary',
       cell: (row) => formatMoney(row.totalIncGst),
     },
+    {
+      /*
+       * One invoice, one tap (30 Nov). Getting a single PDF meant ticking its
+       * box and finding "Download PDFs" — on a phone, at the top of the list.
+       * Secondary, so the phone card shows it beside the status and total.
+       */
+      id: 'pdf',
+      header: 'PDF',
+      priority: 'secondary',
+      className: 'w-24',
+      cell: (row) => (
+        <Button
+          size="sm"
+          variant="outline"
+          aria-label={`PDF of invoice ${formatInvoiceNumber(row.invoiceNumber, row.invoiceNumberPrefix)}`}
+          disabled={pdf.disabled}
+          onClick={() => {
+            pdf.onDownload(row);
+          }}
+        >
+          {pdf.busyId === row.id ? (
+            <Spinner className="text-current" label="Preparing" />
+          ) : (
+            <DownloadIcon aria-hidden />
+          )}
+          PDF
+        </Button>
+      ),
+    },
   ];
 }
 
@@ -174,6 +211,7 @@ export function PortalInvoicesPage() {
   const downloads = useInvoiceDownloads();
 
   const [selected, setSelected] = useState<string[]>([]);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
   const rows = data?.data ?? [];
   const outstanding = rows.filter((row) => row.status === 'sent' || row.status === 'overdue');
@@ -204,6 +242,29 @@ export function PortalInvoicesPage() {
     } catch (caught) {
       const described = describeError(caught);
       toast.error(described.title, described.detail);
+    }
+  };
+
+  /** One row's PDF (30 Nov) — the same request as the bulk button, for one invoice. */
+  const downloadOne = async (row: PortalInvoice) => {
+    // Reserved before the await — see `useInvoiceDownloads`.
+    const deliver = downloads.begin();
+    setDownloadingId(row.id);
+
+    try {
+      const summary = deliver(await requestPdf.mutateAsync([row.id]));
+
+      if (summary.delivered === 0) {
+        toast.error(
+          'That invoice could not be prepared',
+          'Please contact PlastaGo and we will send it to you.',
+        );
+      }
+    } catch (caught) {
+      const described = describeError(caught);
+      toast.error(described.title, described.detail);
+    } finally {
+      setDownloadingId(null);
     }
   };
 
@@ -264,7 +325,11 @@ export function PortalInvoicesPage() {
 
         <DataTable
           caption="Your invoices"
-          columns={columns()}
+          columns={columns({
+            onDownload: (row) => void downloadOne(row),
+            busyId: downloadingId,
+            disabled: requestPdf.isPending,
+          })}
           rows={rows}
           getRowId={(row) => row.id}
           isPending={isPending}

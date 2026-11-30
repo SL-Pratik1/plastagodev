@@ -2,6 +2,8 @@ import {
   INVOICE_KIND_LABELS,
   XERO_INVOICE_STATUS_LABELS,
   XERO_SYNC_LABELS,
+  type XeroConnectionState,
+  type XeroSyncState,
 } from '@plastago/shared';
 import {
   Alert,
@@ -11,12 +13,14 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
+  ConfirmDialog,
   Dialog,
   ErrorState,
   Field,
   Input,
   Skeleton,
   Spinner,
+  buttonVariants,
   useToast,
 } from '@plastago/ui';
 import type { InvoiceLine } from '@plastago/shared';
@@ -50,6 +54,9 @@ import {
   RemoveLineDialog,
 } from '@/features/invoices/components/invoice-line-dialogs';
 import { useBrandLookup } from '@/features/brands/queries';
+import { SetWeightDialog } from '@/features/jobs/components/set-weight-dialog';
+import { sendWarning, weightBillingSentence } from '@/features/jobs/weight-billing';
+import { useXeroContactLink } from '@/features/xero/queries';
 import { describeError } from '@/lib/error-message';
 import {
   formatDate,
@@ -58,6 +65,55 @@ import {
   formatMoney,
   formatRelative,
 } from '@/lib/format';
+
+/**
+ * Where an invoice stands with Xero, from its own push state and the
+ * connection (30 Nov live check). The page said "with the customer and in
+ * Xero" for every sent invoice — including ones whose push had failed, and
+ * every invoice while Xero was not connected at all.
+ *
+ * A push that went through stays "in Xero" even if Xero is disconnected later:
+ * the invoice is still there.
+ */
+type XeroStanding =
+  | 'in-xero'
+  | 'push-failed'
+  | 'not-connected'
+  | 'needs-reconnect'
+  | 'not-yet'
+  | 'unknown';
+
+function xeroStanding(
+  state: XeroSyncState,
+  connection: XeroConnectionState | null,
+): XeroStanding {
+  if (state === 'synced') return 'in-xero';
+  if (state === 'unknown') return 'unknown';
+  if (connection === 'not-configured' || connection === 'not-connected') return 'not-connected';
+  if (connection === 'needs-reconnect') return 'needs-reconnect';
+  return state === 'failed' ? 'push-failed' : 'not-yet';
+}
+
+/** Under "Lines" once it has been sent. */
+const SENT_CAPTIONS: Record<XeroStanding, string> = {
+  'in-xero': 'Sent — with the customer and in Xero, so its lines are fixed.',
+  'push-failed': 'Sent to the customer, so its lines are fixed. The Xero push failed — retry it above.',
+  'not-connected': 'Sent to the customer, so its lines are fixed. Not in Xero — Xero isn’t connected.',
+  'needs-reconnect':
+    'Sent to the customer, so its lines are fixed. Not in Xero — Xero needs reconnecting.',
+  'not-yet': 'Sent to the customer, so its lines are fixed. Not in Xero yet.',
+  unknown: 'Sent to the customer, so its lines are fixed. Xero hasn’t reported its status.',
+};
+
+/** The second line of the "approved and sent" toast. */
+const SENT_TOASTS: Record<XeroStanding, string> = {
+  'in-xero': 'Emailed to the customer and sent to Xero.',
+  'push-failed': 'Emailed to the customer. The Xero push failed — retry it on this page.',
+  'not-connected': 'Emailed to the customer. Xero isn’t connected, so it isn’t in Xero.',
+  'needs-reconnect': 'Emailed to the customer. Xero needs reconnecting, so it isn’t in Xero.',
+  'not-yet': 'Emailed to the customer. It isn’t in Xero yet.',
+  unknown: 'Emailed to the customer.',
+};
 
 /**
  * One invoice (M7).
@@ -83,6 +139,14 @@ export function AdminInvoiceDetailPage() {
   const sendInvoices = useSendInvoices();
   const recordPo = useRecordPo();
   const retryXero = useRetryXero();
+  // 27 Nov — whether this customer is linked to its Xero contact. Null where
+  // Xero is not set up (nothing is pushed, so there is nothing to say) or unknown.
+  const xeroLink = useXeroContactLink(invoice?.accountId);
+  const customerLink =
+    xeroLink.data && xeroLink.data.xero.state !== 'not-configured' ? xeroLink.data.state : null;
+  // 30 Nov — Xero's own connection, from the same read. Null while unknown
+  // (still loading, or a role that may not read it): then the push state alone.
+  const xeroConnection = xeroLink.data?.xero.state ?? null;
   const resendInvoice = useResendInvoice();
   const resending = useRef(false);
   const requestPdf = useRequestInvoicePdf();
@@ -118,6 +182,9 @@ export function AdminInvoiceDetailPage() {
     </>
   );
 
+  const [confirmSend, setConfirmSend] = useState(false);
+  // 27 Nov — Set kg on a per-kg job, from its invoice.
+  const [settingKg, setSettingKg] = useState(false);
   const [poOpen, setPoOpen] = useState(false);
   const [poNumber, setPoNumber] = useState('');
   const [poError, setPoError] = useState<string | null>(null);
@@ -155,22 +222,32 @@ export function AdminInvoiceDetailPage() {
   // Newest first, from the send log — see `InvoiceEmailSchema`.
   const latestEmail = invoice.emails[0];
 
+  // 27 Nov — the kg behind a per-kg invoice, and why Send should ask twice.
+  const weightBilling = invoice.weightBilling ?? null;
+  const kgWarning = invoice.editable ? sendWarning(weightBilling) : null;
+  const standing = xeroStanding(invoice.xeroState, xeroConnection);
+
   const send = async () => {
     try {
       await sendInvoices.mutateAsync([invoice.id]);
+      // The push to Xero finishes before the send answers, so the invoice read
+      // now says how it went — rather than claiming it reached Xero (30 Nov).
+      const sent = (await refetch()).data ?? invoice;
       toast.success(
-        `Invoice ${formatInvoiceNumber(invoice.invoiceNumber, prefix)} sent`,
-        'Pushed to Xero and emailed.',
+        `Invoice ${formatInvoiceNumber(invoice.invoiceNumber, prefix)} approved and sent`,
+        SENT_TOASTS[xeroStanding(sent.xeroState, xeroConnection)],
       );
     } catch (caught) {
       const described = describeError(caught);
       toast.error(described.title, described.detail);
+    } finally {
+      setConfirmSend(false);
     }
   };
 
   /*
-   * 21 Oct — invoices go out on their own when the job is completed, so this is
-   * how the office answers "we never got it". A partial resend is reported as
+   * 21 Oct — this is how the office answers "we never got it", once an
+   * invoice has gone out (automatically, or by Approve & send). A partial resend is reported as
    * an error naming who missed out, never as a clean success.
    */
   const resend = async () => {
@@ -216,13 +293,17 @@ export function AdminInvoiceDetailPage() {
   const retry = async () => {
     try {
       const result = await retryXero.mutateAsync(invoice.id);
+      // A push can link the customer by exact name, or find its contact archived.
+      void xeroLink.refetch();
 
       // Xero answering "no" is a completed request, not a thrown error, so the
-      // success branch has to be able to report a failure.
+      // success branch has to be able to report a failure. "Not sent" rather
+      // than "rejected": since 27 Nov PlastaGo itself holds an invoice whose
+      // customer is not linked to a Xero contact.
       if (result.pushed) {
         toast.success('Sent to Xero');
       } else {
-        toast.error('Xero would not accept this invoice', result.message ?? undefined);
+        toast.error('Not sent to Xero', result.message ?? undefined);
       }
     } catch (caught) {
       const described = describeError(caught);
@@ -272,10 +353,15 @@ export function AdminInvoiceDetailPage() {
                 Record PO
               </Button>
             ) : invoice.status === 'draft' ? (
-              <Button onClick={() => void send()} disabled={sendInvoices.isPending}>
+              <Button
+                onClick={() => {
+                  setConfirmSend(true);
+                }}
+                disabled={sendInvoices.isPending}
+              >
                 {sendInvoices.isPending && <Spinner className="text-current" />}
                 <SendIcon aria-hidden />
-                Send invoice
+                Approve &amp; send
               </Button>
             ) : (
               <Button
@@ -305,7 +391,59 @@ export function AdminInvoiceDetailPage() {
           </Alert>
         ))}
 
-      {/* 21 Oct — nobody presses Send any more, so a miss has to be visible here. */}
+      {/*
+        27 Nov — raised and held: with nobody yet, the customer or Xero. Every
+        invoice waits here for the office (Matthew: "approve every invoice").
+      */}
+      {invoice.status === 'draft' && (
+        <Alert variant="info" title="Waiting for your approval">
+          This invoice has not been emailed to the customer or sent to Xero.{' '}
+          {invoice.editable
+            ? 'Check the lines — change a price or add a charge if needed — then press Approve & send.'
+            : 'Check it, then press Approve & send.'}
+        </Alert>
+      )}
+
+      {/*
+        27 Nov — a per-kg job: always where the kg came from, in red when it is
+        an estimate or far from the expected, so it is checked before Send.
+      */}
+      {weightBilling && (
+        <Alert
+          variant={
+            weightBilling.estimated || weightBilling.bigDifference
+              ? 'destructive'
+              : weightBilling.waitingForWeighbridge
+                ? 'warning'
+                : 'info'
+          }
+          title={
+            weightBilling.estimated || weightBilling.bigDifference
+              ? 'Check the kg before you send'
+              : weightBilling.waitingForWeighbridge
+                ? 'Waiting for the weighbridge'
+                : 'Charged per kg'
+          }
+        >
+          {weightBilling.waitingForWeighbridge
+            ? `${sendWarning(weightBilling) ?? ''} `
+            : weightBillingSentence(weightBilling)}
+          {weightBilling.editable && invoice.jobId && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="ml-1"
+              onClick={() => {
+                setSettingKg(true);
+              }}
+            >
+              Set kg
+            </Button>
+          )}
+        </Alert>
+      )}
+
+      {/* 21 Oct — a sent invoice that did not arrive has to be visible here. */}
       {latestEmail !== undefined && latestEmail.outcome !== 'sent' && (
         <Alert
           variant="destructive"
@@ -334,20 +472,75 @@ export function AdminInvoiceDetailPage() {
       )}
 
       {invoice.xeroState === 'failed' && (
-        <Alert variant="destructive" title="Xero rejected this invoice">
+        <Alert
+          variant="destructive"
+          title={
+            // The connection first (30 Nov): with Xero not connected, no
+            // link would have got it there.
+            standing === 'not-connected'
+              ? 'Not sent to Xero — Xero isn’t connected'
+              : standing === 'needs-reconnect'
+                ? 'Not sent to Xero — Xero needs reconnecting'
+                : customerLink === 'not-linked'
+                  ? 'Not sent to Xero — link the customer'
+                  : customerLink === 'needs-relink'
+                    ? 'Not sent to Xero — relink the customer'
+                    : 'Xero rejected this invoice'
+          }
+        >
           <p>{invoice.xeroMessage}</p>
-          <Button
-            variant="outline"
-            size="sm"
-            className="mt-2"
-            onClick={() => void retry()}
-            disabled={retryXero.isPending}
-          >
-            <RefreshCwIcon aria-hidden />
-            Retry Xero push
-          </Button>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {customerLink !== null && customerLink !== 'linked' && (
+              <Link
+                to={`/admin/customers/${invoice.accountId}`}
+                className={buttonVariants({ size: 'sm', variant: 'outline' })}
+              >
+                Open {invoice.accountName}
+              </Link>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void retry()}
+              disabled={retryXero.isPending}
+            >
+              <RefreshCwIcon aria-hidden />
+              Retry Xero push
+            </Button>
+          </div>
         </Alert>
       )}
+
+      {/*
+        27 Nov — not in Xero yet, and the customer is not linked to its Xero
+        contact (or its contact needs relinking). Said BEFORE it is sent, so the
+        office can link it first rather than retry afterwards.
+      */}
+      {invoice.xeroState !== 'failed' &&
+        invoice.xeroState !== 'synced' &&
+        customerLink !== null &&
+        customerLink !== 'linked' && (
+          <Alert
+            variant="warning"
+            title={
+              customerLink === 'needs-relink'
+                ? `${invoice.accountName} needs relinking to its Xero contact`
+                : `${invoice.accountName} isn’t linked to a Xero contact`
+            }
+          >
+            <p>
+              {customerLink === 'needs-relink'
+                ? 'Its Xero contact can’t take invoices any more, so this invoice won’t go to Xero until the customer is relinked.'
+                : `When it’s sent, it goes to a Xero contact named exactly “${invoice.accountName}” if there is one. If there isn’t, it won’t go to Xero until the customer is linked.`}
+            </p>
+            <Link
+              to={`/admin/customers/${invoice.accountId}`}
+              className={`${buttonVariants({ size: 'sm', variant: 'outline' })} mt-2`}
+            >
+              Open {invoice.accountName}
+            </Link>
+          </Alert>
+        )}
 
       {/*
         The setting says Approved, but a line had no Xero account code, so it
@@ -383,7 +576,7 @@ export function AdminInvoiceDetailPage() {
                 <span className="block text-xs text-muted-foreground">
                   {invoice.editable
                     ? 'Not sent yet — prices can be changed and charges added. Each change needs a reason.'
-                    : 'Sent — with the customer and in Xero, so its lines are fixed.'}
+                    : SENT_CAPTIONS[standing]}
                 </span>
               </span>
               {invoice.editable && invoice.jobId && (
@@ -600,7 +793,13 @@ export function AdminInvoiceDetailPage() {
                 items={[
                   {
                     label: 'Payment status',
-                    value: <InvoiceStatusBadge status={invoice.status} />,
+                    // Nothing is owed on an invoice nobody has been sent (27 Nov).
+                    value:
+                      invoice.status === 'draft' || invoice.status === 'awaiting-po' ? (
+                        <span className="text-muted-foreground">Not sent yet</span>
+                      ) : (
+                        <InvoiceStatusBadge status={invoice.status} />
+                      ),
                   },
                   {
                     label: 'Paid',
@@ -618,7 +817,11 @@ export function AdminInvoiceDetailPage() {
                               : 'outline'
                         }
                       >
-                        {XERO_SYNC_LABELS[invoice.xeroState]}
+                        {standing === 'not-connected'
+                          ? 'Xero not connected'
+                          : standing === 'needs-reconnect'
+                            ? 'Xero needs reconnecting'
+                            : XERO_SYNC_LABELS[invoice.xeroState]}
                       </Badge>
                     ),
                   },
@@ -703,6 +906,19 @@ export function AdminInvoiceDetailPage() {
         </div>
       </Dialog>
 
+      {/* 27 Nov — sending is the approval, and it cannot be undone, so it asks first. */}
+      <ConfirmDialog
+        open={confirmSend}
+        onCancel={() => {
+          setConfirmSend(false);
+        }}
+        onConfirm={() => void send()}
+        title={`Approve and send invoice ${formatInvoiceNumber(invoice.invoiceNumber, prefix)}?`}
+        description={`${kgWarning === null ? '' : `${kgWarning} `}It is emailed to ${invoice.accountName}’s billing contact and sent to Xero. This cannot be undone.`}
+        confirmLabel="Approve & send"
+        pending={sendInvoices.isPending}
+      />
+
       {/* Changing it before it is sent (Matt, 16 Nov). Keyed, so each opens fresh. */}
       {changing && (
         <ChangeLineDialog
@@ -732,6 +948,25 @@ export function AdminInvoiceDetailPage() {
           open
           onClose={() => {
             setAddingCharge(false);
+          }}
+        />
+      )}
+
+      {/* 27 Nov — Set kg from the invoice: it changes the job, and this invoice with it. */}
+      {settingKg && weightBilling && invoice.jobId && invoice.jobNumber !== null && (
+        <SetWeightDialog
+          job={{
+            id: invoice.jobId,
+            jobNumber: invoice.jobNumber,
+            // An invoice is only raised for a finished job.
+            status: 'completed',
+            expectedWeightKg: weightBilling.expectedKg,
+            weightBilling,
+          }}
+          invoicePrefix={prefix}
+          open
+          onClose={() => {
+            setSettingKg(false);
           }}
         />
       )}

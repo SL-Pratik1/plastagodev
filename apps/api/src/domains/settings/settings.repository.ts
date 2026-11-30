@@ -1,4 +1,4 @@
-import { DRIVER_LIST_DEFAULTS, PROTECTED_SERVICE_CODES } from '@plastago/shared';
+import { DRIVER_LIST_DEFAULTS, systemChargeType } from '@plastago/shared';
 import type {
   InvoicingSettings,
   AdditionalServiceCreate,
@@ -8,6 +8,7 @@ import type {
   DriverListName,
   DriverListOption,
   DriverLists,
+  InvoiceSendingMode,
   InvoiceTemplate,
   InvoiceTemplateWrite,
   Money,
@@ -96,6 +97,15 @@ interface RawSettings {
   certificateSignatureName?: string;
   certificateSignatureTitle?: string;
   certificateSignatureKey?: string;
+  /* 27 Nov — absent means `hold`. */
+  invoiceSending?: InvoiceSendingMode;
+  invoiceSendingChangedBy?: string | null;
+  invoiceSendingChangedAt?: Date | null;
+}
+
+/** Hold for approval unless somebody chose otherwise — see `InvoiceSendingModeSchema`. */
+function sendingModeOf(raw: { invoiceSending?: string | null } | null): InvoiceSendingMode {
+  return raw?.invoiceSending === 'automatic' ? 'automatic' : 'hold';
 }
 
 interface RawRateCard {
@@ -432,6 +442,7 @@ export const settingsRepository = {
       templateCounts,
       cardServicePrices,
       itemRates,
+      chargedCodes,
     ] = await Promise.all([
       SettingsModel.findById(SETTINGS_SINGLETON_ID).lean<RawSettings>(),
       RateCardModel.find().sort({ _id: 1 }).lean<RawRateCard[]>(),
@@ -439,12 +450,14 @@ export const settingsRepository = {
       zoneSummaries(),
       FreightItemPriceModel.find().lean<RawItemPrice[]>(),
       freightItemRepository.list(),
-      AdditionalServiceModel.find().sort({ code: 1 }).lean(),
+      AdditionalServiceModel.find().lean<Array<RawService & { _id: Types.ObjectId }>>(),
       InvoiceTemplateModel.find().sort({ _id: 1 }).lean(),
       countAccountsPerRateCard(),
       countAccountsPerTemplate(),
       RateCardServicePriceModel.find().lean<RawCardServicePrice[]>(),
       FreightItemRateModel.find().lean<RawItemRate[]>(),
+      // Which types a job has been charged — those are switched off, never deleted (27 Nov).
+      chargedServiceCodes(),
     ]);
 
     /** Each card's own additional-charge prices (16 Nov), by the charge's code. */
@@ -645,7 +658,12 @@ export const settingsRepository = {
          */
         additionalServices: additionalServices
           .filter((service) => service.code !== UNBILLED_SERVICE_CODE)
-          .map((service): AdditionalServiceSetting => toService(service)),
+          .map(
+            (service): AdditionalServiceSetting =>
+              toService(service, chargedCodes.has(service.code)),
+          )
+          // By name, now the office names its own types (27 Nov) — not by code.
+          .sort((a, b) => a.label.localeCompare(b.label, 'en-AU', { sensitivity: 'base' })),
         assumedCostPerJob: fromDecimal128(resolved.assumedCostPerJob),
       },
       invoicing: {
@@ -698,8 +716,50 @@ export const settingsRepository = {
          * see the note on `InvoicingSettingsReadSchema`.
          */
         certificateSignatureUrl: await logoUrlFor(resolved.certificateSignatureKey ?? ''),
+        // 27 Nov — never written by `saveInvoicing`; see `saveInvoiceSending`.
+        sending: {
+          mode: sendingModeOf(resolved),
+          changedBy: resolved.invoiceSendingChangedBy ?? null,
+          changedAt: resolved.invoiceSendingChangedAt
+            ? resolved.invoiceSendingChangedAt.toISOString()
+            : null,
+        },
       },
     };
+  },
+
+  /**
+   * When a job is completed: hold its invoice, or send it (27 Nov).
+   *
+   * A one-field read, like `slaBusinessDays`: completing a job needs this and
+   * nothing else, and the full `get()` joins a dozen collections.
+   */
+  async invoiceSendingMode(): Promise<InvoiceSendingMode> {
+    const row = await SettingsModel.findById(SETTINGS_SINGLETON_ID)
+      .select({ invoiceSending: 1 })
+      .lean<{ invoiceSending?: string | null }>();
+    return sendingModeOf(row);
+  },
+
+  /** Saves the Super Admin's choice, and who made it. */
+  async saveInvoiceSending(input: {
+    mode: InvoiceSendingMode;
+    userId: string;
+    name: string;
+  }): Promise<void> {
+    await SettingsModel.updateOne(
+      { _id: SETTINGS_SINGLETON_ID },
+      {
+        $setOnInsert: ON_FIRST_WRITE,
+        $set: {
+          invoiceSending: input.mode,
+          invoiceSendingChangedBy: input.name,
+          invoiceSendingChangedById: input.userId,
+          invoiceSendingChangedAt: new Date(),
+        },
+      },
+      SINGLETON_UPSERT,
+    );
   },
 
   /**
@@ -851,8 +911,32 @@ export const settingsRepository = {
 
   /** One additional service by code, for pricing a charge the driver raised. */
   async findAdditionalService(code: string): Promise<AdditionalServiceSetting | null> {
-    const service = await AdditionalServiceModel.findOne({ code }).lean();
-    return service ? toService(service) : null;
+    const [service, charged] = await Promise.all([
+      AdditionalServiceModel.findOne({ code }).lean<RawService>(),
+      JobChargeModel.exists({ code }),
+    ]);
+    return service ? toService(service, charged !== null) : null;
+  },
+
+  /**
+   * Every type on the list, hidden extra load time included — for the name
+   * check (27 Nov) and for making a new type's code.
+   */
+  async allServiceNames(): Promise<Array<{ code: string; label: string; active: boolean }>> {
+    const rows = await AdditionalServiceModel.find({}, { _id: 0, code: 1, label: 1, active: 1 }).lean<
+      Array<{ code: string; label: string; active?: boolean }>
+    >();
+    return rows.map((row) => ({ code: row.code, label: row.label, active: isActive(row) }));
+  },
+
+  /** Whether any job charge carries this code — a code once used is never handed out again. */
+  async codeEverCharged(code: string): Promise<boolean> {
+    return (await JobChargeModel.exists({ code })) !== null;
+  },
+
+  /** Switch a type on or off (27 Nov). */
+  async setAdditionalServiceActive(code: string, active: boolean): Promise<void> {
+    await AdditionalServiceModel.updateOne({ code }, { $set: { active } });
   },
 
   /**
@@ -864,9 +948,12 @@ export const settingsRepository = {
     code: string,
     rateCardId: string | null,
   ): Promise<AdditionalServiceSetting | null> {
-    const service = await AdditionalServiceModel.findOne({ code }).lean();
+    const [service, charged] = await Promise.all([
+      AdditionalServiceModel.findOne({ code }).lean<RawService & { _id: Types.ObjectId }>(),
+      JobChargeModel.exists({ code }),
+    ]);
     if (!service) return null;
-    const standard = toService(service);
+    const standard = toService(service, charged !== null);
     if (!rateCardId || !Types.ObjectId.isValid(rateCardId)) return standard;
 
     const own = await RateCardServicePriceModel.findOne({
@@ -884,10 +971,19 @@ export const settingsRepository = {
   async setCardServicePrices(
     rateCardId: string,
     prices: ReadonlyArray<{ additionalServiceId: string; value: string }>,
+    /**
+     * Charges whose own price on this card stays as it is — the switched-off
+     * ones (27 Nov), which the card's Charges tab does not show, so cannot send.
+     */
+    keepServiceIds: readonly string[] = [],
   ): Promise<void> {
     const card = new Types.ObjectId(rateCardId);
+    const keep = keepServiceIds.map((id) => new Types.ObjectId(id));
     await withTransaction(async (session) => {
-      await RateCardServicePriceModel.deleteMany({ rateCardId: card }, { session });
+      await RateCardServicePriceModel.deleteMany(
+        { rateCardId: card, ...(keep.length > 0 ? { additionalServiceId: { $nin: keep } } : {}) },
+        { session },
+      );
       if (prices.length > 0) {
         await RateCardServicePriceModel.insertMany(
           prices.map((price) => ({
@@ -911,16 +1007,33 @@ export const settingsRepository = {
 
   /** Every additional service's id, code and kind — what a card's prices are checked against. */
   async additionalServiceIndex(): Promise<
-    Map<string, { id: string; kind: 'fixed' | 'percentage'; label: string }>
+    Map<string, { id: string; kind: 'fixed' | 'percentage'; label: string; active: boolean }>
   > {
-    const rows = await AdditionalServiceModel.find({}, { code: 1, kind: 1, label: 1 }).lean<
-      Array<{ _id: Types.ObjectId; code: string; kind: 'fixed' | 'percentage'; label: string }>
+    const rows = await AdditionalServiceModel.find(
+      {},
+      { code: 1, kind: 1, label: 1, active: 1 },
+    ).lean<
+      Array<{
+        _id: Types.ObjectId;
+        code: string;
+        kind: 'fixed' | 'percentage';
+        label: string;
+        active?: boolean;
+      }>
     >();
     return new Map(
       rows
         // Never billed, so never priced per card — see the note in get().
         .filter((row) => row.code !== UNBILLED_SERVICE_CODE)
-        .map((row) => [row.code, { id: row._id.toHexString(), kind: row.kind, label: row.label }]),
+        .map((row) => [
+          row.code,
+          {
+            id: row._id.toHexString(),
+            kind: row.kind,
+            label: row.label,
+            active: isActive(row),
+          },
+        ]),
     );
   },
 
@@ -1433,14 +1546,7 @@ export const settingsRepository = {
    * slug where a description belongs.
    */
   async countChargesWithCode(code: string): Promise<number> {
-    /*
-     * Cast because `JobChargeModel.code` is typed as the enum of codes that
-     * shipped, and the question here is about a code an administrator typed —
-     * which is exactly the case where the answer is legitimately zero. Narrowing
-     * the argument to the enum instead would make the guard unable to ask about
-     * the codes it exists to protect.
-     */
-    return JobChargeModel.countDocuments({ code: code as never });
+    return JobChargeModel.countDocuments({ code });
   },
 
   /**
@@ -1589,13 +1695,23 @@ export const settingsRepository = {
       .lean<{ effectiveFrom: Date }>();
 
     /*
-     * Close the schedule that currently covers this date, if there is one.
-     * Narrowed to rows starting BEFORE the new one so a later schedule is
-     * never touched, and to open rows so an already-bounded window is not
-     * silently re-cut.
+     * Cut the window that currently covers this date, if there is one: it now
+     * ends the day before. Narrowed to rows starting BEFORE the new one, so a
+     * later schedule is never touched, and to rows still running ON that date
+     * — open, or bounded by a later schedule — so a window that already ended
+     * keeps its dates.
+     *
+     * ⚠️ Not only open rows (QA, 26 Nov). Going in between two schedules, the
+     * window covering the date is already bounded by the later one; leaving it
+     * alone made it overlap the new schedule, and Price history showed
+     * "23 Nov to 25 Nov" beside "25 Nov to 25 Nov".
      */
     await ZoneRateModel.updateMany(
-      { rateCardId: id, effectiveTo: null, effectiveFrom: { $lt: from } },
+      {
+        rateCardId: id,
+        effectiveFrom: { $lt: from },
+        $or: [{ effectiveTo: null }, { effectiveTo: { $gte: from } }],
+      },
       { $set: { effectiveTo: endOfPreviousDay } },
     );
 
@@ -1627,7 +1743,14 @@ export const settingsRepository = {
 
   /* ── Additional services (M6.5) ────────────────────────────────────────── */
 
-  async createAdditionalService(input: AdditionalServiceCreate): Promise<void> {
+  /**
+   * `code` is the one the service settled on — made from the name for the
+   * office's own type, or the built-in being put back (27 Nov).
+   */
+  async createAdditionalService(
+    input: Omit<AdditionalServiceCreate, 'code'> & { code: string },
+    origin: { driverRaisable: boolean; systemGenerated: boolean },
+  ): Promise<void> {
     await AdditionalServiceModel.create({
       code: input.code,
       label: input.label,
@@ -1640,13 +1763,15 @@ export const settingsRepository = {
        * Neither of these is settable from a request.
        *
        * `systemGenerated` means "derived by code that exists" — see the note on
-       * the create schema. `driverRaisable` is false because the driver app
-       * decides what it offers from the screens it ships, never from this
-       * column; a new charge therefore reaches no phone, which is the truth
-       * rather than a default.
+       * the create schema. `driverRaisable` is false for the office's own
+       * types because the driver app decides what it offers from the screens
+       * it ships, never from this column; a new charge therefore reaches no
+       * phone, which is the truth rather than a default. A built-in put back
+       * gets the values it was seeded with.
        */
-      driverRaisable: false,
-      systemGenerated: false,
+      driverRaisable: origin.driverRaisable,
+      systemGenerated: origin.systemGenerated,
+      active: true,
     });
   },
 
@@ -1978,7 +2103,16 @@ export const settingsRepository = {
      */
     /** Xero codes are optional here: the seed and the TransVirtual import carry none. */
     additionalServices: Array<
-      Omit<AdditionalServiceSetting, 'deletable' | 'xeroAccountCode' | 'xeroItemCode'> &
+      Pick<
+        AdditionalServiceSetting,
+        | 'code'
+        | 'label'
+        | 'kind'
+        | 'value'
+        | 'requiresApproval'
+        | 'driverRaisable'
+        | 'systemGenerated'
+      > &
         Partial<Pick<AdditionalServiceSetting, 'xeroAccountCode' | 'xeroItemCode'>>
     >;
     /*
@@ -2438,7 +2572,8 @@ interface RawCardServicePrice {
   value: Types.Decimal128;
 }
 
-function toService(service: {
+/** One additional service, as stored. */
+interface RawService {
   code: string;
   label: string;
   kind: 'fixed' | 'percentage';
@@ -2448,26 +2583,62 @@ function toService(service: {
   systemGenerated: boolean;
   xeroAccountCode?: string | null;
   xeroItemCode?: string | null;
-}): AdditionalServiceSetting {
+  /** Absent on a record written before 27 Nov — which is ON. */
+  active?: boolean;
+}
+
+/**
+ * Whether a type is switched on. A missing field is on (27 Nov), and a
+ * built-in the system cannot do without is on whatever is stored.
+ */
+function isActive(service: { code: string; active?: boolean }): boolean {
+  const system = systemChargeType(service.code);
+  if (system && !system.canSwitchOff) return true;
+  return service.active !== false;
+}
+
+/**
+ * `charged` — whether any job carries this type. Such a type is part of
+ * somebody's invoice, so it is switched off rather than deleted (27 Nov).
+ */
+function toService(service: RawService, charged: boolean): AdditionalServiceSetting {
   const code = service.code;
+  const system = systemChargeType(code);
+  const active = isActive(service);
 
   return {
     code,
     label: service.label,
     kind: service.kind,
     value: fromDecimal128(service.value),
-    requiresApproval: service.requiresApproval,
+    /*
+     * ⚠️ Fixed on for the driver's and the system's types: their raises are
+     * always pending whatever is stored, so reporting the stored `false` would
+     * tell the office a contamination charge bills straight away.
+     */
+    requiresApproval: system?.alwaysNeedsApproval === true ? true : service.requiresApproval,
     driverRaisable: service.driverRaisable,
     systemGenerated: service.systemGenerated,
     xeroAccountCode: service.xeroAccountCode ?? null,
     xeroItemCode: service.xeroItemCode ?? null,
     /*
-     * The five codes the application looks up by literal name cannot be
-     * removed — deleting one breaks a driver's workflow rather than shortening
-     * a list. Their price and label remain fully editable.
+     * The built-ins the application looks up by literal code cannot be
+     * removed — deleting one breaks a driver's workflow or a booking rather
+     * than shortening a list. Their price and name remain fully editable.
      */
-    deletable: !(PROTECTED_SERVICE_CODES as readonly string[]).includes(code),
+    deletable: system === null && !charged,
+    active,
+    canSwitchOff: system?.canSwitchOff ?? true,
+    approvalLocked: system?.alwaysNeedsApproval ?? false,
+    addable: active && !service.systemGenerated && (system?.addedByHand ?? true),
+    systemNote: system?.note ?? null,
   };
+}
+
+/** Every code some job charge carries — from the `code_raised` index, not the charges. */
+async function chargedServiceCodes(): Promise<Set<string>> {
+  const codes = await JobChargeModel.distinct('code');
+  return new Set(codes.map(String));
 }
 
 /**

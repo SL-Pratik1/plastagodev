@@ -1,19 +1,33 @@
 import { randomBytes } from 'node:crypto';
-import type { Role, XeroInvoiceStatus } from '@plastago/shared';
+import type {
+  Role,
+  XeroConnectionSummary,
+  XeroContactSearchQuery,
+  XeroContactSearchResult,
+  XeroCustomerLink,
+  XeroInvoiceStatus,
+  XeroLinkSummary,
+} from '@plastago/shared';
 import { env } from '../../config/env.js';
 import {
   isExpired,
   meansConnectionDead,
   xeroClient,
+  type XeroContactRef,
   type XeroInvoiceLine,
   type XeroResult,
 } from '../../integrations/xero.js';
 import { AppError } from '../../lib/app-error.js';
 import { logger } from '../../lib/logger.js';
 import { open, seal } from '../../lib/secret-box.js';
-import { accountRepository } from '../accounts/account.repository.js';
 import { invoiceRepository } from '../invoices/invoice.repository.js';
-import { xeroRepository, type XeroConnectionRow } from './xero.repository.js';
+import {
+  linkStateOf,
+  xeroRepository,
+  type LinkableAccount,
+  type XeroConnectionRow,
+  type XeroContactLinkRow,
+} from './xero.repository.js';
 
 const log = logger.child({ module: 'xero-service' });
 
@@ -35,6 +49,16 @@ const log = logger.child({ module: 'xero-service' });
 
 /** Who may manage the accounting connection. */
 const XERO_ADMIN_ROLES = new Set<Role>(['super-admin']);
+
+/**
+ * Who may link a customer to a Xero contact (27 Nov): the roles that hold
+ * invoice finance rights — the same three as `FINANCE_ROLES` in the invoices
+ * service. Which contact an invoice goes to is part of sending it.
+ */
+const LINK_ROLES = new Set<Role>(['super-admin', 'operations', 'office-staff']);
+
+/** Contacts per page in the link picker. */
+const CONTACT_PAGE_SIZE = 50;
 
 /** How long somebody has to complete the Xero login. */
 const STATE_TTL_MS = 10 * 60_000;
@@ -114,7 +138,9 @@ export function chooseInvoiceStatus(input: {
     total === 1
       ? 'This invoice’s only line has'
       : uncoded.length === total
-        ? `All ${String(total)} of this invoice’s lines have`
+        ? total === 2
+          ? 'Both of this invoice’s lines have'
+          : `All ${String(total)} of this invoice’s lines have`
         : uncoded.length === 1
           ? `1 of this invoice’s ${String(total)} lines has`
           : `${String(uncoded.length)} of this invoice’s ${String(total)} lines have`;
@@ -410,6 +436,151 @@ export const xeroService = {
     log.info({ by: caller.name }, 'xero disconnected');
   },
 
+  /* ── Customer ↔ Xero contact (27 Nov) ──────────────────────────────── */
+
+  /**
+   * One customer's link, for the customer card and the invoice page.
+   *
+   * Reads only PlastaGo: it never calls Xero, so the card renders the same with
+   * Xero off, disconnected or lapsed, and says which of those it is.
+   */
+  async contactLink(accountId: string, caller: Caller): Promise<XeroCustomerLink> {
+    assertMayLink(caller);
+    const account = await requireAccount(accountId);
+    const [link, connection] = await Promise.all([
+      xeroRepository.findContactLink(account.id),
+      xeroRepository.findConnection(),
+    ]);
+    return customerLinkView(account, link, connection);
+  },
+
+  /**
+   * The link picker: the connected organisation's active contacts, searched
+   * and paged by Xero, each with the customers already linked to it — two
+   * trading names may share one legal entity, and the office should see that.
+   */
+  async searchContacts(
+    query: XeroContactSearchQuery,
+    caller: Caller,
+  ): Promise<XeroContactSearchResult> {
+    assertMayLink(caller);
+    const { connection, token } = await readyConnection();
+
+    const found = await xeroClient.searchContacts(token, connection.tenantId, {
+      search: query.search,
+      page: query.page,
+      pageSize: CONTACT_PAGE_SIZE,
+    });
+    if (!found.ok) throw await xeroCallError(found, 'search the Xero contacts');
+
+    const linked = await xeroRepository.customersLinkedTo(
+      connection.tenantId,
+      found.value.contacts.map((contact) => contact.contactId),
+    );
+
+    return {
+      organisationName: connection.tenantName,
+      contacts: found.value.contacts.map((contact) => ({
+        ...contact,
+        linkedTo: linked.get(contact.contactId) ?? [],
+      })),
+      page: query.page,
+      hasMore: found.value.hasMore,
+    };
+  },
+
+  /**
+   * Link or change — the office picked the contact.
+   *
+   * The contact is read back from Xero first, and Xero's name is stored rather
+   * than anything the browser sent: an id from a stale list, or one typed by
+   * hand, must not become the place a customer's invoices go. An archived or
+   * erased contact is refused, because no invoice could go to it.
+   */
+  async linkContact(
+    accountId: string,
+    input: { contactId: string },
+    caller: Caller,
+  ): Promise<XeroCustomerLink> {
+    assertMayLink(caller);
+    const account = await requireAccount(accountId);
+    const { connection, token } = await readyConnection();
+
+    const contact = await xeroClient.getContact(token, connection.tenantId, input.contactId);
+    if (!contact.ok) throw await xeroCallError(contact, 'check that contact in Xero');
+    if (!contact.value) {
+      throw AppError.validation(
+        `That contact no longer exists in ${connection.tenantName}. Search again and pick another.`,
+      );
+    }
+    const problem = contactProblem(contact.value.name, contact.value);
+    if (problem) {
+      throw AppError.conflict(`${problem} Invoices can’t go to it — pick an active contact.`);
+    }
+
+    const before = await xeroRepository.findContactLink(account.id);
+    await xeroRepository.saveContactLink({
+      accountId: account.id,
+      contactId: contact.value.contactId,
+      contactName: contact.value.name,
+      tenantId: connection.tenantId,
+      tenantName: connection.tenantName,
+      userId: caller.userId,
+      name: caller.name,
+    });
+
+    log.info(
+      {
+        account: account.code,
+        contact: contact.value.name,
+        previous: before?.contactName ?? null,
+        by: caller.name,
+      },
+      before ? 'xero contact link changed' : 'customer linked to a xero contact',
+    );
+
+    return xeroService.contactLink(account.id, caller);
+  },
+
+  /**
+   * Unlink. Local only, so it works with Xero off, disconnected or lapsed —
+   * the one action that must never be blocked by the thing it is undoing.
+   */
+  async unlinkContact(accountId: string, caller: Caller): Promise<XeroCustomerLink> {
+    assertMayLink(caller);
+    const account = await requireAccount(accountId);
+
+    const before = await xeroRepository.findContactLink(account.id);
+    const removed = await xeroRepository.deleteContactLink(account.id);
+    if (!removed) {
+      throw AppError.conflict(
+        `${account.name} isn’t linked to a Xero contact, so there’s nothing to unlink.`,
+      );
+    }
+
+    log.info(
+      { account: account.code, contact: before?.contactName ?? null, by: caller.name },
+      'customer unlinked from its xero contact',
+    );
+
+    return xeroService.contactLink(account.id, caller);
+  },
+
+  /** The Customers page banner: active customers still to link before go-live. */
+  async linkSummary(caller: Caller): Promise<XeroLinkSummary> {
+    assertMayLink(caller);
+    const [counts, connection] = await Promise.all([
+      xeroRepository.linkSummary(),
+      xeroRepository.findConnection(),
+    ]);
+    return {
+      xero: connectionSummary(connection),
+      activeCustomers: counts.active,
+      notLinked: counts.notLinked,
+      needsRelink: counts.needsRelink,
+    };
+  },
+
   /**
    * Pushes one invoice to Xero and records the outcome on it.
    *
@@ -463,7 +634,7 @@ export const xeroService = {
 
     /* ── The contact ──────────────────────────────────────────────────── */
 
-    const contact = await resolveContact(token, connection.tenantId, {
+    const contact = await resolveContact(token, connection, {
       accountId: invoice.accountId,
       accountName: full.accountName,
     });
@@ -721,44 +892,244 @@ async function markDead(message: string): Promise<void> {
 /* ── Contacts ────────────────────────────────────────────────────────────── */
 
 /**
- * The Xero contact for one PlastaGo account, created if it does not exist.
+ * The Xero contact one invoice goes to (27 Nov).
  *
- * Looked up by name every push rather than cached on the account. The contact
- * can be renamed, merged or archived inside Xero by the accountant at any
- * time, and a stored id that no longer resolves fails with a validation error
- * nobody can interpret. A lookup costs one call and is always right.
+ * 1. **Linked** — the contact the office picked. Read from Xero by id every
+ *    push, so an archived, merged or removed contact is caught here, recorded
+ *    on the link for the customer card, and the invoice is held with a
+ *    "relink" message. A link made in a different Xero organisation is held
+ *    the same way: its ContactID means nothing in these books.
+ * 2. **Not linked** — a Xero contact named EXACTLY as the customer is used and
+ *    linked, so the card shows it and the office can change it. Xero contact
+ *    names are unique, so an exact match is that one contact.
+ * 3. **Neither** — held: "link this customer". PlastaGo never creates a Xero
+ *    contact. A trading name ("Montana Homes") is not the legal name the
+ *    contact carries in Xero ("Western Star Civil and Construction"), and the
+ *    contact it used to create was a duplicate the accountant had to merge.
+ *
+ * Held means the invoice's Xero state says so, with the message; the customer
+ * email is untouched, and "Retry Xero push" sends it once the link is fixed.
  */
 async function resolveContact(
   token: string,
-  tenantId: string,
-  account: { accountId: string; accountName: string },
+  connection: XeroConnectionRow,
+  invoiceCustomer: { accountId: string; accountName: string },
 ): Promise<XeroResult<{ contactId: string }>> {
-  const found = await xeroClient.findContact(token, tenantId, account.accountName);
-
-  if (!found.ok) return found;
-  if (found.value) return { ok: true, value: { contactId: found.value.contactId } };
-
   /*
-   * Accounts payable, not the site contact — the same choice `emailInvoice`
-   * makes, and for the same reason: the AP desk is who chases the invoice.
-   * Falling back to any contact with an address, because a Xero contact with
-   * no email still bills correctly, it just cannot be emailed from Xero.
+   * The customer's name NOW, not the one frozen on the invoice when it was
+   * raised: the exact-name match and every message must agree with the
+   * customer card, and a customer renamed to match Xero must match on the new
+   * name. The invoice's copy is only the fallback for a customer since removed.
    */
-  const record = await accountRepository.findById(account.accountId, { accountId: null });
-  const contacts = record?.contacts ?? [];
-  const payable = contacts.find((contact) => contact.role === 'accounts' && contact.email);
-  const email = payable?.email ?? contacts.find((contact) => contact.email)?.email ?? null;
+  const current = await xeroRepository.findLinkableAccount(invoiceCustomer.accountId);
+  const account = {
+    accountId: invoiceCustomer.accountId,
+    accountName: current?.name ?? invoiceCustomer.accountName,
+  };
 
-  const created = await xeroClient.createContact(token, tenantId, {
-    name: account.accountName,
-    email,
+  const link = await xeroRepository.findContactLink(account.accountId);
+  if (link) return useLinkedContact(token, connection, account, link);
+
+  const found = await xeroClient.findContact(token, connection.tenantId, account.accountName);
+  if (!found.ok) return found;
+
+  if (!found.value || contactProblem(found.value.name, found.value) !== null) {
+    return held(
+      `${account.accountName} isn’t linked to a Xero contact, and ${connection.tenantName} has ` +
+        `no active contact named exactly “${account.accountName}”. Link the customer to its ` +
+        'Xero contact on the customer page, then send this invoice to Xero again.',
+    );
+  }
+
+  await xeroRepository.autoLinkContact({
+    accountId: account.accountId,
+    contactId: found.value.contactId,
+    contactName: found.value.name,
+    tenantId: connection.tenantId,
+    tenantName: connection.tenantName,
   });
 
-  if (!created.ok) return created;
+  /*
+   * Insert-only, so somebody may have picked a contact while this push was in
+   * flight. Their choice is the one that stands, and this invoice follows it.
+   */
+  const stored = await xeroRepository.findContactLink(account.accountId);
+  if (stored && stored.contactId !== found.value.contactId) {
+    return useLinkedContact(token, connection, account, stored);
+  }
 
-  log.info({ name: account.accountName }, 'created a Xero contact');
+  log.info(
+    { account: account.accountName, contact: found.value.name },
+    'linked a customer to the Xero contact with its exact name',
+  );
 
-  return { ok: true, value: { contactId: created.value.contactId } };
+  return { ok: true, value: { contactId: found.value.contactId } };
+}
+
+async function useLinkedContact(
+  token: string,
+  connection: XeroConnectionRow,
+  account: { accountId: string; accountName: string },
+  link: XeroContactLinkRow,
+): Promise<XeroResult<{ contactId: string }>> {
+  if (link.tenantId !== connection.tenantId) {
+    return held(
+      `${account.accountName} is linked to a contact in a different Xero organisation ` +
+        `(${link.tenantName}), not ${connection.tenantName}. Relink the customer on the ` +
+        'customer page, then send this invoice to Xero again.',
+    );
+  }
+
+  const read = await xeroClient.getContact(token, connection.tenantId, link.contactId);
+  if (!read.ok) return read;
+
+  const problem = contactProblem(link.contactName, read.value);
+
+  if (problem) {
+    await xeroRepository.markLinkProblem(account.accountId, link.contactId, problem);
+    log.warn(
+      { account: account.accountName, contact: link.contactName, problem },
+      'the linked Xero contact cannot take invoices',
+    );
+    return held(
+      `${problem} Relink ${account.accountName} to its Xero contact on the customer page, ` +
+        'then send this invoice to Xero again.',
+    );
+  }
+
+  // Renamed in Xero, or back from archived: keep the card truthful.
+  if (read.value && (read.value.name !== link.contactName || link.problem !== null)) {
+    await xeroRepository.confirmContactLink(account.accountId, link.contactId, read.value.name);
+  }
+
+  return { ok: true, value: { contactId: link.contactId } };
+}
+
+/**
+ * Why a contact cannot take an invoice, as a sentence naming it — or null when
+ * it can. `name` is what PlastaGo calls it; a contact Xero no longer has has no
+ * name of its own to report.
+ */
+function contactProblem(name: string, contact: XeroContactRef | null): string | null {
+  if (!contact) return `“${name}” no longer exists in Xero.`;
+  if (contact.status === 'ACTIVE') return null;
+  if (contact.mergedToContactId) return `“${name}” was merged into another contact in Xero.`;
+  if (contact.status === 'ARCHIVED') return `“${name}” is archived in Xero.`;
+  if (contact.status === 'GDPRREQUEST') return `“${name}” was erased in Xero.`;
+  return `“${name}” can’t take invoices in Xero (${contact.status}).`;
+}
+
+/** An invoice held back from Xero for a reason the office fixes in PlastaGo. */
+function held(detail: string): { ok: false; status: number; detail: string } {
+  return { ok: false, status: 409, detail };
+}
+
+/* ── Linking helpers ─────────────────────────────────────────────────────── */
+
+function assertMayLink(caller: Caller): void {
+  if (!caller.roles.some((role) => LINK_ROLES.has(role))) {
+    throw AppError.forbidden(
+      'Only Super Admin, Operations and Office Staff can link customers to Xero contacts',
+    );
+  }
+}
+
+async function requireAccount(accountId: string): Promise<LinkableAccount> {
+  const account = await xeroRepository.findLinkableAccount(accountId);
+  if (!account) throw AppError.notFound('That customer could not be found');
+  return account;
+}
+
+/** Where the Xero connection stands, in words the link screens show as they are. */
+function connectionSummary(connection: XeroConnectionRow | null): XeroConnectionSummary {
+  if (!xeroClient.enabled) {
+    return {
+      state: 'not-configured',
+      organisationName: null,
+      message:
+        'Xero isn’t set up on this environment, so customers can’t be linked to Xero contacts here.',
+    };
+  }
+  if (!connection) {
+    return {
+      state: 'not-connected',
+      organisationName: null,
+      message:
+        'PlastaGo isn’t connected to Xero. A Super Admin can connect it on the Xero page, then customers can be linked.',
+    };
+  }
+  if (connection.status === 'needs-reconnect') {
+    return {
+      state: 'needs-reconnect',
+      organisationName: connection.tenantName,
+      message: `The connection to ${connection.tenantName} has lapsed. A Super Admin needs to reconnect Xero on the Xero page.`,
+    };
+  }
+  return { state: 'connected', organisationName: connection.tenantName, message: null };
+}
+
+function customerLinkView(
+  account: LinkableAccount,
+  link: XeroContactLinkRow | null,
+  connection: XeroConnectionRow | null,
+): XeroCustomerLink {
+  const tenantId = connection?.tenantId ?? null;
+  return {
+    accountId: account.id,
+    accountName: account.name,
+    state: linkStateOf(link, tenantId),
+    link: link
+      ? {
+          contactId: link.contactId,
+          contactName: link.contactName,
+          linkedByName: link.linkedByName,
+          linkedAt: link.linkedAt.toISOString(),
+          source: link.source,
+          problem: link.problem,
+          otherOrganisationName:
+            tenantId !== null && link.tenantId !== tenantId ? link.tenantName : null,
+        }
+      : null,
+    xero: connectionSummary(connection),
+  };
+}
+
+/** A connection that can be used right now, with a token — or the reason it cannot. */
+async function readyConnection(): Promise<{ connection: XeroConnectionRow; token: string }> {
+  const connection = await xeroRepository.findConnection();
+  const summary = connectionSummary(connection);
+
+  if (summary.state === 'not-configured') {
+    throw AppError.dependencyUnavailable(summary.message ?? 'Xero isn’t set up');
+  }
+  if (summary.state !== 'connected' || !connection) {
+    throw AppError.conflict(summary.message ?? 'PlastaGo isn’t connected to Xero');
+  }
+
+  // Throws "the connection has lapsed — reconnect" itself when a refresh is refused.
+  const token = await withAccessToken(connection);
+  return { connection, token };
+}
+
+/** A failed Xero call on a screen somebody is waiting on, as an error they can act on. */
+async function xeroCallError(
+  result: { ok: false; status: number; detail: string },
+  doing: string,
+): Promise<AppError> {
+  if (meansConnectionDead(result)) {
+    await markDead(result.detail);
+    return AppError.conflict(
+      `Xero rejected the connection, so PlastaGo couldn’t ${doing}. A Super Admin needs to reconnect Xero on the Xero page.`,
+    );
+  }
+  if (result.status === 429) {
+    return new AppError(
+      429,
+      'RATE_LIMITED',
+      'Xero is busy right now. Wait a minute and try again.',
+    );
+  }
+  return AppError.dependencyUnavailable(`PlastaGo couldn’t ${doing}: ${result.detail}`);
 }
 
 /* ── Shared helpers ──────────────────────────────────────────────────────── */

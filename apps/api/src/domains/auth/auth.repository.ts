@@ -20,6 +20,7 @@ import {
   PickupReportSettingModel,
 } from '../reports/pickup-report-email.model.js';
 import { DriverLocationModel } from '../tracking/tracking.model.js';
+import { XeroContactLinkModel } from '../xero/xero.model.js';
 import {
   AuthChallengeModel,
   COLLECTION_VALIDATORS,
@@ -491,6 +492,8 @@ export const authRepository = {
       { name: 'pickupreportsends', model: PickupReportSendModel },
       // The live driver map (25 Nov) — including the 7-day expiry.
       { name: 'driverlocations', model: DriverLocationModel },
+      // One Xero contact link per customer (27 Nov) — the unique index is load-bearing.
+      { name: 'xerocontactlinks', model: XeroContactLinkModel },
     ] as const;
 
     for (const { name, model } of models) {

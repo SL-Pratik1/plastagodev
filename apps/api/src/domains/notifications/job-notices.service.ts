@@ -1,4 +1,4 @@
-import { normaliseMobile, type Job } from '@plastago/shared';
+import { chargeTypeName, normaliseMobile, type Job } from '@plastago/shared';
 import { logger } from '../../lib/logger.js';
 import {
   buildContaminationChargeEmail,
@@ -23,6 +23,7 @@ import {
 import { accountRepository } from '../accounts/account.repository.js';
 import { jobRepository } from '../jobs/job.repository.js';
 import { photoLinkService } from '../photo-links/photo-link.service.js';
+import { settingsRepository } from '../settings/settings.repository.js';
 import { notificationService } from './notification.service.js';
 import { outboundService, type NoticeRecipient, type NoticeResult } from './outbound.service.js';
 
@@ -519,10 +520,18 @@ async function sendChargeEmail(
     return null;
   }
 
+  /*
+   * The charge type's name as the office has it in Settings (27 Nov: Matt
+   * renames types). NOT the charge's own line: that can be a long description
+   * — "Contamination — mixed construction waste including timber offcuts…" —
+   * and it would become the subject.
+   */
+  const type = await settingsRepository.findAdditionalService(charge.code);
   const context = {
     jobNumber: job.jobNumber,
     siteName: job.siteName,
     accountName: job.accountName,
+    chargeName: type?.label ?? chargeTypeName(charge.code),
     quantity: charge.quantity,
     unitRate: charge.unitRate,
     amount: charge.amount,

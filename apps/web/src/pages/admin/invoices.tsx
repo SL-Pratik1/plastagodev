@@ -3,6 +3,7 @@ import {
   INVOICE_STATUS_LABELS,
   INVOICE_STATUSES,
   type InvoiceListItem,
+  type InvoiceStatus,
 } from '@plastago/shared';
 import {
   Alert,
@@ -12,11 +13,15 @@ import {
   ConfirmDialog,
   Pagination,
   Spinner,
+  Tabs,
+  TabsList,
+  TabsPanel,
+  TabsTrigger,
   useToast,
 } from '@plastago/ui';
-import { FileTextIcon, ReceiptIcon, SendIcon } from 'lucide-react';
+import { ClipboardCheckIcon, FileTextIcon, ReceiptIcon, SendIcon } from 'lucide-react';
 import { useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { DataTable } from '@/components/data-table/data-table';
 import { DataTableToolbar } from '@/components/data-table/data-table-toolbar';
 import type { DataTableColumn, FilterDefinition } from '@/components/data-table/types';
@@ -25,6 +30,7 @@ import { InvoiceStatusBadge } from '@/components/domain-badges';
 import { PageHeader } from '@/components/page-header';
 import {
   useApproveInvoices,
+  useInvoiceCounts,
   useInvoiceList,
   useRequestInvoicePdf,
   useSendInvoices,
@@ -182,16 +188,65 @@ function columns(
   ];
 }
 
+/**
+ * The three ways into the list (27 Nov).
+ *
+ * "Waiting for approval" opens first: under the Super Admin's "Hold invoices
+ * for approval" every completed job's invoice lands there and goes to nobody
+ * — not the customer, not Xero — until somebody presses Approve & send.
+ * "Awaiting PO" is the other worklist; "All invoices" is the list as it was.
+ */
+const VIEWS = ['approval', 'awaiting-po', 'all'] as const;
+type InvoiceView = (typeof VIEWS)[number];
+
+/** The state each worklist is, by definition. */
+const VIEW_STATUS: Record<InvoiceView, InvoiceStatus | undefined> = {
+  approval: 'draft',
+  'awaiting-po': 'awaiting-po',
+  all: undefined,
+};
+
+const VIEW_EMPTY: Record<InvoiceView, { title: string; description: string }> = {
+  approval: {
+    title: 'Nothing waiting for approval',
+    description:
+      'Invoices raised when a job is completed wait here until someone checks them and presses Approve & send.',
+  },
+  'awaiting-po': {
+    title: 'Nothing waiting for a purchase order',
+    description: 'Invoices for customers who need a PO wait here until it is recorded.',
+  },
+  all: {
+    title: 'No invoices yet',
+    description: 'Invoices are raised when a job is completed.',
+  },
+};
+
+type BulkAction = 'send' | 'release';
+
 export function AdminInvoicesPage() {
   const toast = useToast();
+  const [params, setParams] = useSearchParams();
+  const rawView = params.get('view') ?? '';
+  const view: InvoiceView = (VIEWS as readonly string[]).includes(rawView)
+    ? (rawView as InvoiceView)
+    : 'approval';
+
   const controller = useListQuery({ filterKeys: FILTER_KEYS, defaultSort: '-invoiceNumber' });
-  const { data, error, isPending, isFetching, refetch } = useInvoiceList(controller.query);
+  // A worklist IS a state, so its own state filter is not offered over the top of it.
+  const viewStatus = VIEW_STATUS[view];
+  const query =
+    viewStatus === undefined
+      ? controller.query
+      : { ...controller.query, filters: { ...controller.query.filters, status: viewStatus } };
+  const { data, error, isPending, isFetching, refetch } = useInvoiceList(query);
+  const counts = useInvoiceCounts();
   const accounts = useAccountOptions();
   // Presentation only (Matt, 7:07) — and per brand since 2 Nov.
   const brands = useBrandLookup();
 
   const [selected, setSelected] = useState<string[]>([]);
-  const [confirm, setConfirm] = useState<'send' | 'approve' | null>(null);
+  const [confirm, setConfirm] = useState<BulkAction | null>(null);
 
   const sendInvoices = useSendInvoices();
   const approveInvoices = useApproveInvoices();
@@ -199,24 +254,45 @@ export function AdminInvoicesPage() {
   const downloads = useInvoiceDownloads();
 
   const filters: readonly FilterDefinition[] = [
-    ...STATIC_FILTERS,
+    // State and payment mean nothing inside a worklist that is one state, unsent.
+    ...STATIC_FILTERS.filter(
+      (filter) => view === 'all' || (filter.key !== 'status' && filter.key !== 'payment'),
+    ),
     { key: 'account', label: 'Customer', allLabel: 'All customers', options: accounts.data ?? [] },
   ];
 
-  const run = async (action: 'send' | 'approve') => {
+  const switchView = (next: string) => {
+    setSelected([]);
+    setParams(
+      (current) => {
+        const nextParams = new URLSearchParams(current);
+        if (next === VIEWS[0]) nextParams.delete('view');
+        else nextParams.set('view', next);
+        // A page number or a state filter from another view would only confuse this one.
+        nextParams.delete('page');
+        nextParams.delete('status');
+        nextParams.delete('payment');
+        return nextParams;
+      },
+      { replace: true },
+    );
+  };
+
+  const run = async (action: BulkAction) => {
     try {
       const changed =
         action === 'send'
           ? await sendInvoices.mutateAsync(selected)
           : await approveInvoices.mutateAsync(selected);
+      const plural = changed === 1 ? '' : 's';
 
       toast.success(
         action === 'send'
-          ? `${String(changed)} invoice${changed === 1 ? '' : 's'} sent`
-          : `${String(changed)} invoice${changed === 1 ? '' : 's'} approved`,
+          ? `${String(changed)} invoice${plural} approved and sent`
+          : `${String(changed)} invoice${plural} released`,
         action === 'send'
-          ? 'Pushed to Xero and emailed to the account’s billing contact.'
-          : 'Released from the awaiting-PO queue.',
+          ? 'Emailed to each customer’s billing contact and sent to Xero.'
+          : 'Their purchase order is recorded. They are now waiting for approval.',
       );
       setSelected([]);
     } catch (caught) {
@@ -257,100 +333,129 @@ export function AdminInvoicesPage() {
   };
 
   const busy = sendInvoices.isPending || approveInvoices.isPending || requestPdf.isPending;
+  const count = selected.length;
+  const plural = count === 1 ? '' : 's';
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Invoices"
-        description="One invoice per job on completion. Additional charges are invoiced separately once their own PO arrives."
+        description="Raised when a job is completed. One waiting for approval has gone to nobody — not the customer, not Xero — until you press Approve & send."
       />
 
-      <Card className="overflow-hidden p-0">
-        <DataTableToolbar
-          controller={controller}
-          searchPlaceholder="Search invoice number, customer, PO or job…"
-          filters={filters}
-          actions={
-            selected.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-2">
-                {busy && <Spinner label="Working" />}
-                <span className="text-xs text-muted-foreground">
-                  {selected.length} selected on this page
-                </span>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => {
-                    setConfirm('approve');
-                  }}
-                >
-                  Approve
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => void downloadPdfs()}
-                >
-                  <FileTextIcon aria-hidden />
-                  PDF
-                </Button>
-                <Button
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => {
-                    setConfirm('send');
-                  }}
-                >
-                  <SendIcon aria-hidden />
-                  Send
-                </Button>
-              </div>
-            ) : undefined
-          }
-        />
+      <Tabs value={view} onValueChange={switchView}>
+        <TabsList label="Invoice worklists">
+          <TabsTrigger value="approval" badge={counts.data?.waitingForApproval}>
+            Waiting for approval
+          </TabsTrigger>
+          <TabsTrigger value="awaiting-po" badge={counts.data?.awaitingPo}>
+            Awaiting PO
+          </TabsTrigger>
+          <TabsTrigger value="all">All invoices</TabsTrigger>
+        </TabsList>
 
-        <DataTable
-          caption="Invoices"
-          columns={columns(brands.prefixOf)}
-          rows={data?.data ?? []}
-          getRowId={(row) => row.id}
-          isPending={isPending}
-          isFetching={isFetching && !isPending}
-          error={error}
-          onRetry={() => void refetch()}
-          sort={controller.sort}
-          onToggleSort={controller.toggleSort}
-          isFiltered={controller.isFiltered}
-          onClearFilters={controller.clearFilters}
-          rowHref={(row) => `/admin/invoices/${row.id}`}
-          selectedIds={selected}
-          onSelectionChange={setSelected}
-          // A paid invoice has nothing left to do in bulk, so it cannot be
-          // selected — better than letting it be selected and then skipped.
-          selectableRow={(row) => row.status !== 'paid'}
-          empty={{
-            icon: ReceiptIcon,
-            title: 'No invoices yet',
-            description: 'Invoices are generated when a job completes.',
-          }}
-        />
+        {VIEWS.map((panel) => (
+          <TabsPanel key={panel} value={panel}>
+            {panel === view && (
+              <Card className="overflow-hidden p-0">
+                <DataTableToolbar
+                  controller={controller}
+                  searchPlaceholder="Search invoice no., customer or PO…"
+                  filters={filters}
+                  actions={
+                    count > 0 ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {busy && <Spinner label="Working" />}
+                        <span className="text-xs text-muted-foreground">
+                          {count} selected on this page
+                        </span>
+                        {view !== 'approval' && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() => {
+                              setConfirm('release');
+                            }}
+                          >
+                            Release (PO received)
+                          </Button>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() => void downloadPdfs()}
+                        >
+                          <FileTextIcon aria-hidden />
+                          PDF
+                        </Button>
+                        {view !== 'awaiting-po' && (
+                          <Button
+                            size="sm"
+                            disabled={busy}
+                            onClick={() => {
+                              setConfirm('send');
+                            }}
+                          >
+                            <SendIcon aria-hidden />
+                            Approve &amp; send
+                          </Button>
+                        )}
+                      </div>
+                    ) : undefined
+                  }
+                />
 
-        {data && (
-          <Pagination
-            page={data.meta.page}
-            pageSize={data.meta.pageSize}
-            total={data.meta.total}
-            onPageChange={controller.setPage}
-            onPageSizeChange={controller.setPageSize}
-            disabled={isFetching}
-          />
-        )}
-      </Card>
+                <DataTable
+                  caption={
+                    view === 'approval'
+                      ? 'Invoices waiting for approval'
+                      : view === 'awaiting-po'
+                        ? 'Invoices awaiting a purchase order'
+                        : 'Invoices'
+                  }
+                  columns={columns(brands.prefixOf)}
+                  rows={data?.data ?? []}
+                  getRowId={(row) => row.id}
+                  isPending={isPending}
+                  isFetching={isFetching && !isPending}
+                  error={error}
+                  onRetry={() => void refetch()}
+                  sort={controller.sort}
+                  onToggleSort={controller.toggleSort}
+                  isFiltered={controller.isFiltered}
+                  onClearFilters={controller.clearFilters}
+                  rowHref={(row) => `/admin/invoices/${row.id}`}
+                  selectedIds={selected}
+                  onSelectionChange={setSelected}
+                  // A paid invoice has nothing left to do in bulk, so it cannot be
+                  // selected — better than letting it be selected and then skipped.
+                  selectableRow={(row) => row.status !== 'paid'}
+                  empty={{
+                    icon: view === 'approval' ? ClipboardCheckIcon : ReceiptIcon,
+                    ...VIEW_EMPTY[view],
+                  }}
+                />
+
+                {data && (
+                  <Pagination
+                    page={data.meta.page}
+                    pageSize={data.meta.pageSize}
+                    total={data.meta.total}
+                    onPageChange={controller.setPage}
+                    onPageSizeChange={controller.setPageSize}
+                    disabled={isFetching}
+                  />
+                )}
+              </Card>
+            )}
+          </TabsPanel>
+        ))}
+      </Tabs>
 
       <Alert variant="info" title="Why there are two invoices per job sometimes">
-        The base invoice goes out on completion against the original PO. Additional charges —
+        The base invoice is raised on completion against the original PO. Additional charges —
         contamination, extra load time — need their own PO, so they are invoiced separately once it
         arrives. Cash for the job itself is never held up waiting for a second approval.
       </Alert>
@@ -365,15 +470,15 @@ export function AdminInvoicesPage() {
         }}
         title={
           confirm === 'send'
-            ? `Send ${String(selected.length)} invoice${selected.length === 1 ? '' : 's'}?`
-            : `Approve ${String(selected.length)} invoice${selected.length === 1 ? '' : 's'}?`
+            ? `Approve and send ${String(count)} invoice${plural}?`
+            : `Release ${String(count)} invoice${plural} from Awaiting PO?`
         }
         description={
           confirm === 'send'
-            ? 'They will be pushed to Xero and emailed to each account’s billing contact. Sending cannot be undone.'
-            : 'Approved invoices leave the awaiting-PO queue and become sendable. Anything still missing a PO will be skipped.'
+            ? 'Each one is emailed to the customer’s billing contact and sent to Xero. This cannot be undone. Anything still waiting for a purchase order is skipped.'
+            : 'Only invoices whose purchase order has been recorded are released — they move to Waiting for approval. Anything still missing a PO is skipped.'
         }
-        confirmLabel={confirm === 'send' ? 'Send invoices' : 'Approve invoices'}
+        confirmLabel={confirm === 'send' ? 'Approve & send' : 'Release'}
         pending={busy}
       />
 

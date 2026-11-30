@@ -55,6 +55,9 @@ invoiceRouter.get(
   asyncHandler(invoiceController.list),
 );
 
+/** 27 Nov — the Invoices page's tab badges. Before `/:id`, which would swallow it. */
+invoiceRouter.get('/counts', asyncHandler(invoiceController.counts));
+
 invoiceRouter.get(
   '/:id',
   validate({ params: InvoiceIdParamsSchema }),

@@ -58,6 +58,35 @@ export const LOCATION_SOURCES = ['suburb', 'geocoded'] as const;
 export const LocationSourceSchema = z.enum(LOCATION_SOURCES).meta({ id: 'LocationSource' });
 export type LocationSource = z.infer<typeof LocationSourceSchema>;
 
+/**
+ * A job's invoice state on the jobs grid — the most urgent of ALL its
+ * invoices: Awaiting PO, then Waiting for approval (27 Nov: every invoice
+ * waits for the office), then Paid only when every one is paid.
+ *
+ * `waiting-approval` (30 Nov) is one of its invoices raised and sent to
+ * nobody yet. It used to read "Invoiced", which told the office the customer
+ * had it when they did not.
+ */
+export const JOB_INVOICE_STATUSES = [
+  'not-invoiced',
+  'awaiting-po',
+  'waiting-approval',
+  'invoiced',
+  'paid',
+] as const;
+export const JobInvoiceStatusSchema = z
+  .enum(JOB_INVOICE_STATUSES)
+  .meta({ id: 'JobInvoiceStatus' });
+export type JobInvoiceStatus = z.infer<typeof JobInvoiceStatusSchema>;
+
+export const JOB_INVOICE_STATUS_LABELS: Record<JobInvoiceStatus, string> = {
+  'not-invoiced': 'Not invoiced',
+  'awaiting-po': 'Awaiting PO',
+  'waiting-approval': 'Waiting for approval',
+  invoiced: 'Invoiced',
+  paid: 'Paid',
+};
+
 export const JOB_STATUS_LABELS: Record<JobStatus, string> = {
   booked: 'Booked',
   assigned: 'Assigned',
@@ -183,8 +212,19 @@ export const EXCEPTION_REASON_LABELS: Record<(typeof EXCEPTION_REASONS)[number],
   other: 'Other',
 };
 
-/** M6.5 — all nine additional services, fixed and percentage. */
-export const CHARGE_CODES = [
+/**
+ * The charge types the application itself knows by code (M6.5).
+ *
+ * ── Not the whole list any more (Matt, 27 Nov) ────────────────────────────
+ * *"there's nowhere for me to edit those"* — the office now adds its own
+ * charge types in Settings → Pricing → Additional charges, and those get a
+ * code the server makes up (`custom-…`). So a charge's `code` is any type on
+ * that list, and this array is only (1) the codes some piece of code reaches
+ * for by name — see `SYSTEM_CHARGE_TYPES` in `settings.ts` for which, and what
+ * each does — and (2) the starting name of each. The name a customer sees is
+ * the one on the Settings list, copied onto the charge when it is raised.
+ */
+export const BUILT_IN_CHARGE_CODES = [
   'service-fee',
   'area-charge',
   /** The flat weight charge on a fixed-price zone line — "Weight charge" on the invoice. */
@@ -215,13 +255,47 @@ export const CHARGE_CODES = [
   'tipping-fuel-levy-percent',
   'out-of-area',
 ] as const;
-export const ChargeCodeSchema = z.enum(CHARGE_CODES).meta({ id: 'ChargeCode' });
+export type BuiltInChargeCode = (typeof BUILT_IN_CHARGE_CODES)[number];
+
+/**
+ * A charge type's code — a built-in one, or one the server made for a type
+ * the office added (27 Nov). Never typed by a person: it is picked from the
+ * Settings list, and the API checks it is on that list.
+ */
+export const ChargeCodeSchema = z
+  .string({ error: 'Choose a charge' })
+  .trim()
+  .min(1, 'Choose a charge')
+  .max(40, 'Choose a charge from the list')
+  .meta({ id: 'ChargeCode' });
 export type ChargeCode = z.infer<typeof ChargeCodeSchema>;
 
-export const CHARGE_CODE_LABELS: Record<ChargeCode, string> = {
+export function isBuiltInChargeCode(code: string): code is BuiltInChargeCode {
+  return (BUILT_IN_CHARGE_CODES as readonly string[]).includes(code);
+}
+
+/**
+ * The rate card's own lines — priced by the card or the freight item, with the
+ * freight item's Xero codes. Never on the additional-charges list.
+ */
+export const RATE_CARD_CHARGE_CODES: ReadonlySet<string> = new Set<BuiltInChargeCode>([
+  'service-fee',
+  'area-charge',
+  'weight-charge',
+  'hook-bin',
+  'freight-item',
+]);
+
+/**
+ * The starting name of each built-in type. The office renames them in
+ * Settings; where a screen names a TYPE (not one charge), use
+ * `chargeTypeName`, which prefers the Settings name.
+ */
+export const BUILT_IN_CHARGE_LABELS: Record<BuiltInChargeCode, string> = {
   'service-fee': 'Service fee',
   'area-charge': 'Weight charge (per m²)',
-  'weight-charge': 'Weight charge (fixed)',
+  // One code for a fixed weight charge and, since 16 Nov, a per-kg one — so neither word.
+  'weight-charge': 'Weight charge',
   'hook-bin': 'Hook bin',
   'freight-item': 'Freight item (Single Rate)',
   'recycling-bags': 'Recycling bags',
@@ -235,6 +309,23 @@ export const CHARGE_CODE_LABELS: Record<ChargeCode, string> = {
   'tipping-fuel-levy-percent': 'Tipping fuel levy (7.5%)',
   'out-of-area': 'Out of area',
 };
+
+/**
+ * What to call a charge TYPE: its name on the Settings list (the office's own
+ * wording, 27 Nov), else a built-in's starting name, else "Charge".
+ *
+ * ⚠️ For one charge already raised, show `charge.description` instead — that
+ * is the wording it was raised (and invoiced) with, and it must not change
+ * when the type is renamed later.
+ */
+export function chargeTypeName(
+  code: string,
+  types?: ReadonlyArray<{ code: string; label: string }>,
+): string {
+  const configured = types?.find((type) => type.code === code)?.label;
+  if (configured) return configured;
+  return isBuiltInChargeCode(code) ? BUILT_IN_CHARGE_LABELS[code] : 'Charge';
+}
 
 /**
  * M6.6 — charge provenance and approval state.
@@ -298,6 +389,32 @@ export const JobChargeSchema = z
      * Defaulted so a console updated before the API still parses the job.
      */
     invoiced: z.boolean().default(false),
+    /**
+     * The invoice this charge is on (27 Nov) — named as the customer sees it,
+     * prefix included, and whether it has gone out. Null when on none.
+     */
+    onInvoice: z
+      .object({ id: ObjectIdSchema, label: z.string(), sent: z.boolean() })
+      .nullable()
+      .default(null),
+    /**
+     * What the office may do to this charge from the job card (Matt, 27 Nov:
+     * "I need to be able to edit the quantity and delete as well"). Worked out
+     * by the server, so the page never offers what the API would refuse.
+     *
+     *  • `edit` — `quantity` (a new count × the charge's own rate), `recalculate`
+     *    (a percentage charge, re-worked from the job's price), or null.
+     *  • `note` — why something is not offered, in words the office can act on.
+     *
+     * Defaulted (nothing offered) so a console updated before the API still parses.
+     */
+    changes: z
+      .object({
+        edit: z.enum(['quantity', 'recalculate']).nullable(),
+        remove: z.boolean(),
+        note: z.string().nullable(),
+      })
+      .default({ edit: null, remove: false, note: null }),
   })
   .meta({ id: 'JobCharge' });
 
@@ -470,6 +587,78 @@ export type WeightBasis = z.infer<typeof WeightBasisSchema>;
 export const WEIGHING_METHODS = ['crane-scale', 'weighbridge'] as const;
 export const WeighingMethodSchema = z.enum(WEIGHING_METHODS).meta({ id: 'WeighingMethod' });
 export type WeighingMethod = z.infer<typeof WeighingMethodSchema>;
+
+/**
+ * Where the kg a per-kg job is BILLED on came from (Matt, 27 Nov: "if we're
+ * charging by the kilo, we're charging by real weight").
+ *
+ *  • `expected` — the kg it was booked at; a hand load until the weighbridge.
+ *  • `crane-scale` — the bags, weighed on site. Actual.
+ *  • `weighbridge` — the truck carried only this job: the whole docket. Actual.
+ *  • `weighbridge-split` — its share of the docket left after the crane
+ *    weights, by m². Estimated.
+ *  • `office` — typed with Set kg. Never replaced by an automatic figure.
+ */
+export const BILLED_WEIGHT_SOURCES = [
+  'expected',
+  'crane-scale',
+  'weighbridge',
+  'weighbridge-split',
+  'office',
+] as const;
+export const BilledWeightSourceSchema = z
+  .enum(BILLED_WEIGHT_SOURCES)
+  .meta({ id: 'BilledWeightSource' });
+export type BilledWeightSource = z.infer<typeof BilledWeightSourceSchema>;
+
+export const BILLED_WEIGHT_SOURCE_LABELS: Record<BilledWeightSource, string> = {
+  expected: 'Expected',
+  'crane-scale': 'Crane scale',
+  weighbridge: 'Weighbridge',
+  'weighbridge-split': 'Weighbridge split',
+  office: 'Set by the office',
+};
+
+/**
+ * When a billed kg is far enough from the expected kg to show in red (27 Nov):
+ * at least 25% away AND at least 20 kg away. Both, so a 21 kg job weighed at
+ * 23 kg is not red (10%, 2 kg) and neither is 200 → 240 kg (20%), while
+ * 21 → 210 kg (a slipped digit) and 200 → 260 kg are.
+ */
+export const BIG_WEIGHT_DIFFERENCE = { fraction: 0.25, minimumKg: 20 } as const;
+
+export function isBigWeightDifference(expectedKg: number | null, billedKg: number | null): boolean {
+  if (expectedKg === null || billedKg === null || expectedKg <= 0) return false;
+  const difference = Math.abs(billedKg - expectedKg);
+  return (
+    difference >= BIG_WEIGHT_DIFFERENCE.minimumKg &&
+    difference >= expectedKg * BIG_WEIGHT_DIFFERENCE.fraction
+  );
+}
+
+/**
+ * What a per-kg job is billed on, and whether the office should look before
+ * the invoice goes (27 Nov). Office only. Null on a job not charged per kg.
+ */
+export const WeightBillingSchema = z
+  .object({
+    /** The kg the invoice bills. Null when there is none — the invoice waits for Set kg. */
+    kg: z.number().nonnegative().nullable(),
+    /** Where `kg` came from. `expected` until the job is weighed. */
+    source: BilledWeightSourceSchema,
+    /** The kg it was booked at, for "(expected 200 kg)". */
+    expectedKg: z.number().nonnegative().nullable(),
+    /** A weighbridge split — an estimate, shown in red until the office checks it. */
+    estimated: z.boolean(),
+    /** Far from the expected kg — see `isBigWeightDifference`. Never on an office figure. */
+    bigDifference: z.boolean(),
+    /** Hand loaded and not yet over the weighbridge: billed on its expected kg for now. */
+    waitingForWeighbridge: z.boolean(),
+    /** Set kg may change it now: not cancelled, and the invoice billing it is unsent. */
+    editable: z.boolean(),
+  })
+  .meta({ id: 'WeightBilling' });
+export type WeightBilling = z.infer<typeof WeightBillingSchema>;
 
 export const WEIGHT_BASIS_LABELS: Record<WeightBasis, string> = {
   actual: 'Actual',
@@ -776,7 +965,7 @@ export const JobListItemSchema = z
      * value it was sent; see `redactPricing` in `job.service.ts`.
      */
     totalExGst: MoneySchema.nullable(),
-    invoiceStatus: z.enum(['not-invoiced', 'awaiting-po', 'invoiced', 'paid']),
+    invoiceStatus: JobInvoiceStatusSchema,
     hasPendingCharges: z.boolean(),
     completedAt: IsoDateTimeSchema.nullable(),
     createdAt: IsoDateTimeSchema,
@@ -806,6 +995,8 @@ export const JobSchema = JobListItemSchema.extend({
   areaPriced: z.boolean().default(true),
   /** True when the price is kg × rate (16 Nov) — it cannot be invoiced without its kg. */
   weightPriced: z.boolean().default(false),
+  /** What a per-kg job is billed on, and where that came from (27 Nov). Null otherwise. */
+  weightBilling: WeightBillingSchema.nullable().default(null),
   notes: z.string(),
   exceptionReason: ExceptionReasonSchema.nullable(),
   exceptionNote: z.string().nullable(),
@@ -878,10 +1069,17 @@ export const JobAreaResultSchema = z
   .object({
     /** The job's price now, ex GST. */
     totalExGst: MoneySchema,
-    /** Invoices raised and sent because the job was waiting only for its m². */
+    /** Invoices raised because the job was waiting only for its m² (or kg). */
     invoiced: z.array(z.number().int().positive()),
     /** What still holds a completed job's invoice back, in words. */
     held: z.array(z.string()),
+    /**
+     * Of `invoiced`, the ones emailed and sent to Xero, and the ones left
+     * waiting for the office to approve and send (27 Nov). Whatever is in
+     * neither waits on a purchase order. Absent where nothing was billed.
+     */
+    sent: z.array(z.number().int().positive()).optional(),
+    waiting: z.array(z.number().int().positive()).optional(),
   })
   .meta({ id: 'JobAreaResult' });
 
@@ -1171,11 +1369,9 @@ export type JobCommentDraft = z.infer<typeof JobCommentDraftSchema>;
  * job"* — but nothing could apply one. A charge like an out-of-area fee had a
  * price, a code and no way of ever reaching an invoice.
  *
- * ⚠️ `code` is a `ChargeCode`, not a free slug. `jobcharges.code` is an enum in
- * Mongo and in this schema, so a code outside that list cannot be stored — a
- * charge configured under a name the application does not know is unusable, and
- * the settings screen refuses to create one rather than letting it be
- * discovered here.
+ * `code` is a type on the Settings list — a built-in or one the office added
+ * (27 Nov). The API refuses a code that is not on the list, one that is
+ * switched off, and the ones only a driver's report or the system raises.
  */
 export const JobChargeDraftSchema = z
   .object({
@@ -1194,6 +1390,107 @@ export const JobChargeDraftSchema = z
   .meta({ id: 'JobChargeDraft' });
 
 export type JobChargeDraft = z.infer<typeof JobChargeDraftSchema>;
+
+/* ── Changing a charge on the job card (Matt, 27 Nov) ────────────────────── */
+
+/**
+ * Charges MEASURED rather than counted — km by road, minutes on site. Their
+ * quantity may carry two decimals; every other charge is a whole count.
+ */
+export const MEASURED_CHARGE_CODES: ReadonlySet<ChargeCode> = new Set<BuiltInChargeCode>([
+  'out-of-area',
+  'extra-load-time',
+]);
+
+/** The most of a counted charge — the same ceiling "Add charge" has. */
+export const MAX_COUNTED_CHARGE_QUANTITY = 999;
+/** The most km or minutes on one charge. */
+export const MAX_MEASURED_CHARGE_QUANTITY = 9999;
+
+/**
+ * What is wrong with a new quantity for a charge of this code, or null.
+ *
+ * One rule for the dialog and the API: the server refuses exactly what the
+ * screen warns about, in the same words.
+ */
+export function chargeQuantityProblem(code: ChargeCode, quantity: number): string | null {
+  if (!Number.isFinite(quantity)) return 'Enter the new quantity';
+  if (quantity <= 0) return 'More than 0 — to take the charge off, use Delete';
+  if (MEASURED_CHARGE_CODES.has(code)) {
+    if (quantity > MAX_MEASURED_CHARGE_QUANTITY) return 'Check the figure — at most 9,999';
+    if (Math.abs(quantity * 100 - Math.round(quantity * 100)) > 1e-6) {
+      return 'At most two decimals';
+    }
+    return null;
+  }
+  if (!Number.isInteger(quantity)) return 'A whole number — this charge is counted';
+  if (quantity > MAX_COUNTED_CHARGE_QUANTITY) return 'That is too many — at most 999';
+  return null;
+}
+
+/** Why — required on every change, kept on the job's timeline and the invoice's trail. */
+const ChargeChangeReasonSchema = z
+  .string({ error: 'Say why — it is kept with the change' })
+  .trim()
+  .min(3, 'Say why — it is kept with the change')
+  .max(300, 'Keep the reason under 300 characters');
+
+/**
+ * The charge as the person saw it when they opened it. A change somebody else
+ * made in the meantime is refused rather than silently written over.
+ */
+const SeenChargeSchema = z.object({
+  quantity: z.number(),
+  amount: MoneySchema,
+});
+
+/**
+ * A new quantity for a charge, or — leaving `quantity` out — a percentage
+ * charge re-worked from the job's price. The code-specific limits are
+ * `chargeQuantityProblem`'s, applied by the service once it knows the charge.
+ */
+export const JobChargeChangeSchema = z
+  .object({
+    quantity: z
+      .number({ error: 'Enter the new quantity' })
+      .positive('More than 0 — to take the charge off, use Delete')
+      .max(MAX_MEASURED_CHARGE_QUANTITY, 'Check the figure — at most 9,999')
+      .optional(),
+    reason: ChargeChangeReasonSchema,
+    was: SeenChargeSchema,
+  })
+  .meta({ id: 'JobChargeChange' });
+export type JobChargeChange = z.infer<typeof JobChargeChangeSchema>;
+
+/** Taking a charge off a job. */
+export const JobChargeRemoveSchema = z
+  .object({
+    reason: ChargeChangeReasonSchema,
+    was: SeenChargeSchema,
+  })
+  .meta({ id: 'JobChargeRemove' });
+export type JobChargeRemove = z.infer<typeof JobChargeRemoveSchema>;
+
+const ChargeFiguresSchema = z.object({
+  quantity: z.number(),
+  unitRate: MoneySchema,
+  amount: MoneySchema,
+});
+
+/** What a change or a removal did — enough for the toast to say it plainly. */
+export const JobChargeChangeResultSchema = z
+  .object({
+    jobNumber: z.number().int(),
+    description: z.string(),
+    before: ChargeFiguresSchema,
+    /** Null when the charge was taken off. */
+    after: ChargeFiguresSchema.nullable(),
+    /** The unsent invoice that was brought up to date with it, e.g. "PGE-104103". */
+    invoiceLabel: z.string().nullable(),
+  })
+  .meta({ id: 'JobChargeChangeResult' });
+export type JobChargeChangeResult = z.infer<typeof JobChargeChangeResultSchema>;
+
 export type JobListItem = z.infer<typeof JobListItemSchema>;
 export type Job = z.infer<typeof JobSchema>;
 export type JobCompliance = z.infer<typeof JobComplianceSchema>;

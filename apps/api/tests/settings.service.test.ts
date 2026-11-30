@@ -1,4 +1,8 @@
-import { SettingsSchema } from '@plastago/shared';
+import {
+  InvoiceSendingSettingSchema,
+  InvoicingSettingsSchema,
+  SettingsSchema,
+} from '@plastago/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Role, Settings } from '@plastago/shared';
 import { createFakeSettingsRepository } from './helpers/fake-settings.js';
@@ -253,3 +257,86 @@ describe('invoicing', () => {
   });
 });
 
+
+/*
+ * 27 Nov — "When a job is completed: Hold invoices for approval / Send
+ * automatically". Super Admin only, and Hold until somebody says otherwise.
+ */
+describe('when a completed job’s invoice is sent (27 Nov)', () => {
+  const MATT = { ...ADMIN, userId: 'usr0000000000000000000a0', name: 'Matt Ryan' };
+
+  it('reads Hold for approval until somebody changes it', async () => {
+    const settings = await settingsService.get(OFFICE);
+    expect(settings.invoicing.sending).toEqual({ mode: 'hold', changedBy: null, changedAt: null });
+    expect(() => SettingsSchema.parse(settings)).not.toThrow();
+  });
+
+  it('lets a Super Admin choose Send automatically, and records who did', async () => {
+    const saved = await settingsService.setInvoiceSending({ mode: 'automatic' }, MATT);
+
+    expect(saved.sending).toMatchObject({ mode: 'automatic', changedBy: 'Matt Ryan' });
+    expect(saved.sending.changedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(repo.calls.savedInvoiceSending).toEqual({
+      mode: 'automatic',
+      userId: MATT.userId,
+      name: 'Matt Ryan',
+    });
+    await expect(repo.repository.invoiceSendingMode()).resolves.toBe('automatic');
+  });
+
+  it('lets a Super Admin switch back to Hold', async () => {
+    await settingsService.setInvoiceSending({ mode: 'automatic' }, MATT);
+    const saved = await settingsService.setInvoiceSending({ mode: 'hold' }, MATT);
+
+    expect(saved.sending.mode).toBe('hold');
+  });
+
+  it.each([
+    ['operations', OPS],
+    ['office staff', OFFICE],
+    ['an allocator', { roles: ['allocator'] as Role[], accountId: null }],
+  ])('refuses %s, and changes nothing', async (_who, caller) => {
+    await expect(
+      settingsService.setInvoiceSending({ mode: 'automatic' }, caller),
+    ).rejects.toMatchObject({
+      status: 403,
+      message: 'Only a Super Admin can change when invoices are sent',
+    });
+    await expect(repo.repository.invoiceSendingMode()).resolves.toBe('hold');
+  });
+
+  it('refuses a customer and a driver', async () => {
+    await expect(
+      settingsService.setInvoiceSending({ mode: 'automatic' }, CUSTOMER),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      settingsService.setInvoiceSending(
+        { mode: 'automatic' },
+        { roles: ['driver'] as Role[], accountId: null },
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(repo.repository.invoiceSendingMode()).resolves.toBe('hold');
+  });
+
+  it('turns away a value that is neither, saying what the choices are', () => {
+    const parsed = InvoiceSendingSettingSchema.safeParse({ mode: 'whenever' });
+
+    expect(parsed.success).toBe(false);
+    expect(parsed.error?.issues[0]?.message).toBe('Choose Hold for approval or Send automatically');
+    expect(InvoiceSendingSettingSchema.safeParse({}).success).toBe(false);
+  });
+
+  /* The Workflow form is open to operations; its save must not carry the switch. */
+  it('is not part of what the Workflow form saves', () => {
+    const body = InvoicingSettingsSchema.parse({
+      ...repoInvoicing(),
+      sending: { mode: 'automatic', changedBy: 'Someone', changedAt: null },
+    });
+
+    expect(body).not.toHaveProperty('sending');
+  });
+
+  function repoInvoicing(): Record<string, unknown> {
+    return { ...repo.current().invoicing };
+  }
+});

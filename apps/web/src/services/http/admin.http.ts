@@ -12,11 +12,13 @@ import {
   DriverSchema,
   FinancialReportSchema,
   InvitationResultSchema,
+  InvoiceCountsSchema,
   InvoiceDownloadsSchema,
   InvoiceListItemSchema,
   InvoiceResendResultSchema,
   RaisedInvoiceSchema,
   InvoiceSchema,
+  JobChargeChangeResultSchema,
   JobChargeSchema,
   JobCommentSchema,
   JobAreaResultSchema,
@@ -47,7 +49,9 @@ import {
   type InvoiceChargeAdd,
   type InvoiceLineChange,
   type InvoiceLineRemove,
+  type JobChargeChange,
   type JobChargeDraft,
+  type JobChargeRemove,
   type JobCommentDraft,
   type JobDraft,
   type PickupVolumeFilters,
@@ -358,6 +362,25 @@ export function createHttpJobService(api: ApiClient): JobService {
           schema: JobChargeSchema,
         }),
       ),
+
+    changeCharge: (jobId: string, chargeId: string, input: JobChargeChange) =>
+      viaService(() =>
+        api.request(`${base}/${jobId}/charges/${chargeId}`, {
+          method: 'PATCH',
+          body: input,
+          schema: JobChargeChangeResultSchema,
+        }),
+      ),
+
+    // POST, not DELETE: the reason travels in the body.
+    removeCharge: (jobId: string, chargeId: string, input: JobChargeRemove) =>
+      viaService(() =>
+        api.request(`${base}/${jobId}/charges/${chargeId}/remove`, {
+          method: 'POST',
+          body: input,
+          schema: JobChargeChangeResultSchema,
+        }),
+      ),
   };
 }
 
@@ -474,6 +497,8 @@ export function createHttpInvoiceService(api: ApiClient): InvoiceService {
           schema: pageOf(InvoiceListItemSchema),
         }),
       ),
+
+    counts: () => viaService(() => api.request(`${base}/counts`, { schema: InvoiceCountsSchema })),
 
     get: (id: string) => viaService(() => api.request(`${base}/${id}`, { schema: InvoiceSchema })),
 

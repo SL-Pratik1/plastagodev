@@ -4,6 +4,7 @@ import type {
   AdditionalServiceUpdate,
   DriverListName,
   DriverListWrite,
+  InvoiceSendingSetting,
   InvoiceTemplateWrite,
   InvoicingSettings,
   RateCardCreate,
@@ -62,6 +63,12 @@ function useSettingsMutation<TInput, TResult>(mutationFn: (input: TInput) => Pro
 export function useSaveInvoicingSettings() {
   const { settings } = useServices();
   return useSettingsMutation((input: InvoicingSettings) => settings.saveInvoicing(input));
+}
+
+/** "When a job is completed: Hold for approval / Send automatically" (27 Nov). Super Admin only. */
+export function useSetInvoiceSending() {
+  const { settings } = useServices();
+  return useSettingsMutation((input: InvoiceSendingSetting) => settings.setInvoiceSending(input));
 }
 
 /*
@@ -227,6 +234,14 @@ export function useUpdateAdditionalService() {
 export function useDeleteAdditionalService() {
   const { settings } = useServices();
   return usePricingMutation((code: string) => settings.deleteAdditionalService(code));
+}
+
+/** Switch a charge type off or back on (27 Nov). */
+export function useSetAdditionalServiceActive() {
+  const { settings } = useServices();
+  return usePricingMutation((input: { code: string; active: boolean }) =>
+    settings.setAdditionalServiceActive(input.code, input.active),
+  );
 }
 
 /* ── Invoice templates (M7.5) ────────────────────────────────────────────── */

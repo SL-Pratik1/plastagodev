@@ -1,4 +1,4 @@
-import { CHARGE_CODE_LABELS, PROTECTED_SERVICE_CODES, type Settings } from '@plastago/shared';
+import { BUILT_IN_CHARGE_LABELS, PROTECTED_SERVICE_CODES, type Settings } from '@plastago/shared';
 import { Button, cn } from '@plastago/ui';
 import { CheckCircle2Icon, CircleIcon, TriangleAlertIcon } from 'lucide-react';
 import { useState } from 'react';
@@ -63,7 +63,7 @@ export function PricingSetup({ pricing }: { pricing: Settings['pricing'] }) {
     const one = needed.length === 1;
     todos.push({
       key: 'needed-charges',
-      text: `${shortList(needed.map((code) => CHARGE_CODE_LABELS[code]))} ${one ? "isn't" : "aren't"} on the list — drivers' reports and bag counts add ${one ? 'it' : 'them'} to jobs`,
+      text: `${shortList(needed.map((code) => BUILT_IN_CHARGE_LABELS[code]))} ${one ? "isn't" : "aren't"} on the list — drivers' reports and bag counts add ${one ? 'it' : 'them'} to jobs`,
       action: 'Add charges',
       to: { section: 'services' },
     });

@@ -1,4 +1,4 @@
-import { DRIVER_LIST_DEFAULTS, PROTECTED_SERVICE_CODES } from '@plastago/shared';
+import { DRIVER_LIST_DEFAULTS, systemChargeType } from '@plastago/shared';
 import { BRAND } from './fake-brands.js';
 import { SEED_FREIGHT_ITEMS } from './fake-freight-items.js';
 import type {
@@ -10,6 +10,7 @@ import type {
   DriverListOption,
   DriverLists,
   FreightItemRate,
+  InvoiceSendingMode,
   InvoiceTemplateWrite,
   RateCardId,
   Settings,
@@ -24,11 +25,14 @@ import type { ResolvedRate } from '../../src/domains/settings/settings.repositor
  * from the protected-code list. The fake mirrors the real split so a test
  * cannot accidentally assert a stored flag that does not exist.
  */
-type StoredService = Omit<
+type StoredService = Pick<
   AdditionalServiceSetting,
-  'deletable' | 'xeroAccountCode' | 'xeroItemCode'
+  'code' | 'label' | 'kind' | 'value' | 'requiresApproval' | 'driverRaisable' | 'systemGenerated'
 > &
-  Partial<Pick<AdditionalServiceSetting, 'xeroAccountCode' | 'xeroItemCode'>>;
+  Partial<Pick<AdditionalServiceSetting, 'xeroAccountCode' | 'xeroItemCode'>> & {
+    /** Absent = on, as a record written before 27 Nov reads. */
+    active?: boolean;
+  };
 
 /**
  * The date the fake's schedules open on.
@@ -142,13 +146,29 @@ function seededZoneRates() {
   }));
 }
 
-/** Apply the same `deletable` rule the real repository applies on read. */
-function toContractService(service: StoredService): AdditionalServiceSetting {
+/**
+ * Apply the same read rules the real repository applies (27 Nov): `deletable`,
+ * on/off, the built-ins' locks. `charged` — the type is on some job.
+ */
+function toContractService(service: StoredService, charged = false): AdditionalServiceSetting {
+  const system = systemChargeType(service.code);
+  const active = (system !== null && !system.canSwitchOff) || service.active !== false;
   return {
-    ...service,
+    code: service.code,
+    label: service.label,
+    kind: service.kind,
+    value: service.value,
+    requiresApproval: system?.alwaysNeedsApproval === true ? true : service.requiresApproval,
+    driverRaisable: service.driverRaisable,
+    systemGenerated: service.systemGenerated,
     xeroAccountCode: service.xeroAccountCode ?? null,
     xeroItemCode: service.xeroItemCode ?? null,
-    deletable: !(PROTECTED_SERVICE_CODES as readonly string[]).includes(service.code),
+    deletable: system === null && !charged,
+    active,
+    canSwitchOff: system?.canSwitchOff ?? true,
+    approvalLocked: system?.alwaysNeedsApproval ?? false,
+    addable: active && !service.systemGenerated && (system?.addedByHand ?? true),
+    systemNote: system?.note ?? null,
   };
 }
 
@@ -264,6 +284,7 @@ export function createFakeSettingsRepository() {
     jobCount: 0,
     archivable: true,
     pin: null,
+    pinLabel: null,
   }));
 
   /** Rate rows per zone, so a copy can be asserted rather than assumed. */
@@ -357,13 +378,15 @@ export function createFakeSettingsRepository() {
     archivedZones: [] as Array<{ id: string; archived: boolean }>,
     findAdditionalService: [] as string[],
     savedInvoicing: null as Settings['invoicing'] | null,
+    savedInvoiceSending: null as { mode: InvoiceSendingMode; userId: string; name: string } | null,
     createdRateCards: [] as Array<{ id: RateCardId; effectiveFrom: string }>,
     issuedSchedules: [] as Array<{ id: RateCardId; effectiveFrom: string }>,
     deletedSchedules: [] as Array<{ id: RateCardId; effectiveFrom: string }>,
     deletedRateCards: [] as RateCardId[],
-    createdServices: [] as AdditionalServiceCreate[],
+    createdServices: [] as Array<Omit<AdditionalServiceCreate, 'code'> & { code: string }>,
     updatedServices: [] as Array<{ code: string; patch: AdditionalServiceUpdate }>,
     deletedServices: [] as string[],
+    switchedServices: [] as Array<{ code: string; active: boolean }>,
     createdTemplates: [] as string[],
     updatedTemplates: [] as string[],
     deletedTemplates: [] as string[],
@@ -508,6 +531,7 @@ export function createFakeSettingsRepository() {
           jobCount: 0,
           archivable: true,
           pin: null,
+          pinLabel: null,
         },
       ];
 
@@ -597,7 +621,31 @@ export function createFakeSettingsRepository() {
     async findAdditionalService(code: string): Promise<AdditionalServiceSetting | null> {
       calls.findAdditionalService.push(code);
       const stored = services[code];
-      return Promise.resolve(stored ? toContractService(stored) : null);
+      return Promise.resolve(
+        stored ? toContractService(stored, (chargeUsage.get(code) ?? 0) > 0) : null,
+      );
+    },
+
+    async allServiceNames(): Promise<Array<{ code: string; label: string; active: boolean }>> {
+      return Promise.resolve(
+        Object.values(services).map((service) => ({
+          code: service.code,
+          label: service.label,
+          active: toContractService(service).active,
+        })),
+      );
+    },
+
+    async codeEverCharged(code: string): Promise<boolean> {
+      return Promise.resolve((chargeUsage.get(code) ?? 0) > 0);
+    },
+
+    async setAdditionalServiceActive(code: string, active: boolean): Promise<void> {
+      calls.switchedServices.push({ code, active });
+      const existing = services[code];
+      if (existing) services[code] = { ...existing, active };
+      settings = withServices(settings, services, chargeUsage);
+      return Promise.resolve();
     },
 
     async chargeCardForJob(jobId: string): Promise<string | null> {
@@ -612,13 +660,13 @@ export function createFakeSettingsRepository() {
       calls.findAdditionalService.push(code);
       const stored = services[code];
       if (!stored) return Promise.resolve(null);
-      const standard = toContractService(stored);
+      const standard = toContractService(stored, (chargeUsage.get(code) ?? 0) > 0);
       const own = rateCardId ? cardServicePrices.get(rateCardId)?.get(code) : undefined;
       return Promise.resolve(own === undefined ? standard : { ...standard, value: own });
     },
 
     async additionalServiceIndex(): Promise<
-      Map<string, { id: string; kind: 'fixed' | 'percentage'; label: string }>
+      Map<string, { id: string; kind: 'fixed' | 'percentage'; label: string; active: boolean }>
     > {
       return Promise.resolve(
         new Map(
@@ -626,7 +674,12 @@ export function createFakeSettingsRepository() {
             .filter((service) => service.code !== 'extra-load-time')
             .map((service) => [
               service.code,
-              { id: service.code, kind: service.kind, label: service.label },
+              {
+                id: service.code,
+                kind: service.kind,
+                label: service.label,
+                active: toContractService(service).active,
+              },
             ]),
         ),
       );
@@ -636,11 +689,17 @@ export function createFakeSettingsRepository() {
     async setCardServicePrices(
       rateCardId: string,
       prices: ReadonlyArray<{ additionalServiceId: string; value: string }>,
+      keepServiceIds: readonly string[] = [],
     ): Promise<void> {
-      cardServicePrices.set(
-        rateCardId,
-        new Map(prices.map((price) => [price.additionalServiceId, price.value])),
-      );
+      // Mirrors the real one: the kept (switched-off) charges' own prices survive (27 Nov).
+      const before = cardServicePrices.get(rateCardId) ?? new Map<string, string>();
+      const next = new Map(prices.map((price) => [price.additionalServiceId, price.value]));
+      for (const id of keepServiceIds) {
+        const kept = before.get(id);
+        if (kept !== undefined) next.set(id, kept);
+      }
+      prices = [...next].map(([additionalServiceId, value]) => ({ additionalServiceId, value }));
+      cardServicePrices.set(rateCardId, next);
       settings = {
         ...settings,
         pricing: {
@@ -680,7 +739,29 @@ export function createFakeSettingsRepository() {
 
     async saveInvoicing(input: Settings['invoicing']): Promise<void> {
       calls.savedInvoicing = input;
-      settings = { ...settings, invoicing: input };
+      // Like the real write: the sending rule has its own Super Admin route (27 Nov).
+      settings = { ...settings, invoicing: { ...input, sending: settings.invoicing.sending } };
+      return Promise.resolve();
+    },
+
+    /* 27 Nov — when a job is completed: hold its invoice, or send it. */
+    async invoiceSendingMode(): Promise<InvoiceSendingMode> {
+      return Promise.resolve(settings.invoicing.sending.mode);
+    },
+
+    async saveInvoiceSending(input: {
+      mode: InvoiceSendingMode;
+      userId: string;
+      name: string;
+    }): Promise<void> {
+      calls.savedInvoiceSending = input;
+      settings = {
+        ...settings,
+        invoicing: {
+          ...settings.invoicing,
+          sending: { mode: input.mode, changedBy: input.name, changedAt: new Date().toISOString() },
+        },
+      };
       return Promise.resolve();
     },
 
@@ -903,7 +984,13 @@ export function createFakeSettingsRepository() {
 
     /* ── Additional services (M6.5) ──────────────────────────────────────── */
 
-    async createAdditionalService(input: AdditionalServiceCreate): Promise<void> {
+    async createAdditionalService(
+      input: Omit<AdditionalServiceCreate, 'code'> & { code: string },
+      origin: { driverRaisable: boolean; systemGenerated: boolean } = {
+        driverRaisable: false,
+        systemGenerated: false,
+      },
+    ): Promise<void> {
       calls.createdServices.push(input);
       services[input.code] = {
         code: input.code,
@@ -911,11 +998,15 @@ export function createFakeSettingsRepository() {
         kind: input.kind,
         value: input.value,
         requiresApproval: input.requiresApproval,
-        // Neither is settable from a request — mirrors the real repository.
-        driverRaisable: false,
-        systemGenerated: false,
+        // Never settable from a request — mirrors the real repository.
+        driverRaisable: origin.driverRaisable,
+        systemGenerated: origin.systemGenerated,
+        // A blank Xero code is no code — as the real repository stores it.
+        xeroAccountCode: input.xeroAccountCode?.trim() || null,
+        xeroItemCode: input.xeroItemCode?.trim() || null,
+        active: true,
       };
-      settings = withServices(settings, services);
+      settings = withServices(settings, services, chargeUsage);
       return Promise.resolve();
     },
 
@@ -923,14 +1014,14 @@ export function createFakeSettingsRepository() {
       calls.updatedServices.push({ code, patch });
       const existing = services[code];
       if (existing) services[code] = { ...existing, ...patch };
-      settings = withServices(settings, services);
+      settings = withServices(settings, services, chargeUsage);
       return Promise.resolve();
     },
 
     async deleteAdditionalService(code: string): Promise<void> {
       calls.deletedServices.push(code);
       delete services[code];
-      settings = withServices(settings, services);
+      settings = withServices(settings, services, chargeUsage);
       return Promise.resolve();
     },
   };
@@ -1059,6 +1150,7 @@ export function createFakeSettingsRepository() {
     /** Say a charge is already on `count` jobs, so deleting it is refused. */
     chargeUsedOn(code: string, count: number): void {
       chargeUsage.set(code, count);
+      settings = withServices(settings, services, chargeUsage);
     },
 
     /** Remove a card entirely, so `findRateCard` returns null for it. */
@@ -1190,12 +1282,18 @@ function todayIso(): string {
  * Takes the map rather than reading a module-level one: the charges are
  * per-instance so a create in one test cannot leak into the next.
  */
-function withServices(settings: Settings, services: Record<string, StoredService>): Settings {
+function withServices(
+  settings: Settings,
+  services: Record<string, StoredService>,
+  chargeUsage: ReadonlyMap<string, number> = new Map(),
+): Settings {
   return {
     ...settings,
     pricing: {
       ...settings.pricing,
-      additionalServices: Object.values(services).map(toContractService),
+      additionalServices: Object.values(services).map((service) =>
+        toContractService(service, (chargeUsage.get(service.code) ?? 0) > 0),
+      ),
     },
   };
 }
@@ -1214,6 +1312,7 @@ function baseSettings(): Settings {
         jobCount: 0,
         archivable: true,
         pin: null,
+        pinLabel: null,
       })),
       /*
        * The seeded cards, each with one open schedule from `2026-04-01`.
@@ -1242,7 +1341,7 @@ function baseSettings(): Settings {
         servicePrices: [],
       })),
       freightItems: [...SEED_FREIGHT_ITEMS],
-      additionalServices: Object.values(SEED_SERVICES).map(toContractService),
+      additionalServices: Object.values(SEED_SERVICES).map((service) => toContractService(service)),
       assumedCostPerJob: '100.00',
     },
     invoicing: {
@@ -1276,6 +1375,8 @@ function baseSettings(): Settings {
        * the honest default: no signature has been uploaded in a test.
        */
       certificateSignatureUrl: null,
+      // Nobody has changed it: held for approval, the default (27 Nov).
+      sending: { mode: 'hold', changedBy: null, changedAt: null },
     },
   };
 }

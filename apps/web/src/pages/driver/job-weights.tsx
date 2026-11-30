@@ -17,6 +17,7 @@ import { useCaptureWeights, useDriverJob } from '@/features/driver/queries';
 import { currentPosition } from '@/lib/geolocation';
 import { isEffectivelyOffline } from '@/offline/transport';
 import { formatBookedArea } from '@/components/driver/area';
+import { formatWeight } from '@/lib/format';
 
 /**
  * What was collected (M4.3 · F34, W30, W44).
@@ -240,7 +241,10 @@ function WeightsForm({ job }: { job: NonNullable<ReturnType<typeof useDriverJob>
           <p className="text-xs text-muted-foreground">Set in the office · you do not enter this</p>
         </div>
         <p className="font-display text-lg font-semibold tabular-nums">
-          {formatBookedArea(job.expectedAreaM2)}
+          {/* Per kg (30 Nov): the kg it is billed on, not an m² it usually lacks. */}
+          {job.chargedPerKg && job.expectedWeightKg !== null
+            ? formatWeight(job.expectedWeightKg)
+            : formatBookedArea(job.expectedAreaM2)}
         </p>
       </div>
 
@@ -361,7 +365,21 @@ function WeightsForm({ job }: { job: NonNullable<ReturnType<typeof useDriverJob>
         </Alert>
       )}
 
-      {loadType === 'hand-load' && (
+      {/* Charged per kg (27 Nov): the crane reading is what the customer pays. */}
+      {weighable && job.chargedPerKg && (
+        <Alert variant="info" title="Charged per kg">
+          The customer is billed on these weights, so weigh every bag before saving.
+        </Alert>
+      )}
+
+      {loadType === 'hand-load' && job.chargedPerKg && (
+        <Alert variant="info" title="Charged per kg — hand loads are not weighed">
+          There is no bag to lift onto the scale. The customer is billed on the kg booked for this
+          job until the office has the weighbridge figure from your tip-off.
+        </Alert>
+      )}
+
+      {loadType === 'hand-load' && !job.chargedPerKg && (
         <Alert variant="info" title="Hand loads are not weighed">
           There is no bag to lift onto the scale. This job&rsquo;s weight gets worked out at the end
           of the run from the tip-off figure, shared out by job size — so it will be recorded as an

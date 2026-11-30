@@ -10,6 +10,7 @@ import {
   type PhotoPurpose,
   type RunStop,
   type VehicleType,
+  type WeighingMethod,
   type WeightBasis,
 } from '@plastago/shared';
 import mongoose from 'mongoose';
@@ -32,6 +33,7 @@ import { parseContaminationNote } from './contamination-note.js';
 import { ContaminationReportModel } from './contamination-report.model.js';
 import { VehicleDefectModel } from './defect.model.js';
 import type { ReconciliationStop } from './tipoff.js';
+import { craneReadingOf, isChargedPerKg } from './weight-readings.js';
 
 /** Collected, so its load is in the truck and on the docket. */
 const COLLECTED_STATUSES: ReadonlySet<JobStatus> = new Set<JobStatus>([
@@ -93,6 +95,8 @@ interface RawJobForDriver {
   poNumber: string | null;
   notes: string;
   expectedAreaM2: number | null;
+  /** The kg it was booked at — a per-kg job's billing figure until a better one (30 Nov). */
+  expectedWeightKg?: number | null;
   /** What the ORDER allowed for. Frozen at booking — never the driver's count. */
   bagCount: number;
   /** What the driver found. Null until the weights screen is saved. */
@@ -102,6 +106,10 @@ interface RawJobForDriver {
   riskAssessmentRequired: boolean;
   recoveredWeightKg: number | null;
   recoveredWeightBasis: WeightBasis | null;
+  /** Which scale measured an actual weight (16 Nov). Absent on older jobs. */
+  weighingMethod?: WeighingMethod | null;
+  /** The frozen price — only its kind is read, to tell a per-kg job (27 Nov). */
+  appliedRate?: { weightChargeKind?: string | null } | null;
   /** Per-bag crane readings behind `recoveredWeightKg`. Empty on a hand load. */
   bagWeights?: number[];
   /** When the driver saved the weights screen. Null until they do. */
@@ -140,8 +148,13 @@ export interface DriverStopRow extends Omit<
   /** Counted, not measured — a hook bin (6 Nov). */
   setPriceItem: boolean;
   itemQuantity: number;
-  /** From the account — m²-only accounts never prompt for kilograms (M2.3). */
+  /**
+   * Whether the driver is asked for kilograms: where the account records weight
+   * (M2.3), and on any job charged per kg (27 Nov), whose kg is what it bills.
+   */
   capturesWeight: boolean;
+  /** Priced per kg (27 Nov) — a bagged one must have every bag weighed. */
+  chargedPerKg: boolean;
   loadType: LoadType;
   photoCount: number;
   riskAssessmentDoneAt: Date | null;
@@ -479,6 +492,8 @@ export const driverRepository = {
           expectedAreaM2: number | null;
           recoveredWeightKg: number | null;
           recoveredWeightBasis: WeightBasis | null;
+          weighingMethod?: WeighingMethod | null;
+          appliedRate?: { weightChargeKind?: string | null } | null;
         }>
       >();
     const jobs = onRun.filter((job) => COLLECTED_STATUSES.has(job.status));
@@ -500,11 +515,14 @@ export const driverRepository = {
         loadType: job.loadType ?? 'hand-load',
         expectedAreaM2: job.expectedAreaM2,
         /*
-         * Only an ACTUAL figure counts as measured. An estimated one is the
+         * Only a CRANE reading counts as measured. An estimated figure is the
          * output of a previous reconciliation, and feeding it back in would
-         * compound the estimate every time the driver re-previewed.
+         * compound the estimate every time the driver re-previewed — and so,
+         * since 16 Nov, would a whole-load WEIGHBRIDGE figure, which is actual
+         * too: re-recording the docket must weigh that job afresh.
          */
-        craneScaleKg: job.recoveredWeightBasis === 'actual' ? job.recoveredWeightKg : null,
+        craneScaleKg: craneReadingOf(job),
+        chargedPerKg: isChargedPerKg(job),
       })),
     };
   },
@@ -1341,7 +1359,15 @@ async function decorate(jobs: RawJobForDriver[]): Promise<DriverStopRow[]> {
     setPriceItem: items.get(String(job.freightItemId))?.setPrice ?? false,
     // A job written before 6 Nov that boot has not reached yet held one of it.
     itemQuantity: job.itemQuantity ?? 1,
-    capturesWeight: captureByAccount.get(job.accountId.toHexString()) === 'area-and-weight',
+    /*
+     * The account's setting, OR the job is charged per kg (27 Nov). Per kg is
+     * the rate card's choice, not the account's, so an m²-only account can
+     * still book one — and its kg is what the customer is billed.
+     */
+    capturesWeight:
+      captureByAccount.get(job.accountId.toHexString()) === 'area-and-weight' ||
+      isChargedPerKg(job),
+    chargedPerKg: isChargedPerKg(job),
     /*
      * The driver's own answer wins, falling back to the booking's guess only
      * until they have saved the screen.

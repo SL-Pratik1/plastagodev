@@ -32,11 +32,16 @@ function priceProblem(raw: string, kind: 'fixed' | 'percentage'): string | null 
  */
 export function CardChargesPanel({
   card,
-  services,
+  services: allServices,
 }: {
   card: RateCardSummary;
   services: readonly AdditionalServiceSetting[];
 }) {
+  /*
+   * Switched-off charges are not offered (27 Nov). Their own price on this card
+   * is not lost: the server keeps it when the list it is sent leaves them out.
+   */
+  const services = allServices.filter((service) => service.active);
   const toast = useToast();
   const save = useSetRateCardServicePrices();
 

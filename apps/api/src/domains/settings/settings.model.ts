@@ -1,4 +1,9 @@
-import { DRIVER_LIST_NAMES, INVOICE_LAYOUTS, WEIGHT_CHARGE_KINDS } from '@plastago/shared';
+import {
+  DRIVER_LIST_NAMES,
+  INVOICE_LAYOUTS,
+  INVOICE_SENDING_MODES,
+  WEIGHT_CHARGE_KINDS,
+} from '@plastago/shared';
 import { Schema, model } from 'mongoose';
 
 export const SETTINGS_COLLECTION = 'settings';
@@ -113,6 +118,20 @@ const settingsSchema = new Schema(
     certificateSignatureName: { type: String, required: false, default: '', trim: true },
     certificateSignatureTitle: { type: String, required: false, default: '', trim: true },
     certificateSignatureKey: { type: String, required: false, default: '', trim: true },
+
+    /**
+     * When a job is completed: hold its invoice for approval, or send it
+     * straight away (27 Nov). Super Admin only.
+     *
+     * ⚠️ Absent on every settings document written before 27 Nov — read as
+     * `hold`, which is the point: the release itself switches automatic
+     * sending off, with no migration to forget.
+     */
+    invoiceSending: { type: String, required: false, enum: INVOICE_SENDING_MODES, default: 'hold' },
+    /** Who last changed it, as a name for the screen, and when. Null until somebody does. */
+    invoiceSendingChangedBy: { type: String, required: false, default: null },
+    invoiceSendingChangedById: { type: String, required: false, default: null },
+    invoiceSendingChangedAt: { type: Date, required: false, default: null },
 
     /**
      * M6.8 — the flat per-job cost the margin figure assumes today.
@@ -457,6 +476,15 @@ const additionalServiceSchema = new Schema(
     /** Xero (Matt, 16 Nov): the ledger account and item code its lines go with. Null: none. */
     xeroAccountCode: { type: String, default: null, trim: true },
     xeroItemCode: { type: String, default: null, trim: true },
+    /**
+     * Switched on (27 Nov). Off: no longer offered on Add charge, and a
+     * booking stops adding it; charges already raised keep working.
+     *
+     * ⚠️ A record written before 27 Nov has no field, and reads as ON — so
+     * deploying needs no migration. Read it as `active !== false`, never as
+     * `active === true`.
+     */
+    active: { type: Boolean, default: true },
   },
   {
     collection: ADDITIONAL_SERVICES_COLLECTION,

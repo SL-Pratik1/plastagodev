@@ -719,6 +719,11 @@ export interface ChargeNoticeContext {
   jobNumber: number;
   siteName: string;
   accountName: string;
+  /**
+   * The charge type's name as the office has it in Settings (27 Nov: the
+   * office renames types) — "Contamination charge" until somebody renames it.
+   */
+  chargeName: string;
   quantity: number;
   unitRate: string;
   amount: string;
@@ -736,7 +741,12 @@ export function buildContaminationChargeEmail(
   return {
     to,
     ...renderTemplate('contamination-charge', {
-      values: { ...jobValues(context), amount: context.amount, note: context.note },
+      values: {
+        ...jobValues(context),
+        chargeName: context.chargeName,
+        amount: context.amount,
+        note: context.note,
+      },
       buttonUrl: context.photosUrl,
     }),
   };
@@ -749,6 +759,7 @@ export function buildExtraBagsChargeEmail(to: string, context: ChargeNoticeConte
     ...renderTemplate('extra-bags-charge', {
       values: {
         ...jobValues(context),
+        chargeName: context.chargeName,
         bags: `${String(context.quantity)} ${context.quantity === 1 ? 'bag' : 'bags'}`,
         unitRate: context.unitRate,
         amount: context.amount,

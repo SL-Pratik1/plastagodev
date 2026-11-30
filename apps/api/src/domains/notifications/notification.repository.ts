@@ -297,6 +297,32 @@ export const notificationRepository = {
     return result.modifiedCount;
   },
 
+  /**
+   * Marks read, for every member of the office, the notifications whose
+   * subject starts with `prefix` — an alert whose work somebody has done
+   * (27 Nov: a job's "waiting for approval" bell once its invoices are sent).
+   *
+   * Through the office's user ids so the `(userId, subjectKey)` index bounds
+   * the scan; a prefix match on `subjectKey` alone would read every row.
+   */
+  async markSubjectsRead(prefix: string): Promise<number> {
+    if (prefix.trim() === '') return 0;
+
+    const userIds = (
+      await UserModel.find({ roles: { $in: [...DEFAULT_OFFICE_ROLES] } }, { _id: 1 }).lean<
+        Array<{ _id: mongoose.Types.ObjectId }>
+      >()
+    ).map((row) => row._id);
+    if (userIds.length === 0) return 0;
+
+    const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const result = await NotificationModel.updateMany(
+      { userId: { $in: userIds }, subjectKey: { $regex: `^${escaped}` }, readAt: null },
+      { $set: { readAt: new Date() } },
+    );
+    return result.modifiedCount;
+  },
+
   async markAllRead(userId: string): Promise<number> {
     if (!mongoose.isValidObjectId(userId)) return 0;
 

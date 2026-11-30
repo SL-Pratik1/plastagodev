@@ -88,6 +88,12 @@ export interface FinancialAggregate {
 }
 
 /**
+ * A certificate written — or which unique number it lost to another one
+ * prepared at the same moment: its reference, or its job (one per job).
+ */
+export type CreatedCertificate = { id: string } | { taken: 'reference' | 'job' };
+
+/**
  * Turns report filters into a match stage.
  *
  * `completedAt` is the date axis, not `readyDate` or `createdAt`: a report of
@@ -881,16 +887,30 @@ export const reportRepository = {
     weighingMethod: CertificateWeighingMethod;
     docketNumber: string | null;
     tippedOffAt: Date | null;
-  }): Promise<string> {
-    const created = await CertificateModel.create({
-      ...input,
-      accountId: new mongoose.Types.ObjectId(input.accountId),
-      brandId: new mongoose.Types.ObjectId(input.brandId),
-      jobId: input.jobId ? new mongoose.Types.ObjectId(input.jobId) : null,
-      state: 'draft',
-    });
+  }): Promise<CreatedCertificate> {
+    try {
+      const created = await CertificateModel.create({
+        ...input,
+        accountId: new mongoose.Types.ObjectId(input.accountId),
+        brandId: new mongoose.Types.ObjectId(input.brandId),
+        jobId: input.jobId ? new mongoose.Types.ObjectId(input.jobId) : null,
+        state: 'draft',
+      });
 
-    return created._id.toHexString();
+      return { id: created._id.toHexString() };
+    } catch (error) {
+      /*
+       * Two certificates prepared at the same moment read the same "next"
+       * number, and the unique index lets only one of them have it. Said
+       * which, so the caller can take the following number — or, when it is
+       * the job that clashed, explain that the job is already certified.
+       */
+      const clash = duplicateKeyOf(error);
+      if (clash === 'reference' || clash === 'jobId') {
+        return { taken: clash === 'jobId' ? 'job' : 'reference' };
+      }
+      throw error;
+    }
   },
 
   /**
@@ -961,19 +981,28 @@ export const reportRepository = {
     );
   },
 
-  /** The next reference in the year's sequence. */
+  /**
+   * The next number in the year's sequence — one past the HIGHEST so far.
+   *
+   * ⚠️ Counts the old `PG-CERT-` numbers as well as the new `CERT-` ones
+   * (30 Nov: "PG" dropped). The year carries on where it was, so the first
+   * certificate after the change is 0042 rather than a second 0001 that an
+   * auditor could confuse with the first. Worked out as a number, not by
+   * sorting the text: every "PG-…" sorts after every "CERT-…", and "10000"
+   * sorts before "9999".
+   */
   async nextReferenceNumber(year: number): Promise<number> {
-    const latest = await CertificateModel.findOne(
-      { reference: { $regex: `^PG-CERT-${String(year)}-` } },
-      { reference: 1 },
-    )
-      .sort({ reference: -1 })
-      .lean<{ reference: string }>();
+    const [highest] = await CertificateModel.aggregate<{ number: number | null }>([
+      { $match: { reference: { $regex: `^(PG-)?CERT-${String(year)}-\\d+$` } } },
+      {
+        $project: {
+          number: { $toInt: { $arrayElemAt: [{ $split: ['$reference', '-'] }, -1] } },
+        },
+      },
+      { $group: { _id: null, number: { $max: '$number' } } },
+    ]);
 
-    if (!latest) return 1;
-
-    const suffix = Number(latest.reference.split('-').at(-1));
-    return Number.isFinite(suffix) ? suffix + 1 : 1;
+    return (highest?.number ?? 0) + 1;
   },
 };
 
@@ -1168,4 +1197,11 @@ function decimalToCents(value: mongoose.Types.Decimal128 | number | null | undef
  *  box would otherwise reach Mongo as an invalid expression. */
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Which unique field a duplicate-key error is about, or null for any other error. */
+function duplicateKeyOf(error: unknown): string | null {
+  if (!(error instanceof mongoose.mongo.MongoServerError) || error.code !== 11_000) return null;
+  const pattern = (error as { keyPattern?: Record<string, unknown> }).keyPattern ?? {};
+  return Object.keys(pattern)[0] ?? null;
 }

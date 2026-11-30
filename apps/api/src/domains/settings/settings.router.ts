@@ -1,9 +1,11 @@
 import {
+  AdditionalServiceActiveSchema,
   AdditionalServiceCreateSchema,
   AdditionalServiceUpdateSchema,
   DriverListWriteSchema,
   InvoiceTemplateWriteSchema,
   InvoicingSettingsSchema,
+  InvoiceSendingSettingSchema,
   LogoUploadRequestSchema,
   RateCardCreateSchema,
   RateCardServicePricesWriteSchema,
@@ -89,6 +91,18 @@ settingsRouter.put(
   ADMIN,
   validate({ body: InvoicingSettingsSchema }),
   asyncHandler(settingsController.saveInvoicing),
+);
+
+/*
+ * 27 Nov — "When a job is completed: Hold invoices for approval / Send
+ * automatically". Super Admin only, and its own route so the Workflow form's
+ * save (open to operations) can never change it. The service checks again.
+ */
+settingsRouter.put(
+  '/invoicing/sending',
+  requireRole('super-admin'),
+  validate({ body: InvoiceSendingSettingSchema }),
+  asyncHandler(settingsController.setInvoiceSending),
 );
 
 /*
@@ -306,6 +320,14 @@ settingsRouter.patch(
   ADMIN,
   validate({ params: ServiceCodeParamsSchema, body: AdditionalServiceUpdateSchema }),
   asyncHandler(settingsController.updateAdditionalService),
+);
+
+/** Switch a charge type off or back on (27 Nov). */
+settingsRouter.put(
+  '/additional-services/:code/active',
+  ADMIN,
+  validate({ params: ServiceCodeParamsSchema, body: AdditionalServiceActiveSchema }),
+  asyncHandler(settingsController.setAdditionalServiceActive),
 );
 
 settingsRouter.delete(

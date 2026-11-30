@@ -1,9 +1,10 @@
 import {
+  BILLED_WEIGHT_SOURCES,
   CHARGE_APPROVAL_STATES,
-  CHARGE_CODES,
   CHARGE_SOURCES,
   COMMENT_VISIBILITIES,
   INVOICE_KINDS,
+  JOB_INVOICE_STATUSES,
   JOB_STATUSES,
   LOAD_TYPES,
   SERVICE_LEVELS,
@@ -265,6 +266,27 @@ const jobSchema = new Schema(
      * on an estimate.
      */
     weighingMethod: { type: String, enum: [...WEIGHING_METHODS, null], default: null },
+    /**
+     * The kg a per-kg job is BILLED on, once it is finished (Matt, 27 Nov: "the
+     * driver… weighs the job… and that's what the customer should be billed").
+     *
+     * Kept apart from `expectedWeightKg`, which stays the booked figure the
+     * office compares against, and from `recoveredWeightKg`, which is what
+     * certificates and reports print. Null until the job is finished — and on
+     * every job from before 27 Nov, which reads as its expected kg.
+     */
+    billedWeightKg: { type: Number, default: null, min: 0 },
+    /**
+     * Where `billedWeightKg` came from. `office` is a Set kg, and no automatic
+     * figure — a crane reading, a weighbridge docket — ever replaces it.
+     */
+    billedWeightSource: { type: String, enum: [...BILLED_WEIGHT_SOURCES, null], default: null },
+    /**
+     * When a weighbridge docket reached this job (27 Nov) — so a hand load can
+     * be told apart from one still waiting for its truck to tip off, even when
+     * the docket gave it no share (no m²).
+     */
+    weighbridgeAt: { type: Date, default: null },
     bagCount: { type: Number, required: true, min: 0, default: 0 },
     /**
      * M4.3, Matt 07:37 — how many bags the driver actually found on site.
@@ -407,7 +429,7 @@ const jobSchema = new Schema(
     invoiceStatus: {
       type: String,
       required: true,
-      enum: ['not-invoiced', 'awaiting-po', 'invoiced', 'paid'],
+      enum: JOB_INVOICE_STATUSES,
       default: 'not-invoiced',
     },
     invoiceNumber: { type: Number, default: null, min: 1 },
@@ -530,7 +552,15 @@ const jobChargeSchema = new Schema(
   {
     /** REFERENCE → `jobs._id`. */
     jobId: { type: Schema.Types.ObjectId, required: true, ref: 'Job' },
-    code: { type: String, required: true, enum: CHARGE_CODES },
+    /**
+     * The charge TYPE — `additionalservices.code`, or a rate-card line's code.
+     *
+     * ⚠️ No longer an enum (27 Nov): the office adds its own types, whose codes
+     * the server makes (`custom-…`). The service layer checks a new charge's
+     * code is on the Settings list; this field only has to hold it.
+     */
+    code: { type: String, required: true, trim: true },
+    /** The wording AS RAISED — a type renamed later never rewrites it. */
     description: { type: String, required: true, trim: true },
     /** `quantity × unitRate = amount` — a gain over TransVirtual, which cannot
      *  render quantities. Matt wants "2 bags at $30 each, equalling $60". */
@@ -600,6 +630,11 @@ const jobChargeSchema = new Schema(
 jobChargeSchema.index({ jobId: 1, raisedAt: 1 }, { name: 'job_raised' });
 /** The approvals queue (M2.7) — every pending charge, across every job. */
 jobChargeSchema.index({ approvalState: 1, raisedAt: 1 }, { name: 'approval_queue' });
+/**
+ * By type (27 Nov): whether a type was ever charged — Settings reads it on
+ * every load to decide Delete or Switch off — and the contamination counts.
+ */
+jobChargeSchema.index({ code: 1, raisedAt: 1 }, { name: 'code_raised' });
 
 export const JobChargeModel = model('JobCharge', jobChargeSchema);
 

@@ -58,6 +58,8 @@ let jobFound = true;
 let editApplied = true;
 let urgencyApplied = true;
 let hasOpenRequest = false;
+/** Recovered kg this month, as the repository sums it. */
+let monthWeightKg = 4250;
 
 const ACCOUNT = {
   id: 'acc0000000000000000000a1',
@@ -121,7 +123,7 @@ vi.mock('../src/domains/portal/portal.repository.js', () => ({
         atRiskJobs: 1,
         completedThisMonth: 8,
         areaThisMonthM2: 6400,
-        weightThisMonthKg: 4250,
+        weightThisMonthKg: monthWeightKg,
         awaitingReadiness: 2,
         nextPickup: null,
       });
@@ -308,6 +310,7 @@ beforeEach(() => {
   editApplied = true;
   urgencyApplied = true;
   hasOpenRequest = false;
+  monthWeightKg = 4250;
   ACCOUNT.poPolicy = 'required-before-invoice';
   ACCOUNT.captureMode = 'area-and-weight';
   ACCOUNT.status = 'active';
@@ -874,6 +877,19 @@ describe('the dashboard (M5.7)', () => {
   });
 
   /*
+   * 30 Nov live check: one 795 kg pickup showed as 800 kg on the dashboard
+   * (0.8 t × 1000) beside a certificate that said 795 kg.
+   */
+  it('reports the exact kg beside the rounded tonnes', async () => {
+    monthWeightKg = 795;
+
+    const dashboard = await portalService.dashboard(ADMIN);
+
+    expect(dashboard.weightThisMonthKg).toBe(795);
+    expect(dashboard.tonnesThisMonth).toBe(0.8);
+  });
+
+  /*
    * ⚠️ Null on an m²-only account, not zero. A zero would read as "we recovered
    * nothing this month" to a customer who never buys weight capture (M2.3).
    */
@@ -883,6 +899,7 @@ describe('the dashboard (M5.7)', () => {
     const dashboard = await portalService.dashboard(ADMIN);
 
     expect(dashboard.tonnesThisMonth).toBeNull();
+    expect(dashboard.weightThisMonthKg).toBeNull();
     expect(dashboard.areaThisMonthM2).toBe(6400);
   });
 

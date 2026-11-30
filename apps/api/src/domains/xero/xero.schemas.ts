@@ -41,3 +41,12 @@ export const XeroCallbackQuerySchema = z
     state: value.state ?? null,
     error: value.error ?? null,
   }));
+
+/**
+ * `:accountId` on the customer-link routes (27 Nov). A transport shape, not
+ * part of the contract — the body and query the client sends are shared
+ * (`XeroContactLinkBodySchema`, `XeroContactSearchQuerySchema`).
+ */
+export const XeroAccountParamsSchema = z.object({
+  accountId: z.string().regex(/^[0-9a-fA-F]{24}$/, 'That is not a customer id'),
+});

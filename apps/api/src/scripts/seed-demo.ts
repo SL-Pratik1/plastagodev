@@ -3149,7 +3149,7 @@ async function seedInvoices(
     invoiceNumber += 1;
 
     job.doc.invoiceStatus =
-      status === 'paid' ? 'paid' : status === 'draft' ? 'not-invoiced' : 'invoiced';
+      status === 'paid' ? 'paid' : status === 'draft' ? 'waiting-approval' : 'invoiced';
     if (status !== 'draft') {
       job.invoiceNumber = number;
       job.doc.invoiceNumber = number;
@@ -3591,6 +3591,8 @@ async function seedCertificates(
 ): Promise<void> {
   const docs: Record<string, unknown>[] = [];
   let sequence = 1;
+  // The OLD prefix on purpose: these stand for certificates issued before
+  // "PG" was dropped (30 Nov), so a new one continues their count.
   const reference = (): string => {
     const value = `PG-CERT-${TODAY.slice(0, 4)}-${String(sequence).padStart(4, '0')}`;
     sequence += 1;

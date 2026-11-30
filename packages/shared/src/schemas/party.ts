@@ -6,6 +6,7 @@ import {
   ObjectIdSchema,
 } from './primitives.js';
 import { TermsSignatureSummarySchema } from './terms.js';
+import { XeroLinkStateSchema } from './xero.js';
 
 /**
  * The party model (M1.2): **Account ≠ Builder ≠ Site ≠ Contact.**
@@ -527,6 +528,12 @@ export const AccountListItemSchema = z
     status: AccountStatusSchema,
     openJobCount: z.number().int().nonnegative(),
     lastJobAt: IsoDateTimeSchema.nullable(),
+    /**
+     * Where the customer stands with Xero (27 Nov) — see `XeroLinkStateSchema`.
+     * Null for a customer-role caller: which Xero contact a builder is billed
+     * to is the office's business.
+     */
+    xeroLink: XeroLinkStateSchema.nullable(),
   })
   .meta({ id: 'AccountListItem' });
 

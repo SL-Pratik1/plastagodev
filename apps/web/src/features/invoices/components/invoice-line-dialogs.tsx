@@ -1,4 +1,4 @@
-import { CHARGE_CODES, type Invoice, type InvoiceChange, type InvoiceLine } from '@plastago/shared';
+import type { Invoice, InvoiceChange, InvoiceLine } from '@plastago/shared';
 import {
   Alert,
   Button,
@@ -231,10 +231,11 @@ export function AddInvoiceChargeDialog({
   const offered = (settings.data?.pricing.additionalServices ?? [])
     .filter(
       (service) =>
+        // Any type the office adds by hand and has switched on — its own included (27 Nov).
+        service.addable &&
         !service.systemGenerated &&
         !service.requiresApproval &&
-        !DRIVER_REPORTED.has(service.code) &&
-        (CHARGE_CODES as readonly string[]).includes(service.code),
+        !DRIVER_REPORTED.has(service.code),
     )
     .map((service) => ({ ...service, value: ownPrices.get(service.code) ?? service.value }));
   const chosen = offered.find((service) => service.code === code);

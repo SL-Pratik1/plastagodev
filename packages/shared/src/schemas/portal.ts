@@ -156,6 +156,12 @@ export const PortalDashboardSchema = z
     areaThisMonthM2: z.number().nonnegative(),
     /** Null on m²-only accounts — a zero would read as "nothing recovered". */
     tonnesThisMonth: z.number().nonnegative().nullable(),
+    /**
+     * The same, in exact kg — what the dashboard shows (30 Nov). The tonnes
+     * are rounded to 0.1 t, so 795 kg came back as 800 kg beside a
+     * certificate that said 795. Optional for a client that does not read it.
+     */
+    weightThisMonthKg: z.number().nonnegative().nullable().optional(),
     /** Null for a site supervisor (M1.5). */
     outstandingInvoiceCount: z.number().int().nonnegative().nullable(),
     outstandingInvoiceTotalIncGst: MoneySchema.nullable(),
@@ -200,6 +206,12 @@ export const PortalJobListItemSchema = z
     serviceLevel: ServiceLevelSchema,
     /** Null on a builder's job until the office reads it off the PO. */
     expectedAreaM2: z.number().nonnegative().nullable(),
+    /**
+     * Charged per kg (16 Nov) — the pickup shows the kg it was booked at, not
+     * an m² it usually lacks (30 Nov).
+     */
+    weightPriced: z.boolean().default(false),
+    expectedWeightKg: z.number().nonnegative().nullable().default(null),
     recoveredWeightKg: z.number().nonnegative().nullable(),
     bagCount: z.number().int().nonnegative(),
     /** What is being collected, by today's name — "Hook bin 10 m³" (6 Nov). */

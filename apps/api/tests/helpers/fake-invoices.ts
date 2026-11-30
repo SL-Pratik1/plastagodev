@@ -92,6 +92,15 @@ export function createFakeInvoiceRepository() {
         });
       },
 
+      /** 27 Nov — the Invoices page's two worklists. */
+      counts() {
+        const rows = [...invoices.values()];
+        return Promise.resolve({
+          waitingForApproval: rows.filter((invoice) => invoice.status === 'draft').length,
+          awaitingPo: rows.filter((invoice) => invoice.status === 'awaiting-po').length,
+        });
+      },
+
       findById(id: string, scope: InvoiceScope) {
         const invoice = invoices.get(id);
         // The scope, as the real query applies it: another account's invoice
@@ -341,6 +350,14 @@ export function createFakeInvoiceRepository() {
         return Promise.resolve(true);
       },
 
+      jobIdsOf(ids: readonly string[], scope: InvoiceScope) {
+        const jobIds = ids
+          .map((id) => invoices.get(id))
+          .filter((invoice) => invoice !== undefined)
+          .filter((invoice) => scope.accountId === null || invoice.accountId === scope.accountId)
+          .flatMap((invoice) => (invoice.jobId ? [invoice.jobId] : []));
+        return Promise.resolve([...new Set(jobIds)]);
+      },
       brandIdsOf(ids: readonly string[], scope: InvoiceScope) {
         const brandIds = ids
           .map((id) => invoices.get(id))

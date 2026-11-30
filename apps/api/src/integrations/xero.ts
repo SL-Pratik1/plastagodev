@@ -27,9 +27,11 @@ const log = logger.child({ module: 'xero' });
  *     provider is off rather than throwing something the caller must interpret.
  *
  * ── Why no `xero-node` SDK ────────────────────────────────────────────────
- * The same argument as `graph-mailer.ts`. PlastaGo makes six Xero calls in its
- * entire lifetime — token, refresh, connections, contact lookup, invoice
- * upsert, invoice read. The official SDK brings a generated client for the
+ * The same argument as `graph-mailer.ts`. PlastaGo makes a handful of Xero
+ * calls in its entire lifetime — token, refresh, connections, contact search
+ * and lookup, invoice upsert, invoice read. It never creates a contact: the
+ * office links each customer to one that already exists (27 Nov). The
+ * official SDK brings a generated client for the
  * whole accounting API, its own token store that would compete with ours for
  * ownership of the refresh cycle, and a major-version treadmill. Six `fetch`
  * calls are smaller than the adapter that would hide them.
@@ -117,6 +119,18 @@ export interface XeroTenant {
 export interface XeroContactRef {
   contactId: string;
   name: string;
+  /** `ACTIVE`, `ARCHIVED` or `GDPRREQUEST` (erased). Missing is read as active. */
+  status: string;
+  /** Set on a contact Xero archived because it was merged into another. */
+  mergedToContactId: string | null;
+}
+
+/** One row of the link picker (27 Nov). */
+export interface XeroContactSummary {
+  contactId: string;
+  name: string;
+  email: string | null;
+  accountNumber: string | null;
 }
 
 /** One invoice as Xero reports it back. Every field is a CLAIM. */
@@ -243,45 +257,84 @@ export const xeroClient = {
     const where = `Name=="${name.replace(/"/g, '\\"')}"`;
     const url = `${API_BASE}/Contacts?where=${encodeURIComponent(where)}`;
 
-    const result = await call<{ Contacts?: { ContactID: string; Name: string }[] }>(url, {
-      accessToken,
-      tenantId,
-    });
+    const result = await call<{ Contacts?: RawContact[] }>(url, { accessToken, tenantId });
 
     if (!result.ok) return result;
 
     const found = result.value.Contacts?.[0];
 
-    return { ok: true, value: found ? { contactId: found.ContactID, name: found.Name } : null };
+    return { ok: true, value: found ? toContactRef(found) : null };
   },
 
-  /** Creates a contact. Only called when `findContact` returned null. */
-  async createContact(
+  /**
+   * One contact by its ContactID — what every push to a LINKED customer reads
+   * first, so an archived or merged contact is caught before an invoice goes
+   * to it. Null when Xero has no such contact (404).
+   */
+  async getContact(
     accessToken: string,
     tenantId: string,
-    input: { name: string; email: string | null },
-  ): Promise<XeroResult<XeroContactRef>> {
-    const result = await call<{ Contacts?: { ContactID: string; Name: string }[] }>(
-      `${API_BASE}/Contacts`,
-      {
-        accessToken,
-        tenantId,
-        method: 'POST',
-        body: {
-          Contacts: [{ Name: input.name, ...(input.email ? { EmailAddress: input.email } : {}) }],
-        },
-      },
+    contactId: string,
+  ): Promise<XeroResult<XeroContactRef | null>> {
+    const result = await call<{ Contacts?: RawContact[] }>(
+      `${API_BASE}/Contacts/${encodeURIComponent(contactId)}`,
+      { accessToken, tenantId },
     );
+
+    if (!result.ok) return result.status === 404 ? { ok: true, value: null } : result;
+
+    const found = result.value.Contacts?.[0];
+
+    return { ok: true, value: found ? toContactRef(found) : null };
+  },
+
+  /**
+   * The link picker's list (27 Nov): active contacts, A to Z, one page at a
+   * time. `searchTerm` is Xero's own case-insensitive search across the name,
+   * first/last name, contact and company numbers, and email address.
+   *
+   * Archived contacts are left out by Xero unless asked for, and a contact in
+   * any other state (an erased one) is dropped here: neither can take an invoice.
+   */
+  async searchContacts(
+    accessToken: string,
+    tenantId: string,
+    input: { search: string; page: number; pageSize: number },
+  ): Promise<XeroResult<{ contacts: XeroContactSummary[]; hasMore: boolean }>> {
+    const params = new URLSearchParams({
+      page: String(input.page),
+      pageSize: String(input.pageSize),
+      order: 'Name ASC',
+    });
+    if (input.search) params.set('searchTerm', input.search);
+
+    const result = await call<{
+      Contacts?: RawContact[];
+      pagination?: { page?: number; pageCount?: number };
+    }>(`${API_BASE}/Contacts?${params.toString()}`, { accessToken, tenantId });
 
     if (!result.ok) return result;
 
-    const created = result.value.Contacts?.[0];
+    const raw = result.value.Contacts ?? [];
+    const pageCount = result.value.pagination?.pageCount;
 
-    if (!created) {
-      return { ok: false, status: 502, detail: 'Xero accepted the contact but returned nothing' };
-    }
-
-    return { ok: true, value: { contactId: created.ContactID, name: created.Name } };
+    return {
+      ok: true,
+      value: {
+        contacts: raw
+          .filter((contact) => (contact.ContactStatus ?? 'ACTIVE') === 'ACTIVE')
+          .map((contact) => ({
+            contactId: contact.ContactID.toLowerCase(),
+            name: contact.Name,
+            email: contact.EmailAddress?.trim() || null,
+            accountNumber: contact.AccountNumber?.trim() || null,
+          })),
+        // Xero's own page count when it sends one; otherwise a full page means
+        // there may be another.
+        hasMore:
+          typeof pageCount === 'number' ? input.page < pageCount : raw.length >= input.pageSize,
+      },
+    };
   },
 
   /**
@@ -393,6 +446,24 @@ function buildInvoiceBody(payload: XeroInvoicePayload): Record<string, unknown> 
       ...(line.accountCode ? { AccountCode: line.accountCode } : {}),
       ...(line.itemCode ? { ItemCode: line.itemCode } : {}),
     })),
+  };
+}
+
+interface RawContact {
+  ContactID: string;
+  Name: string;
+  ContactStatus?: string;
+  MergedToContactID?: string;
+  EmailAddress?: string;
+  AccountNumber?: string;
+}
+
+function toContactRef(raw: RawContact): XeroContactRef {
+  return {
+    contactId: raw.ContactID.toLowerCase(),
+    name: raw.Name,
+    status: raw.ContactStatus ?? 'ACTIVE',
+    mergedToContactId: raw.MergedToContactID?.toLowerCase() ?? null,
   };
 }
 

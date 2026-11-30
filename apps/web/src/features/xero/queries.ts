@@ -1,4 +1,4 @@
-import type { XeroInvoiceStatus } from '@plastago/shared';
+import type { XeroCustomerLink, XeroInvoiceStatus } from '@plastago/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { queryKeys } from '@/lib/query-keys';
 import { useServices } from '@/services/services-context';
@@ -83,5 +83,91 @@ export function useDisconnectXero() {
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.xero.all });
     },
+  });
+}
+
+/* ── Customer ↔ Xero contact (27 Nov) ────────────────────────────────────── */
+
+/**
+ * One customer's link — the customer card and the invoice page.
+ *
+ * Cheap: the API answers from PlastaGo alone, never from Xero. Refetched on
+ * focus, because the usual reason to come back to this tab is having just
+ * archived or merged a contact in Xero in another one.
+ */
+export function useXeroContactLink(accountId: string | undefined, enabled = true) {
+  const { xero } = useServices();
+
+  return useQuery({
+    queryKey: queryKeys.xero.contactLink(accountId ?? ''),
+    queryFn: () => xero.contactLink(accountId ?? ''),
+    enabled: enabled && Boolean(accountId),
+    refetchOnWindowFocus: true,
+  });
+}
+
+/**
+ * The link picker's list. Each search text and page is its own cache entry,
+ * so paging back is instant; `placeholderData` keeps the previous list on
+ * screen while the next one loads, rather than flashing an empty state.
+ */
+export function useXeroContactSearch(search: string, page: number, enabled: boolean) {
+  const { xero } = useServices();
+
+  return useQuery({
+    queryKey: queryKeys.xero.contacts(search, page),
+    queryFn: () => xero.searchContacts({ search, page }),
+    enabled,
+    staleTime: 30_000,
+    retry: false,
+    placeholderData: (previous) => previous,
+  });
+}
+
+/** The Customers banner. */
+export function useXeroLinkSummary() {
+  const { xero } = useServices();
+
+  return useQuery({
+    queryKey: queryKeys.xero.linkSummary(),
+    queryFn: () => xero.linkSummary(),
+    refetchOnWindowFocus: true,
+  });
+}
+
+/**
+ * After a link changes, everything that shows one is stale: this customer's
+ * card, the banner's counts, the picker's "Also linked to" notes, and the
+ * Customers grid's Xero column.
+ */
+async function afterLinkChange(
+  queryClient: ReturnType<typeof useQueryClient>,
+  link: XeroCustomerLink,
+): Promise<void> {
+  queryClient.setQueryData(queryKeys.xero.contactLink(link.accountId), link);
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: queryKeys.xero.linkSummary() }),
+    queryClient.invalidateQueries({ queryKey: [...queryKeys.xero.all, 'contacts'] }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.customers.all }),
+  ]);
+}
+
+export function useLinkXeroContact(accountId: string) {
+  const { xero } = useServices();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (contactId: string) => xero.linkContact(accountId, contactId),
+    onSuccess: (link) => afterLinkChange(queryClient, link),
+  });
+}
+
+export function useUnlinkXeroContact(accountId: string) {
+  const { xero } = useServices();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: () => xero.unlinkContact(accountId),
+    onSuccess: (link) => afterLinkChange(queryClient, link),
   });
 }

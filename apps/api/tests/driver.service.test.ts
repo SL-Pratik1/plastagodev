@@ -143,6 +143,9 @@ vi.mock('../src/domains/accounts/account.repository.js', () => ({
 /** Runs the service asked to check for completion, and arrivals it cleared. */
 const closedRuns: string[] = [];
 const clearedArrivals: Array<{ jobId: string; actor: string; from: string }> = [];
+/** 27 Nov — the billed kg settled at completion, and dockets handed to billing. */
+const settledKg: string[] = [];
+const billedDockets: Array<{ jobIds: string[]; perKg: string[] }> = [];
 
 vi.mock('../src/domains/dispatch/run.repository.js', () => ({
   runRepository: {
@@ -158,6 +161,20 @@ vi.mock('../src/domains/jobs/job.service.js', () => ({
   jobService: {
     clearArrival: (jobId: string, actor: { name: string }, from: string) => {
       clearedArrivals.push({ jobId, actor: actor.name, from });
+      return Promise.resolve();
+    },
+    // What the billed kg becomes is `jobs.billed-weight` — here only that it is asked.
+    settleBilledWeight: (jobId: string) => {
+      settledKg.push(jobId);
+      return Promise.resolve();
+    },
+    billFromTipOff: (input: {
+      stops: ReadonlyArray<{ jobId: string; chargedPerKg?: boolean }>;
+    }) => {
+      billedDockets.push({
+        jobIds: input.stops.map((stop) => stop.jobId),
+        perKg: input.stops.filter((stop) => stop.chargedPerKg === true).map((stop) => stop.jobId),
+      });
       return Promise.resolve();
     },
   },
@@ -432,6 +449,18 @@ describe('completing a job', () => {
     expect(invoicedOnCompletion).toEqual([stop.id]);
   });
 
+  /* 27 Nov — a per-kg job's billed kg (crane, else booked) is settled first. */
+  it('settles the billed kg before the invoice is raised', async () => {
+    settledKg.length = 0;
+    invoicedOnCompletion.length = 0;
+    const stop = driver.addStop({ jobNumber: 61309, chargedPerKg: true });
+
+    await driverService.complete(stop.id, { ...envelope(), note: '' }, CALLER);
+
+    expect(settledKg).toEqual([stop.id]);
+    expect(invoicedOnCompletion).toEqual([stop.id]);
+  });
+
   /*
    * M4.8b — checked at COMPLETION, never at arrival. Matt was explicit
    * (1:07:26) that the assessment must not gate access to the job; the driver
@@ -583,6 +612,172 @@ describe('weights (M4.3)', () => {
         CALLER,
       ),
     ).rejects.toMatchObject({ status: 422 });
+  });
+});
+
+/*
+ * Matt, 27 Nov: a job charged per kg is billed on what the driver weighs. A
+ * bagged one is weighed on the crane scale, so those readings must be there;
+ * a hand load cannot be weighed and stays on its booked kg until the tip-off.
+ */
+describe('a job charged per kg (27 Nov)', () => {
+  it('saves the crane readings — the kg the customer is billed on', async () => {
+    const stop = driver.addStop({ jobNumber: 62701, chargedPerKg: true });
+
+    await driverService.captureWeights(
+      stop.id,
+      { ...envelope(), bagCount: 2, loadType: 'bagged', bagWeights: [110, 95], craneScaleKg: null },
+      CALLER,
+    );
+
+    expect(driver.stop(stop.id)).toMatchObject({
+      recoveredWeightKg: 205,
+      recoveredWeightBasis: 'actual',
+      bagWeights: [110, 95],
+    });
+  });
+
+  it('refuses a bagged pickup with no bags counted', async () => {
+    const stop = driver.addStop({ jobNumber: 62702, chargedPerKg: true });
+
+    await expect(
+      driverService.captureWeights(
+        stop.id,
+        { ...envelope(), bagCount: 0, loadType: 'bagged', bagWeights: [], craneScaleKg: null },
+        CALLER,
+      ),
+    ).rejects.toMatchObject({
+      status: 422,
+      issues: [expect.objectContaining({ path: 'bagCount' })],
+    });
+    expect(driver.stop(stop.id)?.weightsRecordedAt).toBeNull();
+  });
+
+  it('refuses bags that were counted but not weighed', async () => {
+    const stop = driver.addStop({ jobNumber: 62703, chargedPerKg: true });
+
+    await expect(
+      driverService.captureWeights(
+        stop.id,
+        { ...envelope(), bagCount: 3, loadType: 'bagged', bagWeights: [], craneScaleKg: null },
+        CALLER,
+      ),
+    ).rejects.toMatchObject({
+      status: 422,
+      issues: [expect.objectContaining({ path: 'bagWeights' })],
+    });
+  });
+
+  /* A phone that sends a total and no breakdown — the older client shape. */
+  it('refuses the older total-only shape when the total is missing', async () => {
+    const stop = driver.addStop({ jobNumber: 62704, chargedPerKg: true });
+
+    await expect(
+      driverService.captureWeights(
+        stop.id,
+        { ...envelope(), bagCount: 2, loadType: 'bagged', craneScaleKg: null },
+        CALLER,
+      ),
+    ).rejects.toMatchObject({
+      status: 422,
+      issues: [expect.objectContaining({ path: 'bagWeights' })],
+    });
+  });
+
+  it('accepts the older total-only shape when the total is there', async () => {
+    const stop = driver.addStop({ jobNumber: 62705, chargedPerKg: true });
+
+    await driverService.captureWeights(
+      stop.id,
+      { ...envelope(), bagCount: 2, loadType: 'bagged', craneScaleKg: 240 },
+      CALLER,
+    );
+
+    expect(driver.stop(stop.id)?.recoveredWeightKg).toBe(240);
+  });
+
+  it('lets a hand load through with no weight — it keeps its booked kg', async () => {
+    const stop = driver.addStop({ jobNumber: 62706, chargedPerKg: true });
+
+    await driverService.captureWeights(
+      stop.id,
+      { ...envelope(), bagCount: 0, loadType: 'hand-load', bagWeights: [], craneScaleKg: null },
+      CALLER,
+    );
+
+    expect(driver.stop(stop.id)).toMatchObject({
+      loadType: 'hand-load',
+      recoveredWeightKg: null,
+    });
+    expect(driver.stop(stop.id)?.weightsRecordedAt).not.toBeNull();
+  });
+
+  it('leaves a job not charged per kg as it was — no bags, no weight, no refusal', async () => {
+    const stop = driver.addStop({ jobNumber: 62707, capturesWeight: false });
+
+    await driverService.captureWeights(
+      stop.id,
+      { ...envelope(), bagCount: 2, loadType: 'bagged', bagWeights: [], craneScaleKg: null },
+      CALLER,
+    );
+
+    expect(driver.stop(stop.id)?.recoveredWeightKg).toBeNull();
+  });
+
+  it('tells the phone the job is charged per kg', async () => {
+    const stop = driver.addStop({ jobNumber: 62708, chargedPerKg: true });
+
+    expect((await driverService.job(stop.id, CALLER)).chargedPerKg).toBe(true);
+  });
+
+  /*
+   * 30 Nov — the weights screen said "Booked for this job: m² not given" on a
+   * per-kg job, right above "billed on the kg booked for this job".
+   */
+  it('tells the phone the kg the job was booked at', async () => {
+    const stop = driver.addStop({ jobNumber: 62709, chargedPerKg: true, expectedAreaM2: null, expectedWeightKg: 300 });
+
+    expect(await driverService.job(stop.id, CALLER)).toMatchObject({ chargedPerKg: true, expectedWeightKg: 300 });
+  });
+
+  it('sends null, not a missing field, when no kg was booked', async () => {
+    const stop = driver.addStop({ jobNumber: 62710 });
+
+    const job = await driverService.job(stop.id, CALLER);
+    expect(job).toHaveProperty('expectedWeightKg', null);
+  });
+
+  /*
+   * A job alone on the truck is weighed at the weighbridge (16 Nov) and saved as
+   * actual — but nothing was lifted. Echoed as a crane reading, the phone would
+   * show it as one, and offer it as a bag weight.
+   */
+  it('never shows a whole-load weighbridge figure as a crane reading', async () => {
+    const stop = driver.addStop({
+      jobNumber: 62709,
+      recoveredWeightKg: 3600,
+      recoveredWeightBasis: 'actual',
+      weighingMethod: 'weighbridge',
+    });
+
+    const job = await driverService.job(stop.id, CALLER);
+    expect(job.craneScaleKg).toBeNull();
+    expect(job.bagWeights).toEqual([]);
+  });
+
+  it('still shows a crane reading saved before the weighing method existed', async () => {
+    const stop = driver.addStop({
+      jobNumber: 62710,
+      loadType: 'bagged',
+      recoveredWeightKg: 640,
+      recoveredWeightBasis: 'actual',
+      weighingMethod: null,
+      bagWeights: [320, 320],
+    });
+
+    const job = await driverService.job(stop.id, CALLER);
+    expect(job.craneScaleKg).toBe(640);
+    expect(job.bagWeights).toEqual([320, 320]);
   });
 });
 
@@ -1642,6 +1837,27 @@ describe('tip-off (M4.4)', () => {
     expect(driver.imputed.map((line) => line.imputedKg).sort((a, b) => a - b)).toEqual([
       1000, 2000,
     ]);
+  });
+
+  /* 27 Nov — the docket's figures go to billing, with which stops are per kg. */
+  it('hands the docket to billing, saying which jobs are charged per kg', async () => {
+    billedDockets.length = 0;
+    const perKg = driver.addStop({ jobNumber: 61303, expectedAreaM2: 400, status: 'completed', chargedPerKg: true });
+    const perM2 = driver.addStop({ jobNumber: 61304, expectedAreaM2: 600, status: 'completed' });
+
+    await driverService.recordTipOff(
+      {
+        ...envelope(),
+        runId: 'run1',
+        date: '2026-09-10',
+        totalKg: 1000,
+        docketReference: 'WB-8830',
+        docketPhotoId: null,
+      },
+      CALLER,
+    );
+
+    expect(billedDockets).toEqual([{ jobIds: [perKg.id, perM2.id], perKg: [perKg.id] }]);
   });
 
   /*

@@ -61,6 +61,7 @@ export interface ListInvoicesQuery {
   brandId?: BrandId | undefined;
   xeroState?: XeroSyncState | undefined;
   issuedWindow?: string | undefined;
+  payment?: string | undefined;
 }
 
 /**
@@ -178,10 +179,10 @@ interface InvoiceFilter {
   brandId?: mongoose.Types.ObjectId;
   xeroState?: XeroSyncState;
   jobId?: mongoose.Types.ObjectId;
-  issuedOn?: { $gte?: string; $lte?: string };
+  issuedOn?: { $gte?: string; $lte?: string } | null;
   poNumber?: { $nin: Array<string | null> };
-  $text?: { $search: string };
   $or?: Array<Record<string, unknown>>;
+  $and?: Array<Record<string, unknown>>;
 }
 
 export const invoiceRepository = {
@@ -295,16 +296,12 @@ export const invoiceRepository = {
      * invoice list ordered by anything else reads as stale. Mongo's natural
      * order is not an order anyone can predict.
      */
-    const sort: Record<string, 1 | -1 | { $meta: 'textScore' }> = sortField
+    const sort: Record<string, 1 | -1> = sortField
       ? { [sortField]: direction }
-      : query.q
-        ? { score: { $meta: 'textScore' } }
-        : { invoiceNumber: -1 };
-
-    const projection = query.q && !sortField ? { score: { $meta: 'textScore' } } : {};
+      : { invoiceNumber: -1 };
 
     const [rows, total] = await Promise.all([
-      InvoiceModel.find(filter, projection)
+      InvoiceModel.find(filter)
         .sort(sort)
         .skip((query.page - 1) * query.pageSize)
         .limit(query.pageSize)
@@ -402,6 +399,8 @@ export const invoiceRepository = {
       // Not sent: with neither the customer nor Xero (16 Nov). The service hides it from customers.
       editable: UNSENT_STATUSES.includes(row.status) && !row.xeroInvoiceId,
       changes: [],
+      // Read off the job by the service, for the office only (27 Nov).
+      weightBilling: null,
       templateName: row.templateName,
       // Coalesced for the reason on the raw shape above: absent means "no PDF
       // yet", which the contract expresses as null.
@@ -624,6 +623,19 @@ export const invoiceRepository = {
       InvoiceModel.deleteOne({ _id }),
       InvoiceLineModel.deleteMany({ invoiceId: _id }),
     ]);
+  },
+
+  /**
+   * The Invoices page's two worklists, counted (27 Nov). Office only — no
+   * scope argument, because a customer never reaches the office list.
+   * Both are served by the `status_issued` index.
+   */
+  async counts(): Promise<{ waitingForApproval: number; awaitingPo: number }> {
+    const [waitingForApproval, awaitingPo] = await Promise.all([
+      InvoiceModel.countDocuments({ status: 'draft' }),
+      InvoiceModel.countDocuments({ status: 'awaiting-po' }),
+    ]);
+    return { waitingForApproval, awaitingPo };
   },
 
   /**
@@ -965,6 +977,21 @@ export const invoiceRepository = {
     return brandIds.map((id) => id.toString());
   },
 
+  /** The jobs a set of invoices bill — whose grid badge a bulk action moves. */
+  async jobIdsOf(ids: readonly string[], scope: InvoiceScope): Promise<string[]> {
+    const objectIds = ids
+      .filter((id) => mongoose.isValidObjectId(id))
+      .map((id) => new mongoose.Types.ObjectId(id));
+
+    if (objectIds.length === 0) return [];
+
+    const filter: InvoiceFilter = { _id: { $in: objectIds } };
+    applyScope(filter, scope);
+
+    const jobIds = await InvoiceModel.distinct('jobId', filter);
+    return jobIds.flatMap((id) => (id ? [String(id)] : []));
+  },
+
   async existingIds(ids: readonly string[], scope: InvoiceScope): Promise<string[]> {
     const objectIds = ids
       .filter((id) => mongoose.isValidObjectId(id))
@@ -1023,8 +1050,15 @@ function applyScope(filter: InvoiceFilter, scope: InvoiceScope): void {
 
 function buildFilter(query: ListInvoicesQuery, scope: InvoiceScope): InvoiceFilter {
   const filter: InvoiceFilter = {};
+  // Clauses that each need an `$or` of their own, so they cannot share one.
+  const all: Array<Record<string, unknown>> = [];
 
-  if (query.q) filter.$text = { $search: query.q };
+  const search = searchClause(query.q);
+  if (search) all.push(search);
+
+  const payment = paymentClause(query.payment);
+  if (payment) all.push(payment);
+
   if (query.status) filter.status = query.status;
   if (query.kind) filter.kind = query.kind;
   if (query.brandId) filter.brandId = new mongoose.Types.ObjectId(query.brandId);
@@ -1034,13 +1068,64 @@ function buildFilter(query: ListInvoicesQuery, scope: InvoiceScope): InvoiceFilt
     filter.accountId = new mongoose.Types.ObjectId(query.account);
   }
 
-  if (query.issuedWindow) {
+  if (query.issuedWindow === 'unissued') {
+    filter.issuedOn = null;
+  } else if (query.issuedWindow) {
     const window = resolveWindow(query.issuedWindow);
     if (window) filter.issuedOn = window;
   }
 
+  if (all.length > 0) filter.$and = all;
+
   applyScope(filter, scope);
   return filter;
+}
+
+/**
+ * The search box (30 Nov): an invoice number, a PO, or part of a customer's
+ * name — the portal's rule (`portal.repository.ts`), so the office and the
+ * customer find the same invoice by the same thing.
+ *
+ * The number is read from the digits, so "PGE-104103" (with the brand prefix,
+ * as printed) and "104103" both find it. It used to be a `$text` search over
+ * the name and PO only — no number at all, and only whole words.
+ */
+function searchClause(q: string | undefined): Record<string, unknown> | null {
+  const term = q?.trim();
+  if (!term) return null;
+
+  const like = { $regex: escapeRegex(term), $options: 'i' };
+  const digits = Number(term.replace(/\D/g, ''));
+
+  return {
+    $or: [
+      { accountName: like },
+      { poNumber: like },
+      ...(Number.isSafeInteger(digits) && digits > 0 ? [{ invoiceNumber: digits }] : []),
+    ],
+  };
+}
+
+/** The "Payment" filter as a clause — see `INVOICE_PAYMENT_FILTERS`. */
+function paymentClause(payment: string | undefined): Record<string, unknown> | null {
+  switch (payment) {
+    case 'outstanding':
+      return { status: { $in: ['sent', 'overdue'] } };
+    case 'overdue':
+      // The dashboard tile's rule: marked overdue, or sent and past its due date.
+      return { $or: [{ status: 'overdue' }, { status: 'sent', dueOn: { $lt: today() } }] };
+    case 'paid':
+      return { status: 'paid' };
+    case 'unknown':
+      return { status: 'unknown' };
+    default:
+      return null;
+  }
+}
+
+/** A typed search reaches Mongo as text, never as a pattern — "(" would be an invalid one. */
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function today(): string {
@@ -1058,6 +1143,9 @@ function resolveWindow(window: string): { $gte?: string; $lte?: string } | null 
   switch (window) {
     case 'today':
       return { $gte: today(), $lte: today() };
+    case 'this-month':
+      // From the 1st of the month in Sydney — issue dates are Sydney dates.
+      return { $gte: `${today().slice(0, 7)}-01`, $lte: today() };
     case 'last-7':
       return { $gte: shiftDays(-7), $lte: today() };
     case 'last-30':

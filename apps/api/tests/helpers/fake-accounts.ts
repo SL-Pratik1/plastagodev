@@ -65,6 +65,7 @@ function listItemOf(id: string, code: string, accountType: AccountType): Account
     status: 'active',
     openJobCount: 0,
     lastJobAt: null,
+    xeroLink: 'not-linked',
   };
 }
 

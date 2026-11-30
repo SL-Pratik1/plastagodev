@@ -6,6 +6,7 @@ import {
   PageQuerySchema,
   PO_POLICIES,
   RateCardIdSchema,
+  XERO_LINK_STATES,
 } from '@plastago/shared';
 import * as z from 'zod';
 
@@ -39,6 +40,8 @@ export const ListAccountsQuerySchema = PageQuerySchema.extend({
   rateCardId: RateCardIdSchema.optional(),
   poPolicy: z.enum(PO_POLICIES).optional(),
   captureMode: z.enum(CAPTURE_MODES).optional(),
+  /** 27 Nov — linked, not linked, or needs relinking to a Xero contact. */
+  xeroLink: z.enum(XERO_LINK_STATES).optional(),
   // The `onboarding` facet went with the terms feature — it filtered on whether
   // an account had accepted, which is no longer a state an account can be in.
 }).meta({ id: 'ListAccountsQuery' });

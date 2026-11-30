@@ -390,8 +390,16 @@ function RowCard<TRow>({
           ))}
         </div>
 
+        {/*
+          May shrink to the card's width, so its own items wrap. It was
+          `shrink-0`, which held it at the width of every item in one line: a
+          row with a date, a weight, a badge and a button (portal
+          Certificates, 26 Nov QA) ran past a 390 px phone and the card
+          clipped the Download button. Beside a short primary it still sits on
+          the same line — the outer row wraps before anything shrinks.
+        */}
         {secondary.length > 0 && (
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
             {secondary.map((column) => (
               <div key={column.id}>{column.cell(row)}</div>
             ))}

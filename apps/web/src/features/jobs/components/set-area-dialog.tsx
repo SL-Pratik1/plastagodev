@@ -1,6 +1,7 @@
 import { hasAtMostTwoDecimals } from '@plastago/shared';
 import { Button, Dialog, Field, Input, useToast } from '@plastago/ui';
 import { useState } from 'react';
+import { describeRaisedInvoices } from '@/features/invoices/auto-invoice-message';
 import { describeError } from '@/lib/error-message';
 import { formatInvoiceNumber, formatMoney } from '@/lib/format';
 import { isServiceError } from '@/services/service-error';
@@ -55,11 +56,14 @@ export function SetAreaDialog({
 
     try {
       const result = await setArea.mutateAsync({ id: job.id, expectedAreaM2: Number(raw) });
-      const invoiced = result.invoiced.map((number) => formatInvoiceNumber(number, invoicePrefix));
+      // 27 Nov — sent, waiting for approval, or waiting for a PO: said as it is.
+      const raised = describeRaisedInvoices(result, (number) =>
+        formatInvoiceNumber(number, invoicePrefix),
+      );
       toast.success(
         `m² set on job #${String(job.jobNumber)}`,
-        invoiced.length > 0
-          ? `Priced at ${formatMoney(result.totalExGst)} ex GST. Invoice ${invoiced.join(', ')} was raised and emailed.`
+        raised !== ''
+          ? `Priced at ${formatMoney(result.totalExGst)} ex GST. ${raised}`
           : result.held.length > 0
             ? `Priced at ${formatMoney(result.totalExGst)} ex GST. Still not invoiced — missing ${result.held.join(', ')}.`
             : `Priced at ${formatMoney(result.totalExGst)} ex GST.`,

@@ -1,9 +1,11 @@
 import type {
+  AdditionalServiceActiveSchema,
   AdditionalServiceCreateSchema,
   InvoiceTemplateWriteSchema,
   AdditionalServiceUpdateSchema,
   DriverListWriteSchema,
   InvoicingSettingsSchema,
+  InvoiceSendingSettingSchema,
   LogoUploadRequestSchema,
   RateCardCreateSchema,
   RateCardServicePricesWriteSchema,
@@ -51,6 +53,14 @@ export const settingsController = {
   ): Promise<void> => {
     const saved = await settingsService.saveInvoicing(req.validated.body, callerOf(req));
     res.json(saved);
+  },
+
+  /** 27 Nov — hold invoices for approval, or send them on completion. */
+  setInvoiceSending: async (
+    req: ValidatedRequest<{ body: typeof InvoiceSendingSettingSchema }>,
+    res: Response,
+  ): Promise<void> => {
+    res.json(await settingsService.setInvoiceSending(req.validated.body, callerOf(req)));
   },
 
   /* ── The certificate signature (M9.5) ─────────────────────────────────── */
@@ -323,6 +333,21 @@ export const settingsController = {
     res: Response,
   ): Promise<void> => {
     const updated = await settingsService.updateAdditionalService(
+      req.validated.params.code,
+      req.validated.body,
+      callerOf(req),
+    );
+    res.json(updated);
+  },
+
+  setAdditionalServiceActive: async (
+    req: ValidatedRequest<{
+      params: typeof ServiceCodeParamsSchema;
+      body: typeof AdditionalServiceActiveSchema;
+    }>,
+    res: Response,
+  ): Promise<void> => {
+    const updated = await settingsService.setAdditionalServiceActive(
       req.validated.params.code,
       req.validated.body,
       callerOf(req),

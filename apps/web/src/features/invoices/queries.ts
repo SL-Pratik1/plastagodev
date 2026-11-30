@@ -13,6 +13,21 @@ export function useInvoiceList(query: ListQuery) {
   });
 }
 
+/**
+ * The Invoices page's tab badges (27 Nov): waiting for approval, and awaiting a
+ * PO. Refetched on an interval as well as after every invoice write, like the
+ * queue badges — invoices arrive when a driver completes a job somewhere else.
+ */
+export function useInvoiceCounts() {
+  const { invoices } = useServices();
+  return useQuery({
+    queryKey: queryKeys.invoices.counts(),
+    queryFn: () => invoices.counts(),
+    refetchInterval: 60_000,
+    staleTime: 15_000,
+  });
+}
+
 export function useInvoice(id: string | undefined) {
   const { invoices } = useServices();
   return useQuery({

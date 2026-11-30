@@ -1,7 +1,9 @@
 import {
   JobAreaUpdateSchema,
   JobWeightUpdateSchema,
+  JobChargeChangeSchema,
   JobChargeDraftSchema,
+  JobChargeRemoveSchema,
   JobCommentDraftSchema,
   JobDraftSchema,
   JobQuantityUpdateSchema,
@@ -194,4 +196,26 @@ jobRouter.post(
   '/:id/charges',
   validate({ params: JobIdParamsSchema, body: JobChargeDraftSchema }),
   asyncHandler(jobController.addCharge),
+);
+
+/**
+ * Change or take off a charge on the job card (Matt, 27 Nov — the go-live
+ * blocker: "you can add a charge, but you can't remove it"). The roles that
+ * see prices; the service holds the rest of the rule — never a charge on a
+ * sent invoice, never a rate-card line, never a driver's charge still in
+ * Approvals — and brings an unsent invoice along with it.
+ */
+jobRouter.patch(
+  '/:id/charges/:chargeId',
+  requireRole('super-admin', 'operations', 'office-staff'),
+  validate({ params: JobChargeParamsSchema, body: JobChargeChangeSchema }),
+  asyncHandler(jobController.changeCharge),
+);
+
+/** POST, not DELETE: it carries the reason in its body. */
+jobRouter.post(
+  '/:id/charges/:chargeId/remove',
+  requireRole('super-admin', 'operations', 'office-staff'),
+  validate({ params: JobChargeParamsSchema, body: JobChargeRemoveSchema }),
+  asyncHandler(jobController.removeCharge),
 );

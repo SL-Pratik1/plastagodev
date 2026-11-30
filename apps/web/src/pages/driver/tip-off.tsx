@@ -119,6 +119,8 @@ export function DriverTipOffPage() {
   const sharing =
     preview.data?.lines.filter((line) => line.measuredKg === null && line.imputedKg !== null)
       .length ?? 0;
+  // One job alone on the truck: the weighbridge weighed it, nothing is split.
+  const wholeLoad = preview.data?.lines.some((line) => line.wholeLoad === true) ?? false;
 
   const alreadyDone = runs.length > 0 && outstanding.length === 0;
 
@@ -418,10 +420,12 @@ export function DriverTipOffPage() {
                     warning that one of them was left out.
                   */}
                   <dt className="text-muted-foreground">
-                    Shared across {sharing} job{sharing === 1 ? '' : 's'}, by size
+                    {wholeLoad
+                      ? 'All of it goes to the one job on the truck'
+                      : `Shared across ${String(sharing)} job${sharing === 1 ? '' : 's'}, by size`}
                   </dt>
                   <dd className="font-display text-base font-semibold tabular-nums">
-                    {preview.data.handLoadJobCount === 0
+                    {wholeLoad || preview.data.handLoadJobCount === 0
                       ? '—'
                       : `${preview.data.handLoadAreaM2.toLocaleString('en-AU')} m² total`}
                   </dd>
@@ -486,19 +490,34 @@ export function DriverTipOffPage() {
                              * number: "actual" where the driver weighed it,
                              * "estimated" where it came out of this split.
                              */}
+                            {/*
+                             * A job alone on the truck is weighed by the
+                             * weighbridge itself (`wholeLoad`) and is saved as
+                             * Weighbridge, so it is "actual", not a share.
+                             */}
+                            {/*
+                             * Charged per kg with no m² (27 Nov): no share, and
+                             * not a problem — it keeps the kg it was booked at.
+                             */}
                             <span className="block text-xs">
-                              {line.measuredKg !== null
+                              {line.measuredKg !== null || line.wholeLoad === true
                                 ? 'Actual'
-                                : line.imputedKg === null
-                                  ? 'None'
-                                  : 'Estimated'}
+                                : line.keepsBookedKg === true
+                                  ? 'Booked kg'
+                                  : line.imputedKg === null
+                                    ? 'None'
+                                    : 'Estimated'}
                             </span>
                             <span className="block text-[11px] text-muted-foreground">
                               {line.measuredKg !== null
                                 ? 'Crane scale'
-                                : line.shareOfRemainder === null
-                                  ? 'No m² — not shared'
-                                  : `${String(Math.round(line.shareOfRemainder * 100))}% of leftover`}
+                                : line.wholeLoad === true
+                                  ? 'Weighbridge'
+                                  : line.keepsBookedKg === true
+                                    ? 'Per kg, no m² — not shared'
+                                    : line.shareOfRemainder === null
+                                      ? 'No m² — not shared'
+                                      : `${String(Math.round(line.shareOfRemainder * 100))}% of leftover`}
                             </span>
                           </TableCell>
                           <TableCell numeric>

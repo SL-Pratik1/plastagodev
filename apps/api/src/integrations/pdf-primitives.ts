@@ -394,7 +394,7 @@ export function formatAbn(abn: string): string {
 export interface LetterheadHeader {
   /** The document type, one line each — "TAX INVOICE", or the certificate's two. */
   titleLines: readonly string[];
-  /** "PGE-104312", "PG-CERT-2026-0002". */
+  /** "PGE-104312", "CERT-2026-0042". */
   reference: string;
   /** An optional small line under the reference — "Issued 20 Oct 2026". */
   subline?: string;

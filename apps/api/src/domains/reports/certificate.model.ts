@@ -29,7 +29,7 @@ export const CERTIFICATES_COLLECTION = 'certificates';
 const certificateSchema = new Schema(
   {
     /**
-     * The number quoted in a submission — "PG-CERT-2026-0041".
+     * The number quoted in a submission — "CERT-2026-0042" (before 30 Nov: "PG-CERT-2026-0041").
      *
      * Human-readable and unique, because an auditor referring back to one needs
      * something they can read off a printed page.

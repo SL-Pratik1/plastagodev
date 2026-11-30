@@ -1,4 +1,3 @@
-import { CHARGE_CODES, type ChargeCode } from '@plastago/shared';
 import {
   Alert,
   Button,
@@ -39,8 +38,8 @@ const MAX_QUANTITY = 999;
  * same fee costs the same whoever adds it. A typed amount here would be a
  * second price list nobody maintains — and the server refuses one anyway.
  *
- * Only codes the job can store are offered: a job's charge code is a fixed
- * list, so an older charge saved under any other code could never be added.
+ * Every type on that list the office adds by hand — its own included (27 Nov)
+ * — and switched on. The server works out `addable`, and refuses the rest.
  */
 export function AddChargeDialog({
   job,
@@ -73,9 +72,7 @@ export function AddChargeDialog({
   const offered = (settings.data?.pricing.additionalServices ?? [])
     .filter(
       (service) =>
-        !service.systemGenerated &&
-        !OWN_WORKFLOW.has(service.code) &&
-        (CHARGE_CODES as readonly string[]).includes(service.code),
+        service.addable && !service.systemGenerated && !OWN_WORKFLOW.has(service.code),
     )
     .map((service) => ({ ...service, value: ownPrices.get(service.code) ?? service.value }));
   const chosen = offered.find((service) => service.code === code);
@@ -104,7 +101,7 @@ export function AddChargeDialog({
       const charge = await add.mutateAsync({
         id: job.id,
         draft: {
-          code: chosen.code as ChargeCode,
+          code: chosen.code,
           quantity: count,
           ...(note.trim() === '' ? {} : { note: note.trim() }),
         },

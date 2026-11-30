@@ -22,7 +22,7 @@ import { PickupStatusBadge } from '@/components/portal/pickup-status';
 import { StatCard } from '@/components/stat-card';
 import { usePortalDashboard, usePortalScope } from '@/features/portal/queries';
 import { describeError } from '@/lib/error-message';
-import { formatArea, formatDate, formatMoney, formatWeight } from '@/lib/format';
+import { formatArea, formatDate, formatKilograms, formatMoney } from '@/lib/format';
 
 /**
  * The customer dashboard (M5.7 · F26).
@@ -64,6 +64,17 @@ export function PortalDashboardPage() {
   }
 
   const canSeePricing = scope.data?.canSeePricing ?? false;
+
+  /*
+   * Exact kg, as Reports and Certificates show it (30 Nov). The tonnes figure
+   * is rounded to 0.1 t, so 795 kg read as 800 kg here; it stays only as the
+   * fallback for an API that does not send kg yet.
+   */
+  const diverted =
+    data?.weightThisMonthKg ??
+    (data?.tonnesThisMonth === null || data?.tonnesThisMonth === undefined
+      ? null
+      : data.tonnesThisMonth * 1000);
 
   return (
     <div className="space-y-5">
@@ -210,11 +221,7 @@ export function PortalDashboardPage() {
           {scope.data?.capturesWeight === true ? (
             <StatCard
               label="Diverted from landfill"
-              value={
-                data?.tonnesThisMonth === null || data?.tonnesThisMonth === undefined
-                  ? '—'
-                  : formatWeight(data.tonnesThisMonth * 1000)
-              }
+              value={diverted === null ? '—' : formatKilograms(diverted)}
               hint="Recovered weight, measured at the tip"
               tone="positive"
               isPending={isPending}

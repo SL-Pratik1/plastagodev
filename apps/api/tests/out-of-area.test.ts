@@ -48,7 +48,7 @@ beforeEach(() => {
   resetMapsProvider();
   setMapsProviderForTests({
     name: 'test',
-    roadDistanceKm: (from, to) => {
+    roadDistanceKm: (from: { latitude: number }, to: { latitude: number }) => {
       asked.push({ from, to });
       return Promise.resolve(road);
     },

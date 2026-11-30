@@ -110,7 +110,8 @@ beforeEach(() => {
 /*
  * Matt, 16 Nov: "Each Multi Rate Freight Item should have its own Service
  * Charge based on Zone [and] Weight Charge based on Zone". An item without
- * its own figures is priced on the zone's, exactly as before — wording too.
+ * its own figures is priced on the zone's, exactly as before; every weight line
+ * names its own item either way.
  */
 /* Matt, 16 Nov: "By KG — EG Sydney: $220 + $0.16/kg". */
 describe('a per-kg weight charge', () => {
@@ -123,7 +124,7 @@ describe('a per-kg weight charge', () => {
       preview.lines.map((line) => [line.code, line.description, line.quantity, line.amount]),
     ).toEqual([
       ['service-fee', 'Service fee — Sydney', 1, '220.00'],
-      ['weight-charge', 'Plasterboard recycling (per kg)', 1840, '294.40'],
+      ['weight-charge', 'Plasterboard — bagged (per kg)', 1840, '294.40'],
     ]);
     expect(preview.subtotalExGst).toBe('514.40');
     // The kg prices it, not the m².
@@ -223,7 +224,7 @@ describe('a Multi Rate item with its own price (16 Nov)', () => {
 
     expect(preview.lines.map((line) => [line.description, line.amount])).toEqual([
       ['Service fee — Sydney', '190.00'],
-      ['Plasterboard recycling (per m²)', '131.75'],
+      ['Plasterboard — hand load (per m²)', '131.75'],
     ]);
   });
 
@@ -320,7 +321,7 @@ describe('a fixed zone line', () => {
         expect.objectContaining({ code: 'service-fee', amount: '190.00' }),
         {
           code: 'weight-charge',
-          description: 'Weight charge',
+          description: 'Weight charge — Plasterboard — bagged',
           quantity: 1,
           unitRate: '112.00',
           amount: '112.00',

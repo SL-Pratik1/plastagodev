@@ -54,6 +54,7 @@ import { queueRepository } from '../queues/queue.repository.js';
 import { reportService } from '../reports/report.service.js';
 import { describeContamination } from './contamination-note.js';
 import { reconcileTipOff } from './tipoff.js';
+import { craneReadingOf } from './weight-readings.js';
 import { REQUIRED_PHOTOS } from '../jobs/photo-protocol.js';
 
 const log = logger.child({ module: 'driver' });
@@ -236,12 +237,13 @@ export const driverService = {
        * nothing".
        */
       capturedAreaM2: stop.expectedAreaM2,
-      // Only an actual crane figure. An estimated one is the output of a tip-off
-      // reconciliation, and showing it here would look like a measurement.
-      craneScaleKg: stop.recoveredWeightBasis === 'actual' ? stop.recoveredWeightKg : null,
-      // Same gate as the total: an estimated figure has no per-bag breakdown,
-      // and echoing a stale one next to it would read as a measurement.
-      bagWeights: stop.recoveredWeightBasis === 'actual' ? (stop.bagWeights ?? []) : [],
+      // Only a crane figure. An estimated one is the output of a tip-off
+      // reconciliation, and a whole-load weighbridge one was never lifted —
+      // showing either here would read as a crane measurement.
+      craneScaleKg: craneReadingOf(stop),
+      // Same gate as the total: neither has a per-bag breakdown, and echoing a
+      // stale one next to it would read as a measurement.
+      bagWeights: craneReadingOf(stop) === null ? [] : (stop.bagWeights ?? []),
       // A STORED fact, stamped when the driver saved the screen. Deriving it from
       // `completedAt` deadlocked the phone: completion is blocked until weights
       // are recorded, so it could not become true until the job was already done.
@@ -449,6 +451,13 @@ export const driverService = {
     if (stop.runId) await runRepository.closeIfFinished(stop.runId.toHexString());
 
     /*
+     * Matt, 27 Nov — a per-kg job is billed on what was weighed: the bags'
+     * crane-scale kg, else the kg it was booked at until the weighbridge.
+     * Settled before the invoice is raised. Cannot throw.
+     */
+    await jobService.settleBilledWeight(jobId, caller.name);
+
+    /*
      * Matt, 21 Oct — the invoice is created and sent now, not when somebody in
      * the office gets to it. Cannot throw: a billing problem reaches the office
      * as a bell, never the driver as a failed completion.
@@ -497,6 +506,31 @@ export const driverService = {
     }
 
     const { craneScaleKg, bagWeights } = resolveWeights(input, stop.capturesWeight);
+
+    /*
+     * Charged per kg and bagged (27 Nov): the crane-scale kg IS the bill, so it
+     * must be there. "Bagged" is the driver saying there are bags to lift — a
+     * site with nothing on it is a futile job, and loose board is a hand load,
+     * which is billed on its booked kg until the weighbridge.
+     */
+    if (stop.chargedPerKg && input.loadType === 'bagged') {
+      if (input.bagCount === 0) {
+        throw AppError.validation('This job is charged per kg — count the bags', [
+          {
+            path: 'bagCount',
+            message: 'Enter how many bags you collected, or choose Hand load if it was loose',
+          },
+        ]);
+      }
+      if (craneScaleKg === null || craneScaleKg <= 0) {
+        throw AppError.validation('This job is charged per kg — weigh every bag', [
+          {
+            path: 'bagWeights',
+            message: 'Weigh each bag on the crane scale — the customer is billed on that weight',
+          },
+        ]);
+      }
+    }
 
     await driverRepository.recordWeights({
       jobId,
@@ -1193,6 +1227,18 @@ export const driverService = {
     );
 
     /*
+     * Matt, 27 Nov — a per-kg job is billed on its weighbridge figure where the
+     * rule allows, and the office is told what changed. Cannot throw: the
+     * docket is written and the driver is standing at the weighbridge.
+     */
+    await jobService.billFromTipOff({
+      stops: run.stops,
+      lines: reconciliation.lines,
+      actor: caller.name,
+      at: new Date(input.occurredAt),
+    });
+
+    /*
      * M9.5 — draft a Certificate of Recycling for every crane-weighed stop.
      *
      * ── Why here, and not when the job was completed ─────────────────────
@@ -1647,6 +1693,8 @@ function toRunStop(row: DriverStopRow): RunStop {
     setPriceItem: row.setPriceItem,
     loadType: row.loadType,
     capturesWeight: row.capturesWeight,
+    chargedPerKg: row.chargedPerKg,
+    expectedWeightKg: row.expectedWeightKg ?? null,
     poNumber: row.poNumber,
     urgent: row.serviceLevel === 'urgent',
     riskAssessmentRequired: row.riskAssessmentRequired,

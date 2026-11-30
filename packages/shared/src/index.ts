@@ -35,4 +35,5 @@ export * from './schemas/sms-templates.js';
 export * from './schemas/public-photos.js';
 export * from './schemas/terms.js';
 export * from './schemas/localities.js';
+export * from './schemas/xero.js';
 export * from './openapi/index.js';

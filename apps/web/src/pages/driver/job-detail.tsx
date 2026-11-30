@@ -61,7 +61,7 @@ import { serviceErrorCode } from '@/services/service-error';
 import { currentPosition } from '@/lib/geolocation';
 import { cachedDriverLists } from '@/offline/driver-lists-cache';
 import { formatBags, formatBookedArea } from '@/components/driver/area';
-import { formatItemCount } from '@/lib/format';
+import { formatItemCount, formatTime } from '@/lib/format';
 import { useHideSupportBubble } from '@/components/support/use-hide-support-bubble';
 
 /**
@@ -405,12 +405,8 @@ function JobScreen({ job }: { job: DriverJob }) {
           {job.arrivedAt !== null && (
             <p className="flex items-center gap-1.5 border-t border-border pt-3 text-xs text-muted-foreground">
               <ClockIcon aria-hidden className="size-3.5 shrink-0" />
-              On site since{' '}
-              {new Date(job.arrivedAt).toLocaleTimeString('en-AU', {
-                hour: '2-digit',
-                minute: '2-digit',
-                hour12: false,
-              })}
+              {/* Sydney time on any phone (30 Nov) — these read the phone's own clock. */}
+              On site since {formatTime(job.arrivedAt)}
             </p>
           )}
         </CardContent>
@@ -431,12 +427,7 @@ function JobScreen({ job }: { job: DriverJob }) {
               >
                 <p className="text-sm leading-snug">{message.body}</p>
                 <p className="mt-1 text-[11px] text-muted-foreground">
-                  {message.fromDriver ? 'You' : message.author} ·{' '}
-                  {new Date(message.at).toLocaleTimeString('en-AU', {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                    hour12: false,
-                  })}
+                  {message.fromDriver ? 'You' : message.author} · {formatTime(message.at)}
                 </p>
               </div>
             ))}
@@ -812,11 +803,8 @@ function JobScreen({ job }: { job: DriverJob }) {
  */
 function ContaminationReported({ report }: { report: DriverContamination }) {
   const types = (useDriverLists().data ?? cachedDriverLists()).contaminationTypes;
-  const at = new Date(report.reportedAt).toLocaleTimeString('en-AU', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
+  // Sydney time on any phone (30 Nov), like the rest of the driver app.
+  const at = formatTime(report.reportedAt);
   const what = [
     // A switched-off type keeps its wording (21 Oct); a key never listed shows as itself.
     report.type === null ? null : (optionLabel(types, report.type) ?? report.type),

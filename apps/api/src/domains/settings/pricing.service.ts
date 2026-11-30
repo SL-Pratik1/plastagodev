@@ -221,7 +221,7 @@ export const pricingService = {
      * on Zone [and] Weight Charge based on Zone." From the same zone-rate row,
      * so they are the ones in force on the job's date. An item with none is
      * priced on the zone's standard figures — exactly as every Multi Rate item
-     * was before, wording included.
+     * was before. Its weight line still carries the item's own name.
      */
     const ownRate = setPrice ? null : await settingsRepository.itemRate(rate.zoneRateId, item.id);
     const multi = ownRate ?? {
@@ -321,8 +321,8 @@ export const pricingService = {
       weightCharge = fixed;
       lines.push({
         code: 'weight-charge',
-        // What Matt and the Wisdom purchase order both call it.
-        description: ownRate ? `Weight charge — ${item.name}` : 'Weight charge',
+        // Always names the item (25 Nov): a bare "Weight charge" could not tell two items apart.
+        description: `Weight charge — ${item.name}`,
         quantity: 1,
         unitRate: fixed,
         amount: centsToMoney(weightCents),
@@ -340,7 +340,7 @@ export const pricingService = {
         weightCents = applyRate(multi.ratePerKg, kg);
         lines.push({
           code: 'weight-charge',
-          description: ownRate ? `${item.name} (per kg)` : 'Plasterboard recycling (per kg)',
+          description: `${item.name} (per kg)`,
           quantity: kg,
           unitRate: multi.ratePerKg,
           amount: centsToMoney(weightCents),
@@ -352,7 +352,14 @@ export const pricingService = {
       weightCents = applyRate(multi.ratePerM2, input.expectedAreaM2);
       lines.push({
         code: 'area-charge',
-        description: ownRate ? `${item.name} (per m²)` : 'Plasterboard recycling (per m²)',
+        /*
+         * Always the item's own name (26 Nov). It used to say "Plasterboard
+         * recycling" whenever the item had no price of its own — so a skip bag
+         * priced on the zone's figures printed as plasterboard on the estimate,
+         * the invoice and in Xero. Frozen onto the charge at booking, like the
+         * zone's name: lines already booked keep the words they were quoted with.
+         */
+        description: `${item.name} (per m²)`,
         quantity: input.expectedAreaM2,
         unitRate: multi.ratePerM2,
         amount: centsToMoney(weightCents),
@@ -452,7 +459,15 @@ export const pricingService = {
      * estimate (25 Nov). Otherwise `jobId` finds the job's card.
      */
     options?: { quantity?: number; baseAmount?: Money; jobId?: string; rateCardId?: string | null },
-  ): Promise<{ label: string; amountExGst: Money; requiresApproval: boolean }> {
+  ): Promise<{
+    label: string;
+    amountExGst: Money;
+    requiresApproval: boolean;
+    /** Switched on (27 Nov). A NEW charge of a switched-off type is refused by the caller. */
+    active: boolean;
+    /** Offered on "Add charge" — see `AdditionalServiceSetting.addable`. */
+    addable: boolean;
+  }> {
     const rateCardId =
       options?.rateCardId !== undefined
         ? options.rateCardId
@@ -475,6 +490,8 @@ export const pricingService = {
       label: service.label,
       amountExGst: centsToMoney(cents),
       requiresApproval: service.requiresApproval,
+      active: service.active,
+      addable: service.addable,
     };
   },
 };

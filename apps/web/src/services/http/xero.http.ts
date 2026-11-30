@@ -1,5 +1,12 @@
 import type { ApiClient } from '@plastago/api-client';
-import { API_PREFIX, XeroInvoiceStatusSchema, type XeroInvoiceStatus } from '@plastago/shared';
+import {
+  API_PREFIX,
+  XeroContactSearchResultSchema,
+  XeroCustomerLinkSchema,
+  XeroInvoiceStatusSchema,
+  XeroLinkSummarySchema,
+  type XeroInvoiceStatus,
+} from '@plastago/shared';
 import * as z from 'zod';
 import type { XeroService } from '../types.js';
 import { NoContentSchema } from './list-params.js';
@@ -78,6 +85,52 @@ export function createHttpXeroService(api: ApiClient): XeroService {
           method: 'PUT',
           body: { invoiceStatus },
           schema: XeroStatusSchema,
+        }),
+      ),
+
+    /* ── Customer ↔ Xero contact (27 Nov) ──────────────────────────────── */
+
+    contactLink: (accountId: string) =>
+      viaService(() =>
+        api.request(`${base}/accounts/${encodeURIComponent(accountId)}/contact`, {
+          method: 'GET',
+          schema: XeroCustomerLinkSchema,
+        }),
+      ),
+
+    searchContacts: ({ search, page }: { search: string; page: number }) => {
+      const params = new URLSearchParams({ page: String(page) });
+      if (search.trim()) params.set('search', search.trim());
+      return viaService(() =>
+        api.request(`${base}/contacts?${params.toString()}`, {
+          method: 'GET',
+          schema: XeroContactSearchResultSchema,
+        }),
+      );
+    },
+
+    linkContact: (accountId: string, contactId: string) =>
+      viaService(() =>
+        api.request(`${base}/accounts/${encodeURIComponent(accountId)}/contact`, {
+          method: 'PUT',
+          body: { contactId },
+          schema: XeroCustomerLinkSchema,
+        }),
+      ),
+
+    unlinkContact: (accountId: string) =>
+      viaService(() =>
+        api.request(`${base}/accounts/${encodeURIComponent(accountId)}/contact`, {
+          method: 'DELETE',
+          schema: XeroCustomerLinkSchema,
+        }),
+      ),
+
+    linkSummary: () =>
+      viaService(() =>
+        api.request(`${base}/contact-links/summary`, {
+          method: 'GET',
+          schema: XeroLinkSummarySchema,
         }),
       ),
   };

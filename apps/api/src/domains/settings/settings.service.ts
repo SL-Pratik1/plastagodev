@@ -1,5 +1,11 @@
-import { PROTECTED_SERVICE_CODES } from '@plastago/shared';
+import {
+  BUILT_IN_CHARGE_LABELS,
+  isBuiltInChargeCode,
+  RESTORABLE_SYSTEM_CHARGE_CODES as RESTORABLE_CODES,
+  systemChargeType,
+} from '@plastago/shared';
 import type {
+  AdditionalServiceActive,
   AdditionalServiceCreate,
   AdditionalServiceSetting,
   AdditionalServiceUpdate,
@@ -24,6 +30,7 @@ import type {
   InvoiceTemplate,
   InvoiceTemplateWrite,
   InvoicingSettings,
+  InvoiceSendingSetting,
   Invoice,
   LogoUploadRequest,
   PresignedUpload,
@@ -99,6 +106,33 @@ export const settingsService = {
     await settingsRepository.saveInvoicing(input);
     const saved = await settingsRepository.get();
     return saved.invoicing;
+  },
+
+  /**
+   * "When a job is completed: Hold invoices for approval / Send automatically"
+   * (27 Nov). Super Admin only — whether invoices reach customers with nobody
+   * looking at them first is the business's call, not day-to-day office work.
+   *
+   * Applies to jobs completed from now on. Invoices already waiting are not
+   * sent by switching to automatic: each still needs Approve & send.
+   */
+  async setInvoiceSending(
+    input: InvoiceSendingSetting,
+    caller: Caller,
+  ): Promise<Settings['invoicing']> {
+    assertStaff(caller);
+    if (!caller.roles.includes('super-admin')) {
+      throw AppError.forbidden('Only a Super Admin can change when invoices are sent');
+    }
+
+    await settingsRepository.saveInvoiceSending({
+      mode: input.mode,
+      userId: caller.userId ?? 'unknown',
+      name: caller.name ?? 'Unknown',
+    });
+    log.info({ mode: input.mode, by: caller.name }, 'invoice sending rule changed');
+
+    return (await settingsRepository.get()).invoicing;
   },
 
   /* ── The certificate signature (M9.5 · F52) ────────────────────────────── */
@@ -704,7 +738,16 @@ export const settingsService = {
       prices.push({ additionalServiceId: service.id, value: entry.value });
     }
 
-    await settingsRepository.setCardServicePrices(id, prices);
+    /*
+     * A switched-off charge is not on the card's Charges tab, so the tab never
+     * sends it — and "left out" means "back to the standard price". Its own
+     * price is kept instead (27 Nov), for the day it is switched back on.
+     */
+    const keep = [...services.entries()]
+      .filter(([code, service]) => !service.active && !seen.has(code))
+      .map(([, service]) => service.id);
+
+    await settingsRepository.setCardServicePrices(id, prices, keep);
     log.info(
       { rateCardId: id, prices: prices.length, by: caller.name },
       'card charge prices saved',
@@ -873,31 +916,85 @@ export const settingsService = {
 
   /* ── Additional services (M6.5) ────────────────────────────────────────── */
 
+  /**
+   * Add a charge type (Matt, 27 Nov: "how do I change what options are in
+   * there?").
+   *
+   * The office's own type — no `code` — gets one made from its name
+   * (`custom-skip-hire`), which never changes when it is renamed: job charges
+   * and the Xero lookup are keyed by it. With a `code`, a built-in the system
+   * relies on is put back on the list, with the behaviour it ships with.
+   */
   async createAdditionalService(
     input: AdditionalServiceCreate,
     caller: Caller,
   ): Promise<AdditionalServiceSetting> {
     assertWriter(caller);
 
-    if (await settingsRepository.findAdditionalService(input.code)) {
-      throw AppError.conflict(`A charge with the code "${input.code}" already exists`);
-    }
-
+    const names = await settingsRepository.allServiceNames();
+    assertNameFree(input.label, names, null);
     assertPercentageInRange(input.kind, input.value);
 
-    await settingsRepository.createAdditionalService(input);
-    log.info({ code: input.code, kind: input.kind }, 'additional service created');
+    let code: string;
+    let requiresApproval = input.requiresApproval;
+    let origin = { driverRaisable: false, systemGenerated: false };
 
-    return findServiceOrThrow(input.code);
+    if (input.code !== undefined) {
+      const system = systemChargeType(input.code);
+      if (!system || !(RESTORABLE_CODES as readonly string[]).includes(input.code)) {
+        throw AppError.validation('Only a built-in charge can be put back', [
+          { path: 'code', message: 'Add your own charge with just a name' },
+        ]);
+      }
+      const present = names.find((name) => name.code === input.code);
+      if (present) {
+        throw AppError.conflict(
+          `"${present.label}" is already on the list — edit it there instead of adding it again`,
+        );
+      }
+      if (input.kind !== 'fixed') {
+        throw AppError.validation(`${BUILT_IN_CHARGE_LABELS[input.code]} is a fixed amount`, [
+          { path: 'kind', message: 'Charge it as a fixed amount' },
+        ]);
+      }
+      code = input.code;
+      origin = SYSTEM_ORIGINS[input.code];
+      if (system.alwaysNeedsApproval) requiresApproval = true;
+    } else {
+      code = await newCustomCode(input.label, names);
+    }
+
+    try {
+      await settingsRepository.createAdditionalService(
+        { ...input, code, requiresApproval },
+        origin,
+      );
+    } catch (error) {
+      // Two people adding the same name at the same moment: the code is unique.
+      if ((error as { code?: unknown } | null)?.code === 11000) {
+        throw AppError.conflict(
+          `There's already a charge called "${input.label.trim()}" — reload the list and use a different name`,
+        );
+      }
+      throw error;
+    }
+    log.info(
+      { code, kind: input.kind, by: caller.name, builtIn: input.code !== undefined },
+      'charge type added',
+    );
+
+    return findServiceOrThrow(code);
   },
 
   /**
-   * Reprice or relabel a charge.
+   * Reprice or rename a charge type.
    *
-   * ⚠️ Reachable for the protected codes too, and deliberately so: repricing
-   * the futile fee from $120 to $135 is the single most likely thing anybody
-   * will ever do on this screen. What is refused is DELETING those codes, not
-   * editing them.
+   * ⚠️ Reachable for the built-ins too, and deliberately so: repricing the
+   * futile fee from $120 to $135 is the single most likely thing anybody will
+   * ever do on this screen, and renaming one is what Matt asked for (27 Nov).
+   *
+   * A new name reaches the NEXT charge raised: every charge already on a job
+   * carries the wording it was raised with, and so do their invoices.
    *
    * `kind` is not in the payload — see the note on the update schema.
    */
@@ -911,6 +1008,20 @@ export const settingsService = {
     const existing = await settingsRepository.findAdditionalService(code);
     if (!existing) throw AppError.notFound(`No charge is configured for "${code}"`);
 
+    // Only a NEW name is checked, so an older duplicate never blocks a repricing.
+    if (nameKey(input.label) !== nameKey(existing.label)) {
+      assertNameFree(input.label, await settingsRepository.allServiceNames(), code);
+    }
+
+    if (existing.approvalLocked && !input.requiresApproval) {
+      throw AppError.validation(`${existing.label} always needs approval`, [
+        {
+          path: 'requiresApproval',
+          message: existing.systemNote ?? 'The system raises it, and it always goes to Approvals',
+        },
+      ]);
+    }
+
     assertPercentageInRange(existing.kind, input.value);
 
     /*
@@ -921,18 +1032,65 @@ export const settingsService = {
      * cannot express the mistake is stronger than one enforced by a check.
      */
 
-    await settingsRepository.updateAdditionalService(code, input);
-    log.info({ code, value: input.value }, 'additional service updated');
+    await settingsRepository.updateAdditionalService(code, {
+      ...input,
+      // Fixed on for the driver's and the system's types — see `approvalLocked`.
+      requiresApproval: existing.approvalLocked ? true : input.requiresApproval,
+    });
+    log.info(
+      {
+        code,
+        value: input.value,
+        by: caller.name,
+        ...(input.label.trim() !== existing.label ? { renamedFrom: existing.label } : {}),
+      },
+      'charge type updated',
+    );
 
     return findServiceOrThrow(code);
   },
 
   /**
-   * Remove a charge.
+   * Switch a charge type off, or back on (Matt, 27 Nov: switch off the ones he
+   * doesn't use).
    *
-   * The five protected codes are refused: the application looks each one up by
-   * literal name, so deleting one turns a driver tapping "Report
-   * contamination" into a 500 rather than shortening a list on this screen.
+   * Off, it is no longer offered on "Add charge" — the job's or the invoice's
+   * — and a booking stops adding it (out of area). Everything already raised
+   * is untouched: approved, edited, removed and invoiced exactly as before,
+   * with its Xero codes. A rate card's own price for it is kept.
+   */
+  async setAdditionalServiceActive(
+    code: string,
+    input: AdditionalServiceActive,
+    caller: Caller,
+  ): Promise<AdditionalServiceSetting> {
+    assertWriter(caller);
+
+    const existing = await settingsRepository.findAdditionalService(code);
+    if (!existing) throw AppError.notFound(`No charge is configured for "${code}"`);
+
+    if (!input.active && !existing.canSwitchOff) {
+      throw AppError.conflict(
+        `${existing.label} can't be switched off. ${existing.systemNote ?? 'The system relies on it.'}`,
+      );
+    }
+    // Already as asked: the state being asked for, not an error.
+    if (existing.active === input.active) return existing;
+
+    await settingsRepository.setAdditionalServiceActive(code, input.active);
+    log.info({ code, active: input.active, by: caller.name }, 'charge type switched');
+
+    return findServiceOrThrow(code);
+  },
+
+  /**
+   * Remove a charge type.
+   *
+   * The built-ins are refused: the application looks each one up by literal
+   * code, so deleting one turns a driver tapping "Report contamination" into a
+   * 500 rather than shortening a list on this screen. So is a type already
+   * charged on a job — its invoices name it. Both can be switched off instead,
+   * where switching off is allowed.
    */
   async deleteAdditionalService(code: string, caller: Caller): Promise<void> {
     assertWriter(caller);
@@ -940,21 +1098,23 @@ export const settingsService = {
     const existing = await settingsRepository.findAdditionalService(code);
     if (!existing) throw AppError.notFound(`No charge is configured for "${code}"`);
 
-    if ((PROTECTED_SERVICE_CODES as readonly string[]).includes(code)) {
+    if (systemChargeType(code)) {
       throw AppError.conflict(
-        `"${existing.label}" is raised by the system itself and cannot be removed. Set its amount to $0.00 if you no longer charge for it.`,
+        existing.canSwitchOff
+          ? `${existing.label} is built in, so it can't be deleted. Switch it off instead.`
+          : `${existing.label} is built in, so it can't be deleted. ${existing.systemNote ?? ''}`.trim(),
       );
     }
 
     const usedOnJobs = await settingsRepository.countChargesWithCode(code);
     if (usedOnJobs > 0) {
       throw AppError.conflict(
-        `"${existing.label}" has been raised on ${String(usedOnJobs)} job${usedOnJobs === 1 ? '' : 's'} and is part of their invoices. Set its amount to $0.00 instead of deleting it.`,
+        `${existing.label} is on ${String(usedOnJobs)} job${usedOnJobs === 1 ? '' : 's'} and their invoices, so it can't be deleted. Switch it off instead — it stops being offered, and those jobs keep it.`,
       );
     }
 
     await settingsRepository.deleteAdditionalService(code);
-    log.info({ code }, 'additional service deleted');
+    log.info({ code, by: caller.name }, 'charge type deleted');
   },
 
   /* ── The lists the driver app asks from (Matt, 21 Oct) ──────────────────── */
@@ -1293,6 +1453,87 @@ async function findServiceOrThrow(code: string): Promise<AdditionalServiceSettin
   return service;
 }
 
+/* ── Charge type names and codes (27 Nov) ────────────────────────────────── */
+
+/** A name as compared: case, and runs of spaces, do not make two names different. */
+function nameKey(label: string): string {
+  return label.trim().replace(/\s+/g, ' ').toLocaleLowerCase('en-AU');
+}
+
+/**
+ * Two types with one name would be two lines on an invoice nobody could tell
+ * apart — and two entries in "Add charge" with no way to pick the right one.
+ *
+ * Switched-off types count: their name is still on jobs and invoices, and the
+ * answer there is to switch the old one back on. Hidden extra load time does
+ * not — the office cannot see it, so cannot be told to use it.
+ */
+function assertNameFree(
+  label: string,
+  names: ReadonlyArray<{ code: string; label: string; active: boolean }>,
+  exceptCode: string | null,
+): void {
+  const key = nameKey(label);
+  const clash = names.find(
+    (name) =>
+      name.code !== exceptCode && name.code !== 'extra-load-time' && nameKey(name.label) === key,
+  );
+  if (!clash) return;
+  throw AppError.conflict(
+    clash.active
+      ? `There's already a charge called "${clash.label}" — use a different name`
+      : `There's already a charge called "${clash.label}" — it is switched off. Switch it back on instead of adding it again.`,
+  );
+}
+
+/**
+ * The code for one of the office's own types, made from its name:
+ * "Skip hire" → `custom-skip-hire`. Never shown, never changed by a rename.
+ *
+ * ⚠️ A code a job has EVER carried is not handed out again, even when its type
+ * was deleted — that cannot happen today (a charged type is never deleted),
+ * but a reused code would quietly attach someone's old charges to a new type.
+ */
+async function newCustomCode(
+  label: string,
+  names: ReadonlyArray<{ code: string }>,
+): Promise<string> {
+  const slug = label
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 28)
+    .replace(/-+$/g, '');
+  const base = `custom-${slug === '' ? 'charge' : slug}`;
+  const taken = new Set(names.map((name) => name.code));
+
+  for (let attempt = 1; attempt < 100; attempt += 1) {
+    const candidate = attempt === 1 ? base : `${base}-${String(attempt)}`;
+    if (taken.has(candidate) || isBuiltInChargeCode(candidate)) continue;
+    if (await settingsRepository.codeEverCharged(candidate)) continue;
+    return candidate;
+  }
+  throw AppError.conflict('Too many charges share that name — choose a different one');
+}
+
+/**
+ * How a built-in put back on the list is raised — the values it is seeded
+ * with (seed-settings.ts). A driver raises contamination and a futile pickup;
+ * the system works out extra bags.
+ */
+const SYSTEM_ORIGINS: Record<
+  (typeof RESTORABLE_CODES)[number],
+  { driverRaisable: boolean; systemGenerated: boolean }
+> = {
+  'recycling-bags': { driverRaisable: false, systemGenerated: false },
+  'extra-bags': { driverRaisable: false, systemGenerated: true },
+  contamination: { driverRaisable: true, systemGenerated: false },
+  'futile-pickup': { driverRaisable: true, systemGenerated: false },
+  'out-of-area': { driverRaisable: false, systemGenerated: false },
+};
+
 /**
  * A percentage over 100 is almost always a typo for a fixed amount.
  *
@@ -1408,7 +1649,7 @@ function sampleInvoice(templateName: string, brandId: string): Invoice {
       },
       {
         id: '2',
-        description: 'Plasterboard recycling — 823 m² @ $0.1600',
+        description: 'Plasterboard — bagged (per m²)',
         quantity: 823,
         unitRate: '0.1600',
         amount: '131.68',
@@ -1429,6 +1670,7 @@ function sampleInvoice(templateName: string, brandId: string): Invoice {
     emails: [],
     editable: false,
     changes: [],
+    weightBilling: null,
   };
 }
 

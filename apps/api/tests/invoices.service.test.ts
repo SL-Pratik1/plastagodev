@@ -1,4 +1,4 @@
-import type { Role } from '@plastago/shared';
+import type { Role, WeightBilling } from '@plastago/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearOutbound,
@@ -80,7 +80,23 @@ const JOB = {
   /** Priced per kg (16 Nov) — off unless a test turns it on. */
   weightPriced: false,
   expectedWeightKg: null as number | null,
+  /** What a per-kg job bills and where from (27 Nov) — null unless a test sets it. */
+  weightBilling: null as WeightBilling | null,
 };
+
+/** A per-kg job's billing, as the job read gives it (27 Nov). */
+function perKg(overrides: Partial<WeightBilling> = {}): WeightBilling {
+  return {
+    kg: 200,
+    source: 'expected',
+    expectedKg: 200,
+    estimated: false,
+    bigDifference: false,
+    waitingForWeighbridge: false,
+    editable: true,
+    ...overrides,
+  };
+}
 
 /** Makes reading the job's charges fail — standing in for the database blinking mid-bill. */
 let billingFails = false;
@@ -109,7 +125,15 @@ const ALL_REQUIRED_SLOTS = ['front-of-site', 'pile-before', 'pile-after', 'site-
 let evidence = { uploadedSlots: [...ALL_REQUIRED_SLOTS], weightsRecorded: true };
 
 /** Bells raised to the office, in order. */
-const officeBells: Array<{ title: string; body: string; href: string }> = [];
+const officeBells: Array<{
+  title: string;
+  body: string;
+  href: string;
+  subjectKey?: string;
+  valueExGst?: string | null;
+}> = [];
+/** Bell subjects marked read for everybody once their work was done (27 Nov). */
+const clearedBellPrefixes: string[] = [];
 
 // GETTERS, not values: `vi.mock` factories hoist above every import.
 vi.mock('../src/domains/invoices/invoice.repository.js', async (importOriginal) => {
@@ -221,6 +245,10 @@ vi.mock('../src/domains/notifications/notification.repository.js', () => ({
     raise: (input: { title: string; body: string; href: string }) => {
       officeBells.push(input);
       return Promise.resolve();
+    },
+    markSubjectsRead: (prefix: string) => {
+      clearedBellPrefixes.push(prefix);
+      return Promise.resolve(1);
     },
     sendsForInvoice: () => Promise.resolve([]),
   },
@@ -369,9 +397,11 @@ beforeEach(() => {
   JOB.expectedAreaM2 = 120;
   JOB.weightPriced = false;
   JOB.expectedWeightKg = null;
+  JOB.weightBilling = null;
   billingFails = false;
   evidence = { uploadedSlots: [...ALL_REQUIRED_SLOTS], weightsRecorded: true };
   officeBells.length = 0;
+  clearedBellPrefixes.length = 0;
   clearOutbound();
   setMessagingProvidersForTests(recordingProviders());
 });
@@ -923,12 +953,16 @@ describe('the awaiting-PO queue (M7.3)', () => {
     expect(invoices.all[0]?.poNumber).toBe('PO-99001');
   });
 
-  it('moves the job’s rollup so the jobs grid agrees', async () => {
+  it('moves the job’s rollup so the jobs grid agrees — released means waiting for approval', async () => {
     const waiting = invoices.seed({ status: 'awaiting-po', jobId: JOB.id });
 
     await invoiceService.recordPo(waiting.id, 'PO-99001', OFFICE);
 
-    expect(invoiceStatusWrites.at(-1)).toMatchObject({ jobId: JOB.id, status: 'invoiced' });
+    // Released is a draft: raised, sent to nobody (27 Nov). Not "Invoiced".
+    expect(invoiceStatusWrites.at(-1)).toMatchObject({
+      jobId: JOB.id,
+      status: 'waiting-approval',
+    });
   });
 
   it('does not un-send a sent invoice when a PO is recorded late', async () => {
@@ -1148,7 +1182,120 @@ describe('the brand an invoice is issued under (6 Nov)', () => {
   });
 });
 
-describe('invoicing on completion (21 Oct)', () => {
+/*
+ * Matt, 27 Nov — a per-kg job is billed on its real weight. Under "Send
+ * automatically" a hand load waits for its truck's weighbridge figure, and a kg
+ * far from the expected waits for the office; everything else still goes.
+ */
+describe('a per-kg job under Send automatically (27 Nov)', () => {
+  beforeEach(async () => {
+    await settings.repository.saveInvoiceSending({
+      mode: 'automatic',
+      userId: 'usr0000000000000000000a0',
+      name: 'Matt Ryan',
+    });
+    JOB.areaPriced = false;
+    JOB.weightPriced = true;
+    JOB.expectedWeightKg = 200;
+  });
+
+  it('raises a hand load’s invoice but waits for the weighbridge before sending it', async () => {
+    JOB.weightBilling = perKg({ waitingForWeighbridge: true });
+
+    const result = await invoiceService.invoiceCompletedJob(JOB.id);
+
+    expect(invoices.all).toHaveLength(1);
+    expect(invoices.all[0]?.status).toBe('draft');
+    expect(result.sent).toEqual([]);
+    expect(result.waiting).toEqual([invoices.all[0]?.invoiceNumber]);
+    expect(sentMessages).toHaveLength(0);
+    expect(officeBells[0]).toMatchObject({
+      title: `Job #${String(JOB.jobNumber)} — invoice waiting for the weighbridge`,
+      body: "It is charged per kg and was hand loaded, so it is billed on its expected 200 kg for now. It goes on its own once the truck's weighbridge figure is in — or check it and press Approve & send.",
+    });
+  });
+
+  it('holds a kg far from the expected for the office to check', async () => {
+    JOB.weightBilling = perKg({ kg: 2050, source: 'crane-scale', bigDifference: true });
+
+    const result = await invoiceService.invoiceCompletedJob(JOB.id);
+
+    expect(invoices.all[0]?.status).toBe('draft');
+    expect(result.sent).toEqual([]);
+    expect(officeBells[0]).toMatchObject({
+      title: `Job #${String(JOB.jobNumber)} — check the kg before it is sent`,
+      body: 'It is billed on 2050 kg (Crane scale), far from the expected 200 kg, so it was not sent. Check it, use Set kg if it is wrong, then press Approve & send.',
+    });
+  });
+
+  it('sends a bagged job on its crane-scale kg straight away', async () => {
+    JOB.weightBilling = perKg({ kg: 205, source: 'crane-scale' });
+
+    const result = await invoiceService.invoiceCompletedJob(JOB.id);
+
+    expect(invoices.all[0]?.status).toBe('sent');
+    expect(result.sent).toEqual([invoices.all[0]?.invoiceNumber]);
+  });
+
+  it('sends the waiting invoice once the weighbridge figure is in', async () => {
+    JOB.weightBilling = perKg({ waitingForWeighbridge: true });
+    await invoiceService.invoiceCompletedJob(JOB.id);
+
+    JOB.weightBilling = perKg({ kg: 230, source: 'weighbridge' });
+    const result = await invoiceService.sendWeighedInvoice(JOB.id);
+
+    expect(invoices.all[0]?.status).toBe('sent');
+    expect(result.sent).toEqual([invoices.all[0]?.invoiceNumber]);
+    expect(sentMessages.map((message) => message.to)).toEqual(['accounts@clarendon.com.au']);
+  });
+
+  it('does not send it when the weighbridge figure is far from the expected', async () => {
+    JOB.weightBilling = perKg({ waitingForWeighbridge: true });
+    await invoiceService.invoiceCompletedJob(JOB.id);
+
+    JOB.weightBilling = perKg({ kg: 260, source: 'weighbridge-split', estimated: true, bigDifference: true });
+    const result = await invoiceService.sendWeighedInvoice(JOB.id);
+
+    expect(invoices.all[0]?.status).toBe('draft');
+    expect(result.sent).toEqual([]);
+  });
+
+  it('sends nothing on a weighbridge figure under Hold for approval', async () => {
+    JOB.weightBilling = perKg({ waitingForWeighbridge: true });
+    await invoiceService.invoiceCompletedJob(JOB.id);
+    await settings.repository.saveInvoiceSending({
+      mode: 'hold',
+      userId: 'usr0000000000000000000a0',
+      name: 'Matt Ryan',
+    });
+
+    JOB.weightBilling = perKg({ kg: 230, source: 'weighbridge' });
+    await invoiceService.sendWeighedInvoice(JOB.id);
+
+    expect(invoices.all[0]?.status).toBe('draft');
+    expect(sentMessages).toHaveLength(0);
+  });
+
+  it('still holds a job with no kg at all, for Set kg', async () => {
+    JOB.weightBilling = perKg({ kg: null, expectedKg: null });
+
+    const result = await invoiceService.invoiceCompletedJob(JOB.id);
+
+    expect(invoices.all).toHaveLength(0);
+    expect(result.held).toEqual(['its kg']);
+  });
+});
+
+describe('invoicing on completion — Send automatically (21 Oct)', () => {
+  // The 21 Oct behaviour, now behind the Super Admin's switch (27 Nov).
+  beforeEach(async () => {
+    await settings.repository.saveInvoiceSending({
+      mode: 'automatic',
+      userId: 'usr0000000000000000000a0',
+      name: 'Matt Ryan',
+    });
+  });
+
   it('creates and sends the invoice when the driver completes the job', async () => {
     const result = await invoiceService.invoiceCompletedJob(JOB.id);
 
@@ -1486,6 +1633,51 @@ describe('changing an unsent invoice (Matt, 16 Nov)', () => {
     }
   });
 
+  it('adds one of the office’s own charge types, by the name it has today (27 Nov)', async () => {
+    await settings.repository.createAdditionalService(
+      {
+        code: 'custom-skip-hire',
+        label: 'Skip hire',
+        kind: 'fixed',
+        value: '45.00',
+        requiresApproval: false,
+      },
+      { driverRaisable: false, systemGenerated: false },
+    );
+    const id = await draft();
+
+    const changed = await invoiceService.addCharge(
+      id,
+      { code: 'custom-skip-hire', quantity: 2, unitRate: null, reason: 'Skip on site' },
+      OFFICE,
+    );
+
+    expect(changed.lines.at(-1)).toMatchObject({
+      description: 'Skip hire',
+      quantity: 2,
+      unitRate: '45.00',
+      amount: '90.00',
+    });
+    expect(charges.at(-1)).toMatchObject({ code: 'custom-skip-hire', description: 'Skip hire' });
+  });
+
+  it('refuses a charge type that is switched off, and says where to switch it on', async () => {
+    await settings.repository.setAdditionalServiceActive('fuel-levy-percent', false);
+    const id = await draft();
+
+    await expect(
+      invoiceService.addCharge(
+        id,
+        { code: 'fuel-levy-percent', quantity: 1, unitRate: null, reason: 'Levy' },
+        OFFICE,
+      ),
+    ).rejects.toMatchObject({
+      status: 409,
+      message:
+        'Fuel levy (10%) is switched off, so it can\'t be added. Switch it on in Settings → Pricing → Additional charges.',
+    });
+  });
+
   it('takes a hand-added charge off again — and only that kind', async () => {
     const id = await draft();
     const added = await invoiceService.addCharge(
@@ -1620,5 +1812,374 @@ describe('changing an unsent invoice (Matt, 16 Nov)', () => {
     );
     const seen = await invoiceService.get(id, CUSTOMER);
     expect(seen).toMatchObject({ editable: false, changes: [] });
+  });
+});
+
+/*
+ * 27 Nov — Matthew: "approve every invoice for now would be the go." The
+ * invoice is raised on completion and WAITS — not emailed, not in Xero —
+ * until the office presses Approve & send. Automatic sending stays behind the
+ * Super Admin's switch, off by default.
+ */
+describe('holding invoices for approval (27 Nov)', () => {
+  const ALLOCATOR = { ...OFFICE, roles: ['allocator'] as Role[] };
+
+  async function chooseAutomatic(): Promise<void> {
+    await settings.repository.saveInvoiceSending({
+      mode: 'automatic',
+      userId: 'usr0000000000000000000a0',
+      name: 'Matt Ryan',
+    });
+  }
+
+  /** The base invoice, already with the customer — so a later charge needs its own invoice. */
+  function seedSentBase() {
+    return invoices.seed({
+      status: 'sent',
+      kind: 'base',
+      jobId: JOB.id,
+      jobNumber: JOB.jobNumber,
+      lines: BASE_CHARGES.map((charge) => ({
+        description: charge.description,
+        quantity: charge.quantity,
+        unitRate: charge.unitRate,
+        amount: charge.amount,
+        raisedBy: null,
+        sourceChargeId: charge.id,
+      })),
+    });
+  }
+
+  beforeEach(() => {
+    xeroPushes.length = 0;
+  });
+
+  it('holds by default: raised, but not emailed and not sent to Xero', async () => {
+    await expect(settings.repository.invoiceSendingMode()).resolves.toBe('hold');
+
+    const result = await invoiceService.invoiceCompletedJob(JOB.id);
+
+    const raised = invoices.all[0];
+    expect(invoices.all).toHaveLength(1);
+    expect(raised).toMatchObject({ kind: 'base', status: 'draft' });
+    expect(result).toMatchObject({ sent: [], waiting: [raised?.invoiceNumber], held: [] });
+    expect(result.invoiced).toEqual([raised?.invoiceNumber]);
+    expect(sentMessages).toHaveLength(0);
+    expect(xeroPushes).toEqual([]);
+  });
+
+  it('rings one bell for the job, naming the invoice and what to do', async () => {
+    await invoiceService.invoiceCompletedJob(JOB.id);
+
+    const raised = invoices.all[0];
+    expect(officeBells).toHaveLength(1);
+    expect(officeBells[0]).toMatchObject({
+      title: `Job #${String(JOB.jobNumber)} — invoice waiting for approval`,
+      href: `/admin/invoices/${String(raised?.id)}`,
+      subjectKey: `invoice-approval:${JOB.id}:${String(raised?.id)}`,
+      valueExGst: raised?.subtotalExGst,
+    });
+    expect(officeBells[0]?.body).toContain(`PGA-${String(raised?.invoiceNumber)}`);
+    expect(officeBells[0]?.body).toContain('has not been emailed or sent to Xero');
+    expect(officeBells[0]?.body).toContain('Approve & send');
+  });
+
+  it('rings ONE bell for a job whose completion raises two invoices', async () => {
+    ACCOUNT.poPolicy = 'not-required';
+    charges = [
+      ...BASE_CHARGES,
+      { ...DRIVER_CHARGE, source: 'office' as const, addedOnInvoiceKind: 'additional-charges' },
+    ];
+
+    const result = await invoiceService.invoiceCompletedJob(JOB.id);
+
+    expect(invoices.all.map((invoice) => invoice.status)).toEqual(['draft', 'draft']);
+    expect(result.waiting).toHaveLength(2);
+    expect(officeBells).toHaveLength(1);
+    expect(officeBells[0]?.title).toBe(
+      `Job #${String(JOB.jobNumber)} — 2 invoices waiting for approval`,
+    );
+    expect(officeBells[0]?.href).toBe('/admin/invoices?view=approval');
+    expect(sentMessages).toHaveLength(0);
+  });
+
+  it('raises neither a second invoice nor a second bell when the completion is replayed', async () => {
+    await invoiceService.invoiceCompletedJob(JOB.id);
+    await invoiceService.invoiceCompletedJob(JOB.id);
+
+    expect(invoices.all).toHaveLength(1);
+    expect(officeBells).toHaveLength(1);
+    expect(sentMessages).toHaveLength(0);
+  });
+
+  it('after a change, Approve & send emails it, sends it to Xero and clears the bell', async () => {
+    ACCOUNT.poPolicy = 'not-required';
+    await invoiceService.invoiceCompletedJob(JOB.id);
+    const id = invoices.all[0]?.id ?? '';
+
+    const changed = await invoiceService.changeLine(
+      id,
+      '0',
+      { quantity: 1, unitRate: '200.00', reason: 'Agreed on the phone' },
+      OFFICE,
+    );
+    expect(changed).toMatchObject({ status: 'draft', subtotalExGst: '331.75' });
+
+    await expect(invoiceService.send([id], OFFICE)).resolves.toBe(1);
+
+    expect(invoices.all[0]).toMatchObject({ status: 'sent', subtotalExGst: '331.75' });
+    expect(sentMessages.map((message) => message.to)).toEqual(['accounts@clarendon.com.au']);
+    expect(xeroPushes).toEqual([id]);
+    expect(clearedBellPrefixes).toEqual([`invoice-approval:${JOB.id}:`]);
+  });
+
+  it('keeps the bell while another invoice of the job is still waiting', async () => {
+    ACCOUNT.poPolicy = 'not-required';
+    charges = [
+      ...BASE_CHARGES,
+      { ...DRIVER_CHARGE, source: 'office' as const, addedOnInvoiceKind: 'additional-charges' },
+    ];
+    await invoiceService.invoiceCompletedJob(JOB.id);
+    const [base, extras] = invoices.all;
+
+    await invoiceService.send([base?.id ?? ''], OFFICE);
+    expect(clearedBellPrefixes).toEqual([]);
+
+    await invoiceService.send([extras?.id ?? ''], OFFICE);
+    expect(clearedBellPrefixes).toEqual([`invoice-approval:${JOB.id}:`]);
+  });
+
+  it('sends a batch of waiting invoices and skips one still waiting on a PO', async () => {
+    const a = invoices.seed({ status: 'draft' });
+    const b = invoices.seed({ status: 'draft' });
+    const waitingOnPo = invoices.seed({ status: 'awaiting-po' });
+
+    await expect(invoiceService.send([a.id, b.id, waitingOnPo.id], OFFICE)).resolves.toBe(2);
+
+    expect(invoices.all.map((invoice) => invoice.status)).toEqual(['sent', 'sent', 'awaiting-po']);
+    expect(sentMessages).toHaveLength(2);
+  });
+
+  it('leaves a PO customer’s invoice waiting on the PO, with no approval bell', async () => {
+    JOB.poNumber = null;
+
+    const result = await invoiceService.invoiceCompletedJob(JOB.id);
+
+    expect(invoices.all[0]?.status).toBe('awaiting-po');
+    expect(result).toMatchObject({ waiting: [], sent: [] });
+    expect(officeBells).toHaveLength(0);
+    expect(sentMessages).toHaveLength(0);
+  });
+
+  it('still holds back a job missing a photo — nothing is raised', async () => {
+    evidence = {
+      uploadedSlots: ['front-of-site', 'pile-after', 'site-closed'],
+      weightsRecorded: true,
+    };
+
+    const result = await invoiceService.invoiceCompletedJob(JOB.id);
+
+    expect(invoices.all).toHaveLength(0);
+    expect(result.held).toEqual(['the pile before photo']);
+    expect(officeBells[0]?.title).toBe(
+      `Job #${String(JOB.jobNumber)} was not invoiced automatically`,
+    );
+  });
+
+  it('holds a job with no m², and once the m² is set its invoice waits for approval', async () => {
+    JOB.expectedAreaM2 = null;
+    const held = await invoiceService.invoiceCompletedJob(JOB.id);
+    expect(held.held).toEqual(['its m²']);
+    expect(invoices.all).toHaveLength(0);
+
+    JOB.expectedAreaM2 = 120;
+    const raised = await invoiceService.invoiceCompletedJob(JOB.id);
+
+    expect(raised).toMatchObject({
+      held: [],
+      sent: [],
+      waiting: [invoices.all[0]?.invoiceNumber],
+    });
+    expect(invoices.all[0]?.status).toBe('draft');
+    expect(sentMessages).toHaveLength(0);
+  });
+
+  it('holds a job charged per kg with no kg, exactly as before', async () => {
+    JOB.areaPriced = false;
+    JOB.weightPriced = true;
+    JOB.expectedWeightKg = null;
+
+    const result = await invoiceService.invoiceCompletedJob(JOB.id);
+
+    expect(result.held).toEqual(['its kg']);
+    expect(invoices.all).toHaveLength(0);
+  });
+
+  it('raises it with no ABN, says so on the bell, and Approve & send refuses until it is added', async () => {
+    const plastago = brands.rows.get(BRAND.plastago);
+    if (plastago) plastago.abn = '';
+
+    await invoiceService.invoiceCompletedJob(JOB.id);
+
+    expect(invoices.all[0]?.status).toBe('draft');
+    expect(officeBells).toHaveLength(1);
+    expect(officeBells[0]?.body).toContain('Settings → Brands');
+    await expect(invoiceService.send([invoices.all[0]?.id ?? ''], OFFICE)).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining('ABN') as unknown,
+    });
+    expect(sentMessages).toHaveLength(0);
+  });
+
+  it('holds an additional-charges invoice raised on approval, with a bell', async () => {
+    ACCOUNT.poPolicy = 'not-required';
+    seedSentBase();
+    charges = [...BASE_CHARGES, DRIVER_CHARGE];
+
+    const result = await invoiceService.billApprovedCharges([JOB.id]);
+
+    const extras = invoices.byKind('additional-charges');
+    expect(result.invoices).toEqual([
+      expect.objectContaining({ kind: 'additional-charges', status: 'draft', change: 'created' }),
+    ]);
+    expect(extras?.lines.map((line) => line.sourceChargeId)).toEqual(['chg3']);
+    expect(officeBells).toHaveLength(1);
+    expect(officeBells[0]).toMatchObject({
+      title: `Job #${String(JOB.jobNumber)} — invoice waiting for approval`,
+      href: `/admin/invoices/${String(extras?.id)}`,
+    });
+    expect(sentMessages).toHaveLength(0);
+    expect(xeroPushes).toEqual([]);
+  });
+
+  it('leaves an additional-charges invoice raised on approval waiting under Send automatically too, as before', async () => {
+    await chooseAutomatic();
+    ACCOUNT.poPolicy = 'not-required';
+    seedSentBase();
+    charges = [...BASE_CHARGES, DRIVER_CHARGE];
+
+    await invoiceService.billApprovedCharges([JOB.id]);
+
+    expect(invoices.byKind('additional-charges')?.status).toBe('draft');
+    expect(officeBells).toHaveLength(0);
+    expect(sentMessages).toHaveLength(0);
+  });
+
+  it('does not ring for an approval whose extras wait on their own PO', async () => {
+    seedSentBase();
+    charges = [...BASE_CHARGES, DRIVER_CHARGE];
+
+    await invoiceService.billApprovedCharges([JOB.id]);
+
+    expect(invoices.byKind('additional-charges')?.status).toBe('awaiting-po');
+    expect(officeBells).toHaveLength(0);
+  });
+
+  it('sends nothing already waiting when the switch moves to Send automatically', async () => {
+    await invoiceService.invoiceCompletedJob(JOB.id);
+    await chooseAutomatic();
+
+    // A replayed completion under the new setting.
+    await invoiceService.invoiceCompletedJob(JOB.id);
+
+    expect(invoices.all).toHaveLength(1);
+    expect(invoices.all[0]?.status).toBe('draft');
+    expect(sentMessages).toHaveLength(0);
+  });
+
+  it('sends on completion again once Send automatically is chosen', async () => {
+    await chooseAutomatic();
+
+    const result = await invoiceService.invoiceCompletedJob(JOB.id);
+
+    expect(invoices.all[0]?.status).toBe('sent');
+    expect(result).toMatchObject({ waiting: [], sent: [invoices.all[0]?.invoiceNumber] });
+    expect(officeBells).toHaveLength(0);
+  });
+
+  it('counts what waits for approval and what waits on a PO', async () => {
+    invoices.seed({ status: 'draft' });
+    invoices.seed({ status: 'draft' });
+    invoices.seed({ status: 'awaiting-po' });
+    invoices.seed({ status: 'sent' });
+
+    await expect(invoiceService.counts(OFFICE)).resolves.toEqual({
+      waitingForApproval: 2,
+      awaitingPo: 1,
+    });
+  });
+
+  it('lets only the office send or count — not the allocator, not a customer', async () => {
+    const draft = invoices.seed({ status: 'draft' });
+
+    await expect(invoiceService.send([draft.id], ALLOCATOR)).rejects.toMatchObject({ status: 403 });
+    await expect(invoiceService.send([draft.id], CUSTOMER)).rejects.toMatchObject({ status: 403 });
+    await expect(invoiceService.counts(ALLOCATOR)).rejects.toMatchObject({ status: 403 });
+    await expect(invoiceService.counts(CUSTOMER)).rejects.toMatchObject({ status: 403 });
+    expect(invoices.all[0]?.status).toBe('draft');
+  });
+
+  it('still refuses Resend on an invoice waiting for approval, and points at Approve & send', async () => {
+    const draft = invoices.seed({ status: 'draft' });
+
+    await expect(invoiceService.resend(draft.id, OFFICE)).rejects.toMatchObject({
+      status: 409,
+      message: 'That invoice has not been sent yet — use Approve & send',
+    });
+  });
+});
+
+/*
+ * The jobs grid's invoice badge (30 Nov). It said "Invoiced" while the only
+ * invoice was still waiting for the office — the customer had nothing.
+ */
+describe('the job’s invoice badge — Waiting for approval (30 Nov)', () => {
+  it('reads Waiting for approval while the base is sent but the extras invoice is not', async () => {
+    invoices.seed({ status: 'sent', jobId: JOB.id, kind: 'base' });
+    const extras = invoices.seed({
+      status: 'awaiting-po',
+      jobId: JOB.id,
+      kind: 'additional-charges',
+    });
+
+    await invoiceService.recordPo(extras.id, 'PO-99002', OFFICE);
+
+    expect(invoiceStatusWrites.at(-1)).toMatchObject({
+      jobId: JOB.id,
+      status: 'waiting-approval',
+    });
+  });
+
+  it('keeps Awaiting PO ahead of Waiting for approval — the PO is the first thing missing', async () => {
+    const base = invoices.seed({ status: 'awaiting-po', jobId: JOB.id, kind: 'base' });
+    invoices.seed({ status: 'awaiting-po', jobId: JOB.id, kind: 'additional-charges' });
+
+    await invoiceService.recordPo(base.id, 'PO-99003', OFFICE);
+
+    expect(invoiceStatusWrites.at(-1)).toMatchObject({ jobId: JOB.id, status: 'awaiting-po' });
+  });
+
+  it('moves to Waiting for approval when Release (PO received) is pressed on the list', async () => {
+    const held = invoices.seed({
+      status: 'awaiting-po',
+      jobId: JOB.id,
+      kind: 'base',
+      poNumber: 'PO-99004',
+    });
+
+    await invoiceService.approve([held.id], OFFICE);
+
+    expect(invoiceStatusWrites.at(-1)).toMatchObject({
+      jobId: JOB.id,
+      status: 'waiting-approval',
+    });
+  });
+
+  it('reads Invoiced once the waiting invoice is approved and sent', async () => {
+    const draft = invoices.seed({ status: 'draft', jobId: JOB.id, kind: 'base' });
+
+    await invoiceService.send([draft.id], OFFICE);
+
+    expect(invoiceStatusWrites.at(-1)).toMatchObject({ jobId: JOB.id, status: 'invoiced' });
   });
 });

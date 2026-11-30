@@ -20,6 +20,11 @@ let issued: Array<{ id: string; issuedTo: string | null; by: string }> = [];
 let scopesSeen: Array<string | null> = [];
 let pickupFiltersSeen: PickupVolumeFilters[] = [];
 let filtersSeen: ReportFilters[] = [];
+/** The highest certificate number so far, as the repository reports it, per call. */
+let nextNumbers: number[] = [];
+/** What each write reports: a clash on a unique field, else written. */
+let createClashes: Array<'reference' | 'job'> = [];
+let yearsAsked: number[] = [];
 
 /** What the repository reports back. Set per test. */
 let figures: {
@@ -155,8 +160,10 @@ vi.mock('../src/domains/reports/report.repository.js', () => ({
     certificateFigures: () =>
       Promise.resolve({ weighingMethod: 'crane-scale' as const, ...figures }),
     createCertificate: (input: Record<string, unknown>) => {
+      const clash = createClashes.shift();
+      if (clash) return Promise.resolve({ taken: clash });
       created.push(input);
-      return Promise.resolve('cert1');
+      return Promise.resolve({ id: 'cert1' });
     },
     issueCertificate: (id: string, issuedTo: string | null, by: string) => {
       if (!issueMatches) return Promise.resolve(false);
@@ -164,7 +171,10 @@ vi.mock('../src/domains/reports/report.repository.js', () => ({
       return Promise.resolve(true);
     },
     certificateExistsForJob: () => Promise.resolve(certificateExists),
-    nextReferenceNumber: () => Promise.resolve(41),
+    nextReferenceNumber: (year: number) => {
+      yearsAsked.push(year);
+      return Promise.resolve(nextNumbers.shift() ?? 41);
+    },
     certificateJobContext: () => Promise.resolve(jobContext),
     certifiableJobsOnRun: () =>
       certifiableJobsThrows
@@ -323,6 +333,9 @@ function certificate(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   created = [];
+  nextNumbers = [];
+  createClashes = [];
+  yearsAsked = [];
   issued = [];
   scopesSeen = [];
   pickupFiltersSeen = [];
@@ -741,8 +754,8 @@ describe('⚠️ certificates (M9.5 · F52)', () => {
     // Draft first, so somebody can notice an unreconciled tip-off before the
     // figures freeze.
     expect(created[0]).not.toHaveProperty('state');
-    expect(created[0]?.reference).toBe('PG-CERT-2026-0041');
   });
+
 
   it('refuses a backwards period', async () => {
     await expect(
@@ -1136,5 +1149,71 @@ describe('automatic drafts from a tip-off', () => {
     expect(result).toEqual({ prepared: 0, issued: 0 });
     expect(created).toHaveLength(0);
     expect(sentEmails).toHaveLength(0);
+  });
+});
+
+describe('certificate numbers — CERT-<year>-<nnnn> (30 Nov)', () => {
+  const prepare = () =>
+    reportService.prepareCertificate(
+      { scope: 'account', accountId: 'acc1', from: '2026-09-01', to: '2026-09-30' },
+      OFFICE,
+    );
+
+  it('drops "PG" and pads the count to four digits', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-30T02:00:00.000Z'));
+    try {
+      await prepare();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(created[0]?.reference).toBe('CERT-2026-0041');
+  });
+
+  it('numbers in Sydney’s year — the morning of 1 January is the new year', async () => {
+    // 31 Dec 14:00 UTC is 1 Jan 01:00 in Sydney (AEDT, UTC+11).
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-31T14:00:00.000Z'));
+    try {
+      await prepare();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(yearsAsked).toEqual([2027]);
+    expect(created[0]?.reference).toBe('CERT-2027-0041');
+  });
+
+  it('takes the next number when another certificate took this one at the same moment', async () => {
+    nextNumbers = [42, 43];
+    createClashes = ['reference'];
+
+    const certificate = await prepare();
+
+    expect(certificate.id).toBe('cert1');
+    expect(created).toHaveLength(1);
+    expect(created[0]?.reference).toMatch(/-0043$/);
+  });
+
+  it('explains — rather than retrying — when the job was certified at the same moment', async () => {
+    createClashes = ['job'];
+
+    await expect(prepare()).rejects.toMatchObject({
+      status: 409,
+      message: 'That job already has a certificate',
+    });
+    expect(yearsAsked).toHaveLength(1);
+    expect(created).toHaveLength(0);
+  });
+
+  it('gives up with a clear message after three clashes in a row', async () => {
+    createClashes = ['reference', 'reference', 'reference'];
+
+    await expect(prepare()).rejects.toMatchObject({
+      status: 409,
+      message: 'Another certificate was being numbered at the same moment. Please try again.',
+    });
+    expect(yearsAsked).toHaveLength(3);
   });
 });

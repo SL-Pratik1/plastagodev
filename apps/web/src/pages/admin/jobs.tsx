@@ -1,4 +1,10 @@
-import { JOB_STATUS_LABELS, JOB_STATUSES, type JobListItem } from '@plastago/shared';
+import {
+  JOB_INVOICE_STATUS_LABELS,
+  JOB_INVOICE_STATUSES,
+  JOB_STATUS_LABELS,
+  JOB_STATUSES,
+  type JobListItem,
+} from '@plastago/shared';
 import { Badge, Card, Pagination, buttonVariants } from '@plastago/ui';
 import { BriefcaseIcon, PlusIcon } from 'lucide-react';
 import { Link } from 'react-router';
@@ -95,12 +101,10 @@ const STATIC_FILTERS: readonly FilterDefinition[] = [
     key: 'invoiceStatus',
     label: 'Invoice',
     allLabel: 'Any invoice state',
-    options: [
-      { value: 'not-invoiced', label: 'Not invoiced' },
-      { value: 'awaiting-po', label: 'Awaiting PO' },
-      { value: 'invoiced', label: 'Invoiced' },
-      { value: 'paid', label: 'Paid' },
-    ],
+    options: JOB_INVOICE_STATUSES.map((status) => ({
+      value: status,
+      label: JOB_INVOICE_STATUS_LABELS[status],
+    })),
   },
   {
     key: 'risk',

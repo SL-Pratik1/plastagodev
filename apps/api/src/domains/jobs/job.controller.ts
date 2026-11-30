@@ -1,7 +1,9 @@
 import type {
   JobAreaUpdateSchema,
   JobWeightUpdateSchema,
+  JobChargeChangeSchema,
   JobChargeDraftSchema,
+  JobChargeRemoveSchema,
   JobCommentDraftSchema,
   JobDraftSchema,
   JobQuantityUpdateSchema,
@@ -224,6 +226,30 @@ export const jobController = {
       callerOf(req),
     );
     res.status(201).json(charge);
+  },
+
+  /** A charge's new quantity, or a percentage re-worked — from the job card (27 Nov). */
+  changeCharge: async (
+    req: ValidatedRequest<{
+      params: typeof JobChargeParamsSchema;
+      body: typeof JobChargeChangeSchema;
+    }>,
+    res: Response,
+  ): Promise<void> => {
+    const { id, chargeId } = req.validated.params;
+    res.json(await jobService.changeCharge(id, chargeId, req.validated.body, callerOf(req)));
+  },
+
+  /** A charge taken off the job (27 Nov). POST: the reason travels in the body. */
+  removeCharge: async (
+    req: ValidatedRequest<{
+      params: typeof JobChargeParamsSchema;
+      body: typeof JobChargeRemoveSchema;
+    }>,
+    res: Response,
+  ): Promise<void> => {
+    const { id, chargeId } = req.validated.params;
+    res.json(await jobService.removeCharge(id, chargeId, req.validated.body, callerOf(req)));
   },
 };
 

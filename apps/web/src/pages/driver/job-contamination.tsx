@@ -33,6 +33,7 @@ import {
   useMarkContaminated,
   useRemovePhoto,
 } from '@/features/driver/queries';
+import { formatTime } from '@/lib/format';
 import { currentPosition } from '@/lib/geolocation';
 
 /**
@@ -118,11 +119,8 @@ export function DriverJobContaminationPage() {
 
 /** "Timber offcuts · Heavy · reported 14:32" — what the job's report said. */
 function describeReport(report: DriverContamination, types: readonly DriverListOption[]): string {
-  const at = new Date(report.reportedAt).toLocaleTimeString('en-AU', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
+  // Sydney time on any phone (30 Nov) — this read the phone's own clock.
+  const at = formatTime(report.reportedAt);
   const what = [
     // A switched-off type keeps its wording (21 Oct); a key never listed shows as itself.
     report.type === null ? null : (optionLabel(types, report.type) ?? report.type),

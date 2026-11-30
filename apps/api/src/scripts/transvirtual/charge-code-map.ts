@@ -1,9 +1,9 @@
-import { CHARGE_CODE_LABELS, type ChargeCode } from '@plastago/shared';
+import { BUILT_IN_CHARGE_LABELS, type BuiltInChargeCode } from '@plastago/shared';
 
 /**
- * TransVirtual's 9 "Additional Services" → this system's `CHARGE_CODES`.
+ * TransVirtual's 9 "Additional Services" → this system's built-in charge codes (`BUILT_IN_CHARGE_CODES`).
  *
- * ⚠️ `CHARGE_CODE_LABELS` (packages/shared/src/schemas/jobs.ts) already reads
+ * ⚠️ `BUILT_IN_CHARGE_LABELS` (packages/shared/src/schemas/jobs.ts) already reads
  * almost verbatim as TransVirtual's own service names — "Fuel levy — Wisdom",
  * "Tipping fuel levy (7.5%)" — because these codes were designed against this
  * same TransVirtual catalog. The 3 codes with no TransVirtual counterpart
@@ -15,7 +15,7 @@ import { CHARGE_CODE_LABELS, type ChargeCode } from '@plastago/shared';
  * column for — sourced from `seed-settings.ts`'s own already-correct table,
  * not invented here.
  */
-export const CHARGE_CODE_MAP: Record<string, ChargeCode> = {
+export const CHARGE_CODE_MAP: Record<string, BuiltInChargeCode> = {
   'contamination charge': 'contamination',
   'extra load time': 'extra-load-time',
   'fuel levy': 'fuel-levy',
@@ -28,7 +28,7 @@ export const CHARGE_CODE_MAP: Record<string, ChargeCode> = {
 };
 
 /** Matches `seed-settings.ts`'s own values — not TransVirtual-sourced, TV has no such columns. */
-const BEHAVIOUR_DEFAULTS: Record<ChargeCode, { requiresApproval: boolean; driverRaisable: boolean }> = {
+const BEHAVIOUR_DEFAULTS: Record<BuiltInChargeCode, { requiresApproval: boolean; driverRaisable: boolean }> = {
   'service-fee': { requiresApproval: false, driverRaisable: false },
   'area-charge': { requiresApproval: false, driverRaisable: false },
   'weight-charge': { requiresApproval: false, driverRaisable: false },
@@ -47,7 +47,7 @@ const BEHAVIOUR_DEFAULTS: Record<ChargeCode, { requiresApproval: boolean; driver
 };
 
 export interface ResolvedCharge {
-  code: ChargeCode;
+  code: BuiltInChargeCode;
   label: string;
   requiresApproval: boolean;
   driverRaisable: boolean;
@@ -56,5 +56,5 @@ export interface ResolvedCharge {
 export function resolveChargeCode(tvServiceName: string): ResolvedCharge | null {
   const code = CHARGE_CODE_MAP[tvServiceName.trim().toLowerCase()];
   if (!code) return null;
-  return { code, label: CHARGE_CODE_LABELS[code], ...BEHAVIOUR_DEFAULTS[code] };
+  return { code, label: BUILT_IN_CHARGE_LABELS[code], ...BEHAVIOUR_DEFAULTS[code] };
 }

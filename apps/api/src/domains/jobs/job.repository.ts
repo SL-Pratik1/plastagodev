@@ -1,5 +1,7 @@
 import type {
   AppliedRate,
+  BilledWeightSource,
+  LoadType,
   MapPin,
   RunSheetStop,
   BrandId,
@@ -15,6 +17,7 @@ import type {
   JobListItem,
   JobStatus,
   InvoiceKind,
+  InvoiceStatus,
   LocationSource,
   Money,
   PageMeta,
@@ -27,7 +30,8 @@ import mongoose from 'mongoose';
 import { UNKNOWN_ZONE_LABEL, toObjectId, zoneLabels } from '../settings/zone-lookup.js';
 import { centsToMoney, fromDecimal128, moneyToCents, toDecimal128 } from '../../lib/money.js';
 import { toJobPhotoViews } from './job-photo.view.js';
-import { InvoiceLineModel } from '../invoices/invoice.model.js';
+import { kgToBill, weightBillingOf, type WeightFacts } from './billed-weight.js';
+import { InvoiceLineModel, InvoiceModel } from '../invoices/invoice.model.js';
 import { AccountModel } from '../accounts/account.model.js';
 // Read for the run's DATE — the day a truck is booked — and nothing else.
 import { RunModel } from '../dispatch/run.model.js';
@@ -223,6 +227,12 @@ interface RawJob {
   recoveredWeightBasis: WeightBasis | null;
   /** Absent on every job weighed before 16 Nov. */
   weighingMethod?: WeighingMethod | null;
+  /** The kg a per-kg job is billed on, and from where (27 Nov). Absent before then. */
+  billedWeightKg?: number | null;
+  billedWeightSource?: BilledWeightSource | null;
+  weighbridgeAt?: Date | null;
+  /** The driver's bagged / hand-load answer. Null until the weights are saved. */
+  loadType?: LoadType | null;
   bagCount: number;
   collectedBagCount: number | null;
   freightItemId: mongoose.Types.ObjectId;
@@ -433,6 +443,15 @@ export const jobRepository = {
       areaPriced: (row.appliedRate?.weightChargeKind ?? 'per-m2') === 'per-m2',
       // Charged per kg (16 Nov) — cannot be invoiced without its kg.
       weightPriced: row.appliedRate?.weightChargeKind === 'per-kg',
+      /*
+       * What it is billed on, and where from (27 Nov). Editable here only while
+       * it is on no invoice; the service widens that to "on an unsent one",
+       * which needs the invoices.
+       */
+      weightBilling: weightBillingOf(
+        weightFactsOf(row),
+        row.invoiceStatus === 'not-invoiced',
+      ),
       notes: row.notes,
       exceptionReason: row.exceptionReason,
       exceptionNote: row.exceptionNote,
@@ -1290,7 +1309,286 @@ export const jobRepository = {
       ? { code: removed.code, raisedBy: removed.raisedBy ?? null, note: removed.note ?? null }
       : null;
   },
+
+  /* ── Changing a charge on the job card (Matt, 27 Nov) ──────────────────── */
+
+  /** One charge of THIS job, as a change needs it. Null when it is not on the job (any more). */
+  async findChargeOnJob(jobId: string, chargeId: string): Promise<ChargeForChange | null> {
+    if (!mongoose.isValidObjectId(jobId) || !mongoose.isValidObjectId(chargeId)) return null;
+    const row = await JobChargeModel.findOne({
+      _id: new mongoose.Types.ObjectId(chargeId),
+      jobId: new mongoose.Types.ObjectId(jobId),
+    }).lean<RawJobCharge & { addedOnInvoiceKind?: InvoiceKind | null }>();
+    return row ? toChargeForChange(row) : null;
+  },
+
+  /**
+   * The live charges of these codes on a job — what a re-price re-works when
+   * one of them is a percentage of the job's price. Rejected ones and ones
+   * added on an invoice (a share of THAT invoice) are left alone.
+   */
+  async chargesWithCodes(jobId: string, codes: readonly string[]): Promise<ChargeForChange[]> {
+    if (!mongoose.isValidObjectId(jobId) || codes.length === 0) return [];
+    const rows = await JobChargeModel.find({
+      jobId: new mongoose.Types.ObjectId(jobId),
+      code: { $in: [...codes] },
+      approvalState: { $ne: 'rejected' },
+      source: { $in: ['office', 'system'] },
+      addedOnInvoiceKind: null,
+    }).lean<Array<RawJobCharge & { addedOnInvoiceKind?: InvoiceKind | null }>>();
+    return rows.map(toChargeForChange);
+  },
+
+  /**
+   * The invoice each of these charges is on.
+   *
+   * A charge is billed once, so there is normally one. Where one somehow sits
+   * on two, the invoice that has gone out wins — it is the one that fixes the
+   * figure.
+   */
+  async invoicesForCharges(chargeIds: readonly string[]): Promise<Map<string, ChargeInvoice>> {
+    const ids = chargeIds.filter((id) => mongoose.isValidObjectId(id));
+    if (ids.length === 0) return new Map();
+
+    const lines = await InvoiceLineModel.find(
+      { sourceChargeId: { $in: ids.map((id) => new mongoose.Types.ObjectId(id)) } },
+      { invoiceId: 1, sourceChargeId: 1 },
+    ).lean<
+      Array<{ invoiceId: mongoose.Types.ObjectId; sourceChargeId: mongoose.Types.ObjectId }>
+    >();
+    if (lines.length === 0) return new Map();
+
+    const byId = await describeInvoices({
+      _id: { $in: [...new Set(lines.map((line) => line.invoiceId.toHexString()))] },
+    });
+
+    const result = new Map<string, ChargeInvoice>();
+    for (const line of lines) {
+      const invoice = byId.get(line.invoiceId.toHexString());
+      if (!invoice) continue;
+      const key = line.sourceChargeId.toHexString();
+      const held = result.get(key);
+      // The one that has gone out wins.
+      if (!held || (held.sentAt === null && invoice.sentAt !== null)) result.set(key, invoice);
+    }
+    return result;
+  },
+
+  /**
+   * A job's invoices with lines typed in by hand — imported, or seeded for a
+   * demo — whose lines name no charge. Whether such an invoice billed a given
+   * charge cannot be told, so the job card does not change one under it.
+   * Sent ones first: they are the ones that fix a figure.
+   */
+  async typedInvoicesForJob(jobId: string): Promise<ChargeInvoice[]> {
+    if (!mongoose.isValidObjectId(jobId)) return [];
+    const invoices = await describeInvoices({ jobId: new mongoose.Types.ObjectId(jobId) });
+    return [...invoices.values()]
+      .filter((invoice) => invoice.typedLineCount > 0)
+      .sort((a, b) => Number(b.sentAt !== null) - Number(a.sentAt !== null));
+  },
+
+  /** An invoice's state now — to tell whether it went out while a charge on it was changing. */
+  async invoiceState(
+    invoiceId: string,
+  ): Promise<{ status: InvoiceStatus; inXero: boolean } | null> {
+    if (!mongoose.isValidObjectId(invoiceId)) return null;
+    const row = await InvoiceModel.findById(invoiceId, { status: 1, xeroInvoiceId: 1 }).lean<{
+      status: InvoiceStatus;
+      xeroInvoiceId?: string | null;
+    }>();
+    return row
+      ? {
+          status: row.status,
+          inXero: typeof row.xeroInvoiceId === 'string' && row.xeroInvoiceId !== '',
+        }
+      : null;
+  },
+
+  /**
+   * New figures for a charge — only if it still reads as the person saw it.
+   *
+   * ⚠️ The figures and the approval state are part of the FILTER: two people
+   * changing the same charge, or a change racing an approval, must not both
+   * win. False when it moved (or went) in the meantime.
+   */
+  async repriceChargeIf(
+    jobId: string,
+    chargeId: string,
+    seen: { quantity: number; amount: Money; approvalState: ChargeApprovalState },
+    figures: { quantity: number; unitRate: Money; amount: Money },
+  ): Promise<boolean> {
+    if (!mongoose.isValidObjectId(jobId) || !mongoose.isValidObjectId(chargeId)) return false;
+    const updated = await JobChargeModel.updateOne(
+      {
+        _id: new mongoose.Types.ObjectId(chargeId),
+        jobId: new mongoose.Types.ObjectId(jobId),
+        quantity: seen.quantity,
+        amount: toDecimal128(seen.amount),
+        approvalState: seen.approvalState,
+      },
+      {
+        $set: {
+          quantity: figures.quantity,
+          unitRate: toDecimal128(figures.unitRate),
+          amount: toDecimal128(figures.amount),
+        },
+      },
+    );
+    return updated.matchedCount === 1;
+  },
+
+  /**
+   * Takes a charge off its job — only if it still reads as the person saw it.
+   * Returns the whole stored row, so a failed invoice rebuild can put it back
+   * exactly (same id, same approval record); null when it moved or was gone.
+   */
+  async deleteChargeIf(
+    jobId: string,
+    chargeId: string,
+    seen: { quantity: number; amount: Money; approvalState: ChargeApprovalState },
+  ): Promise<StoredCharge | null> {
+    if (!mongoose.isValidObjectId(jobId) || !mongoose.isValidObjectId(chargeId)) return null;
+    const removed = await JobChargeModel.findOneAndDelete({
+      _id: new mongoose.Types.ObjectId(chargeId),
+      jobId: new mongoose.Types.ObjectId(jobId),
+      quantity: seen.quantity,
+      amount: toDecimal128(seen.amount),
+      approvalState: seen.approvalState,
+    }).lean<StoredCharge>();
+    return removed ?? null;
+  },
+
+  /** Every charge on a job, as a change reads it — for saying what may be changed. */
+  async chargesOfJob(jobId: string): Promise<ChargeForChange[]> {
+    if (!mongoose.isValidObjectId(jobId)) return [];
+    const rows = await JobChargeModel.find({ jobId: new mongoose.Types.ObjectId(jobId) }).lean<
+      Array<RawJobCharge & { addedOnInvoiceKind?: InvoiceKind | null }>
+    >();
+    return rows.map(toChargeForChange);
+  },
+
+  /** Puts back a charge `deleteChargeIf` removed, exactly as it was. */
+  async restoreCharge(stored: StoredCharge): Promise<void> {
+    await JobChargeModel.collection.insertOne(stored);
+  },
 };
+
+/** One charge as a change on the job card reads it (27 Nov). */
+export interface ChargeForChange {
+  id: string;
+  code: ChargeCode;
+  description: string;
+  quantity: number;
+  unitRate: Money;
+  amount: Money;
+  source: ChargeSource;
+  approvalState: ChargeApprovalState;
+  addedOnInvoiceKind: InvoiceKind | null;
+}
+
+/** The invoice a charge is on, as a change needs to know it. */
+export interface ChargeInvoice {
+  invoiceId: string;
+  invoiceNumber: number;
+  brandId: string;
+  status: InvoiceStatus;
+  sentAt: Date | null;
+  inXero: boolean;
+  lineCount: number;
+  /** Lines with no job charge behind them — see `ChargeInvoiceForRule`. */
+  typedLineCount: number;
+}
+
+/**
+ * The invoices matching a filter, as a charge change needs to know them: their
+ * number, brand, whether they went out, and how many of their lines are
+ * built from charges and how many typed in by hand.
+ */
+async function describeInvoices(
+  filter: { _id: { $in: string[] } } | { jobId: mongoose.Types.ObjectId },
+): Promise<Map<string, ChargeInvoice>> {
+  const invoices = await InvoiceModel.find(filter, {
+    invoiceNumber: 1,
+    brandId: 1,
+    status: 1,
+    sentAt: 1,
+    xeroInvoiceId: 1,
+  }).lean<
+    Array<{
+      _id: mongoose.Types.ObjectId;
+      invoiceNumber: number;
+      brandId: mongoose.Types.ObjectId;
+      status: InvoiceStatus;
+      sentAt?: Date | null;
+      xeroInvoiceId?: string | null;
+    }>
+  >();
+  if (invoices.length === 0) return new Map();
+
+  const counts = await InvoiceLineModel.aggregate<{
+    _id: mongoose.Types.ObjectId;
+    lines: number;
+    typed: number;
+  }>([
+    { $match: { invoiceId: { $in: invoices.map((invoice) => invoice._id) } } },
+    {
+      $group: {
+        _id: '$invoiceId',
+        lines: { $sum: 1 },
+        // Typed in by hand: no job charge behind the line.
+        typed: { $sum: { $cond: [{ $ifNull: ['$sourceChargeId', false] }, 0, 1] } },
+      },
+    },
+  ]);
+  const lineCounts = new Map(counts.map((row) => [row._id.toHexString(), row]));
+
+  return new Map(
+    invoices.map((invoice): [string, ChargeInvoice] => [
+      invoice._id.toHexString(),
+      {
+        invoiceId: invoice._id.toHexString(),
+        invoiceNumber: invoice.invoiceNumber,
+        brandId: invoice.brandId.toHexString(),
+        status: invoice.status,
+        sentAt: invoice.sentAt ?? null,
+        inXero: typeof invoice.xeroInvoiceId === 'string' && invoice.xeroInvoiceId !== '',
+        lineCount: lineCounts.get(invoice._id.toHexString())?.lines ?? 0,
+        typedLineCount: lineCounts.get(invoice._id.toHexString())?.typed ?? 0,
+      },
+    ]),
+  );
+}
+
+/** A charge's stored row, whole — only ever handed back to `restoreCharge`. */
+export type StoredCharge = { _id: mongoose.Types.ObjectId } & Record<string, unknown>;
+
+function toChargeForChange(
+  row: RawJobCharge & { addedOnInvoiceKind?: InvoiceKind | null },
+): ChargeForChange {
+  return {
+    id: row._id.toHexString(),
+    code: row.code,
+    description: row.description,
+    quantity: row.quantity,
+    // Its own rate, to the places it was stored with: a new quantity is priced on it.
+    unitRate: rateFromDecimal128(row.unitRate),
+    amount: fromDecimal128(row.amount),
+    source: row.source,
+    approvalState: row.approvalState,
+    addedOnInvoiceKind: row.addedOnInvoiceKind ?? null,
+  };
+}
+
+/**
+ * A stored RATE as a string, keeping up to four places. `fromDecimal128` keeps
+ * two, which is right for an amount and would re-price "0.1625 × 400" wrongly.
+ */
+function rateFromDecimal128(value: mongoose.Types.Decimal128): Money {
+  const match = /^(-?\d+)(?:\.(\d{1,4})\d*)?$/.exec(value.toString());
+  if (!match) return fromDecimal128(value);
+  return `${match[1] ?? '0'}.${(match[2] ?? '').padEnd(2, '0')}`;
+}
 
 /* ── Mapping ─────────────────────────────────────────────────────────────── */
 
@@ -1339,6 +1637,9 @@ function toJobCharge(charge: RawJobCharge, invoicedIds: ReadonlySet<string>): Jo
     decidedAt: charge.decidedAt ? charge.decidedAt.toISOString() : null,
     decisionNote: charge.decisionNote ?? null,
     invoiced: invoicedIds.has(charge._id.toHexString()),
+    // Filled in by the service, for the roles that may change charges (27 Nov).
+    onInvoice: null,
+    changes: { edit: null, remove: false, note: null },
   };
 }
 
@@ -1682,7 +1983,10 @@ export interface JobPricingInputs {
   jobNumber: number;
   zoneId: string;
   expectedAreaM2: number | null;
-  /** Per-kg pricing (16 Nov). */
+  /**
+   * The kg a per-kg price is worked on (16 Nov): the BILLED kg once the job is
+   * finished and weighed (27 Nov), else the kg it was booked at.
+   */
   expectedWeightKg: number | null;
   bagCount: number;
   freightItemId: string;
@@ -1696,6 +2000,7 @@ const PRICING_PROJECTION = {
   zoneId: 1,
   expectedAreaM2: 1,
   expectedWeightKg: 1,
+  billedWeightKg: 1,
   bagCount: 1,
   freightItemId: 1,
   itemQuantity: 1,
@@ -1709,6 +2014,7 @@ function toPricingInputs(row: {
   zoneId: mongoose.Types.ObjectId;
   expectedAreaM2: number | null;
   expectedWeightKg?: number | null;
+  billedWeightKg?: number | null;
   bagCount: number;
   freightItemId: mongoose.Types.ObjectId;
   itemQuantity?: number;
@@ -1720,7 +2026,11 @@ function toPricingInputs(row: {
     jobNumber: row.jobNumber,
     zoneId: row.zoneId.toHexString(),
     expectedAreaM2: row.expectedAreaM2,
-    expectedWeightKg: row.expectedWeightKg ?? null,
+    // Billed once settled (27 Nov) — see `kgToBill`.
+    expectedWeightKg: kgToBill({
+      billedWeightKg: row.billedWeightKg ?? null,
+      expectedWeightKg: row.expectedWeightKg ?? null,
+    }),
     bagCount: row.bagCount,
     freightItemId: row.freightItemId.toHexString(),
     // A job from before 6 Nov that boot has not reached yet held one of it.
@@ -2020,6 +2330,126 @@ export async function setExpectedArea(jobId: string, expectedAreaM2: number): Pr
   return updated.matchedCount === 1;
 }
 
+/** The facts the billed-weight rule reads, off a stored job (27 Nov). */
+function weightFactsOf(row: {
+  status: JobStatus;
+  runId?: mongoose.Types.ObjectId | null;
+  expectedWeightKg?: number | null;
+  billedWeightKg?: number | null;
+  billedWeightSource?: BilledWeightSource | null;
+  loadType?: LoadType | null;
+  recoveredWeightKg: number | null;
+  recoveredWeightBasis: WeightBasis | null;
+  weighingMethod?: WeighingMethod | null;
+  weighbridgeAt?: Date | null;
+  appliedRate?: { weightChargeKind?: string | null } | null;
+}): WeightFacts {
+  return {
+    status: row.status,
+    weightPriced: row.appliedRate?.weightChargeKind === 'per-kg',
+    onRun: Boolean(row.runId),
+    expectedWeightKg: row.expectedWeightKg ?? null,
+    billedWeightKg: row.billedWeightKg ?? null,
+    billedWeightSource: row.billedWeightSource ?? null,
+    loadType: row.loadType ?? null,
+    recoveredWeightKg: row.recoveredWeightKg,
+    recoveredWeightBasis: row.recoveredWeightBasis,
+    weighingMethod: row.weighingMethod ?? null,
+    weighbridgeAt: row.weighbridgeAt ?? null,
+  };
+}
+
+/** A job's billed-weight facts, unscoped — for the services that settle them. */
+export async function weightFactsFor(
+  jobId: string,
+): Promise<(WeightFacts & { jobNumber: number; invoiceStatus: Job['invoiceStatus'] }) | null> {
+  if (!mongoose.isValidObjectId(jobId)) return null;
+  const row = await JobModel.findById(jobId, {
+    jobNumber: 1,
+    status: 1,
+    invoiceStatus: 1,
+    runId: 1,
+    expectedWeightKg: 1,
+    billedWeightKg: 1,
+    billedWeightSource: 1,
+    loadType: 1,
+    recoveredWeightKg: 1,
+    recoveredWeightBasis: 1,
+    weighingMethod: 1,
+    weighbridgeAt: 1,
+    'appliedRate.weightChargeKind': 1,
+  }).lean<Parameters<typeof weightFactsOf>[0] & {
+    jobNumber: number;
+    invoiceStatus: Job['invoiceStatus'];
+  }>();
+  if (!row) return null;
+  return { ...weightFactsOf(row), jobNumber: row.jobNumber, invoiceStatus: row.invoiceStatus };
+}
+
+/**
+ * Write the kg a per-kg job is billed on, and where it came from (27 Nov).
+ *
+ * ⚠️ `unlessOffice` is part of the FILTER: an automatic figure — a crane
+ * reading, a weighbridge docket — must lose to a Set kg the office typed a
+ * moment before, not overwrite it. False when nothing was written.
+ */
+export async function setBilledWeight(
+  jobId: string,
+  billed: { kg: number | null; source: BilledWeightSource | null },
+  options: { unlessOffice: boolean },
+): Promise<boolean> {
+  if (!mongoose.isValidObjectId(jobId)) return false;
+  const updated = await JobModel.updateOne(
+    {
+      _id: new mongoose.Types.ObjectId(jobId),
+      status: { $ne: 'cancelled' },
+      ...(options.unlessOffice ? { billedWeightSource: { $ne: 'office' } } : {}),
+    },
+    { $set: { billedWeightKg: billed.kg, billedWeightSource: billed.source } },
+  );
+  return updated.matchedCount === 1;
+}
+
+/**
+ * Moves a job's quoted price by one line's change (27 Nov) — its kg line, after
+ * a re-weigh on a job already on an unsent invoice, where `replaceQuote` (on no
+ * invoice only) cannot reach. GST is worked out once on the new subtotal, the
+ * way a quote does. Conditional on the price it read, so two changes at once
+ * cannot both apply to the same starting figure. Null when that lost a race.
+ */
+export async function shiftQuotedTotals(jobId: string, deltaCents: number): Promise<Money | null> {
+  if (!mongoose.isValidObjectId(jobId)) return null;
+  const _id = new mongoose.Types.ObjectId(jobId);
+  const row = await JobModel.findById(_id, { totalExGst: 1 }).lean<{
+    totalExGst: mongoose.Types.Decimal128;
+  }>();
+  if (!row) return null;
+
+  const subtotal = moneyToCents(fromDecimal128(row.totalExGst)) + deltaCents;
+  const gst = Math.round(subtotal / 10);
+  const updated = await JobModel.updateOne(
+    { _id, totalExGst: row.totalExGst },
+    {
+      $set: {
+        totalExGst: toDecimal128(centsToMoney(subtotal)),
+        gst: toDecimal128(centsToMoney(gst)),
+        totalIncGst: toDecimal128(centsToMoney(subtotal + gst)),
+      },
+    },
+  );
+  return updated.matchedCount === 1 ? centsToMoney(subtotal) : null;
+}
+
+/** Stamps the jobs a weighbridge docket reached (27 Nov) — see `weighbridgeAt` on the model. */
+export async function markWeighbridged(jobIds: readonly string[], at: Date): Promise<void> {
+  const ids = jobIds.filter((id) => mongoose.isValidObjectId(id));
+  if (ids.length === 0) return;
+  await JobModel.updateMany(
+    { _id: { $in: ids.map((id) => new mongoose.Types.ObjectId(id)) } },
+    { $set: { weighbridgeAt: at } },
+  );
+}
+
 /**
  * Set a job's kg (Matt, 16 Nov) — the same guard as the m²: never once it is
  * on an invoice, never on a cancelled job. False when that lost a race.
@@ -2147,7 +2577,7 @@ export async function completionEvidence(
  */
 export async function setInvoiceStatus(
   jobId: string,
-  status: 'not-invoiced' | 'awaiting-po' | 'invoiced' | 'paid',
+  status: Job['invoiceStatus'],
   invoiceNumber?: number | null,
 ): Promise<void> {
   if (!mongoose.isValidObjectId(jobId)) return;

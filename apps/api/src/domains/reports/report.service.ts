@@ -15,6 +15,7 @@ import type {
   ZoneVolumeReport,
 } from '@plastago/shared';
 import { AppError } from '../../lib/app-error.js';
+import { todayInSydney } from '../../lib/business-day.js';
 import { logger } from '../../lib/logger.js';
 import { centsToMoney, moneyToCents } from '../../lib/money.js';
 import { getMailer } from '../../integrations/messaging.js';
@@ -308,8 +309,6 @@ export const reportService = {
       figures.areaJobs === figures.jobs,
     );
 
-    const reference = await nextReference();
-
     /*
      * The site, the pickup number and the docket, on a job-scoped certificate.
      *
@@ -321,8 +320,7 @@ export const reportService = {
       ? await reportRepository.certificateJobContext(input.jobId)
       : null;
 
-    const id = await reportRepository.createCertificate({
-      reference,
+    const fields = {
       scope: input.scope,
       accountId: account.id,
       accountName: account.name,
@@ -356,7 +354,26 @@ export const reportService = {
       weighingMethod: figures.weighingMethod,
       docketNumber: jobContext?.docketNumber ?? null,
       tippedOffAt: jobContext?.tippedOffAt ?? null,
-    });
+    } as const;
+
+    /*
+     * The number is taken as the record is written. Two certificates prepared
+     * at the same moment read the same "next" number; the unique index lets one
+     * have it, and the other simply takes the number after.
+     */
+    let created: { id: string; reference: string } | null = null;
+    for (let attempt = 0; attempt < REFERENCE_ATTEMPTS && !created; attempt += 1) {
+      const reference = await nextReference();
+      const outcome = await reportRepository.createCertificate({ reference, ...fields });
+      if ('id' in outcome) created = { id: outcome.id, reference };
+      else if (outcome.taken === 'job') throw AppError.conflict('That job already has a certificate');
+    }
+    if (!created) {
+      throw AppError.conflict(
+        'Another certificate was being numbered at the same moment. Please try again.',
+      );
+    }
+    const { id, reference } = created;
 
     const certificate = await reportRepository.findCertificate(id, null);
     if (!certificate) throw new Error('Certificate vanished immediately after being created');
@@ -781,11 +798,24 @@ function certificateTypeFor(chosen: CertificateType, everyPickupHasArea: boolean
   return chosen === 'm2-and-kg' && everyPickupHasArea ? 'm2-and-kg' : 'kg-only';
 }
 
-/** `PG-CERT-2026-0041` — readable off a printed page by an auditor. */
+/** Tries at a free certificate number before giving up — see `prepareCertificate`. */
+const REFERENCE_ATTEMPTS = 3;
+
+/**
+ * `CERT-2026-0042` — readable off a printed page by an auditor.
+ *
+ * No "PG" since 30 Nov: a certificate can be issued under any brand (6 Nov),
+ * so the number should not name one. Certificates already issued keep their
+ * `PG-CERT-…` number, and the count carries on from them.
+ *
+ * The year is Sydney's, not the server's: on a UTC server, a certificate
+ * prepared on the morning of 1 January in Sydney would otherwise be numbered
+ * in the year that had just ended.
+ */
 async function nextReference(): Promise<string> {
-  const year = new Date().getFullYear();
+  const year = Number(todayInSydney().slice(0, 4));
   const next = await reportRepository.nextReferenceNumber(year);
-  return `PG-CERT-${String(year)}-${String(next).padStart(4, '0')}`;
+  return `CERT-${String(year)}-${String(next).padStart(4, '0')}`;
 }
 
 /** One decimal place. Areas and weights are measurements, not currency. */

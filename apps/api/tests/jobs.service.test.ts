@@ -460,6 +460,31 @@ describe('the estimate, out of area (25 Nov)', () => {
     expect(preview.subtotalExGst).toBe('351.75');
   });
 
+  it('adds nothing, and asks no map, once Out of area is switched off (27 Nov)', async () => {
+    outOfAreaAnswer = { kind: 'outside', zoneId: ZONE.sydney, zoneLabel: 'Sydney', km: 12 };
+    await settings.repository.setAdditionalServiceActive('out-of-area', false);
+
+    const preview = await jobService.preview(draft(), OFFICE);
+
+    expect(preview.outOfArea).toBeNull();
+    expect(preview.lines.some((line) => line.code === 'out-of-area')).toBe(false);
+    expect(preview.subtotalExGst).toBe('351.75');
+    expect(outOfAreaAsked).toHaveLength(0);
+  });
+
+  it('uses the name it has today — a renamed Out of area reaches the estimate', async () => {
+    outOfAreaAnswer = { kind: 'outside', zoneId: ZONE.sydney, zoneLabel: 'Sydney', km: 12 };
+    await settings.repository.updateAdditionalService('out-of-area', {
+      label: 'Distance charge',
+      value: '2.00',
+      requiresApproval: false,
+    });
+
+    const preview = await jobService.preview(draft(), OFFICE);
+
+    expect(preview.lines.at(-1)?.description).toBe('Distance charge — 12 km beyond Sydney');
+  });
+
   it('looks up no street before one is typed — the suburb’s pin stands in', async () => {
     await jobService.preview(draft({ addressLine: 'quote' }), OFFICE);
 

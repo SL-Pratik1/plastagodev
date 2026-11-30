@@ -1,6 +1,5 @@
 import {
-  CHARGE_CODES,
-  type ChargeCode,
+  BILLED_WEIGHT_SOURCE_LABELS,
   type Invoice,
   type InvoiceChangeAction,
   type InvoiceChargeAdd,
@@ -8,6 +7,7 @@ import {
   type InvoiceLineRemove,
 } from '@plastago/shared';
 import type {
+  InvoiceCounts,
   InvoiceDownload,
   InvoiceDownloads,
   InvoiceKind,
@@ -19,6 +19,7 @@ import type {
   Role,
 } from '@plastago/shared';
 import { AppError } from '../../lib/app-error.js';
+import { formatMoney } from '../../integrations/invoice-pdf.js';
 import { getStorage } from '../../integrations/storage.js';
 import { logger } from '../../lib/logger.js';
 import { applyRate, centsToMoney, moneyToCents } from '../../lib/money.js';
@@ -33,7 +34,9 @@ import {
   billableCharges,
   completionEvidence,
   jobRepository,
+  setBilledWeight,
   setInvoiceStatus,
+  weightFactsFor,
 } from '../jobs/job.repository.js';
 import { REQUIRED_PHOTOS } from '../jobs/photo-protocol.js';
 import { pricingService } from '../settings/pricing.service.js';
@@ -159,6 +162,21 @@ export interface AutoInvoiceOutcome {
   invoiced: number[];
   /** Invoice numbers that went out. */
   sent: number[];
+  /**
+   * Invoice numbers raised and left waiting for the office to approve and
+   * send — the Super Admin's "Hold invoices for approval" (27 Nov).
+   */
+  waiting: number[];
+}
+
+/**
+ * Every "waiting for approval" bell about one job starts with this (27 Nov).
+ * The rest of the key is the ids of the invoices it is about, so a NEW set of
+ * waiting invoices on the same job — an extras invoice a week later — is a new
+ * bell, while billing the same set again only refreshes the wording.
+ */
+function approvalBellPrefix(jobId: string): string {
+  return `invoice-approval:${jobId}:`;
 }
 
 export const invoiceService = {
@@ -167,6 +185,15 @@ export const invoiceService = {
     caller: Caller,
   ): Promise<{ data: InvoiceListItem[]; meta: PageMeta }> {
     return invoiceRepository.list(query, scopeFor(caller));
+  },
+
+  /**
+   * How many invoices wait for the office to approve and send, and how many
+   * wait on a purchase order (27 Nov) — the Invoices page's tab badges.
+   */
+  async counts(caller: Caller): Promise<InvoiceCounts> {
+    assertFinance(caller);
+    return invoiceRepository.counts();
   },
 
   async get(id: string, caller: Caller): Promise<Invoice> {
@@ -186,17 +213,20 @@ export const invoiceService = {
         xeroSentAs: null,
         xeroSentAsReason: null,
         changes: [],
+        weightBilling: null,
         lines: invoice.lines.map((line) => ({ ...line, removable: false })),
       };
     }
 
-    const [emails, changes] = await Promise.all([
+    const [emails, changes, weightBilling] = await Promise.all([
       notificationRepository.sendsForInvoice(invoice.id, INVOICE_EMAIL_EVENT),
       invoiceRepository.changesFor(invoice.id),
+      weightBillingOn(invoice),
     ]);
     return {
       ...invoice,
       changes,
+      weightBilling,
       emails: emails.map((email) => ({
         to: email.toMasked,
         at: email.sentAt.toISOString(),
@@ -259,6 +289,10 @@ export const invoiceService = {
         await jobRepository.repriceCharge(line.sourceChargeId, previous);
         throw error;
       }
+      // A per-kg job's kg line (27 Nov): the office's kg now — see `lockOfficeKg`.
+      if (after.quantity !== before.quantity) {
+        await lockOfficeKg(invoice.jobId, line.sourceChargeId, after.quantity);
+      }
     } else if (!(await invoiceRepository.repriceLooseLine(invoiceId, lineId, after))) {
       throw sentWhileChanging();
     }
@@ -296,10 +330,23 @@ export const invoiceService = {
     }
     await assertBuiltFromCharges(invoice);
 
-    const service = (CHARGE_CODES as readonly string[]).includes(input.code)
-      ? await settingsRepository.findAdditionalService(input.code)
-      : null;
-    if (!service || service.systemGenerated || DRIVER_REPORTED.has(input.code)) {
+    /*
+     * Any type on the Settings list — the office's own included (27 Nov) —
+     * switched on, and one the office adds by hand. Contamination and a futile
+     * pickup come from the driver's report; extra bags from the bag count.
+     */
+    const service = await settingsRepository.findAdditionalService(input.code);
+    if (service && !service.active) {
+      throw AppError.conflict(
+        `${service.label} is switched off, so it can't be added. Switch it on in Settings → Pricing → Additional charges.`,
+      );
+    }
+    if (
+      !service ||
+      !service.addable ||
+      service.systemGenerated ||
+      DRIVER_REPORTED.has(input.code)
+    ) {
       throw AppError.validation('That charge cannot be added to an invoice', [
         { path: 'code', message: 'Choose a charge from the list' },
       ]);
@@ -332,7 +379,7 @@ export const invoiceService = {
 
     const chargeId = await jobRepository.addOfficeCharge({
       jobId: invoice.jobId,
-      code: input.code as ChargeCode,
+      code: input.code,
       description: service.label,
       quantity,
       unitRate,
@@ -428,6 +475,13 @@ export const invoiceService = {
    * to go. An invoice that needs a PO the job does not have stays in Awaiting
    * PO, exactly as before; extra charges still wait for approval.
    *
+   * ── …unless the office holds it (27 Nov) ──────────────────────────────────
+   * Matthew, at the show-and-tell: *"approve every invoice for now would be the
+   * go."* With the Super Admin's "Hold invoices for approval" — the default —
+   * the invoice is raised and STOPS: not emailed, not in Xero. The office gets
+   * one bell per job, checks it, and presses Approve & send, which is the same
+   * delivery as below. "Send automatically" is the 21 Oct behaviour, unchanged.
+   *
    * ── Why it checks the evidence first ──────────────────────────────────────
    * Nobody looks at the job before it is billed any more. The photos and what
    * the driver collected are what defend the charge, so a job missing them is
@@ -438,7 +492,7 @@ export const invoiceService = {
    * a bell and Raise invoice finishes it.
    */
   async invoiceCompletedJob(jobId: string): Promise<AutoInvoiceOutcome> {
-    const outcome: AutoInvoiceOutcome = { held: [], invoiced: [], sent: [] };
+    const outcome: AutoInvoiceOutcome = { held: [], invoiced: [], sent: [], waiting: [] };
     let jobNumber: number | null = null;
 
     try {
@@ -490,52 +544,34 @@ export const invoiceService = {
       const ready = billed.invoices.filter((invoice) => invoice.status === 'draft');
       if (ready.length === 0) return outcome;
 
-      // Raised, but not sent, while the PDF would print a blank FROM — a tax
-      // invoice with no supplier or ABN. The office is told once, per job.
-      const missingDetails = await businessDetailsProblem([job.brandId]);
-      if (missingDetails !== null) {
-        await notificationService.notifyOffice({
-          category: 'invoice',
-          severity: 'action',
-          title: `Job #${String(job.jobNumber)} was invoiced but not sent`,
-          body: `${missingDetails} Then open the invoice and press Send invoice.`,
-          href: '/admin/settings?tab=brands',
-          subjectKey: `auto-invoice-no-business:${jobId}`,
-          jobId,
-          jobNumber: job.jobNumber,
-        });
-        log.warn(
-          { jobId, jobNumber: job.jobNumber },
-          'auto invoice not sent — business details missing',
+      // 27 Nov — raised, and waiting for the office. Nothing is emailed or pushed.
+      if ((await settingsRepository.invoiceSendingMode()) === 'hold') {
+        outcome.waiting = ready.map((invoice) => invoice.invoiceNumber);
+        await notifyWaitingForApproval(job);
+        log.info(
+          { jobId, jobNumber: job.jobNumber, waiting: outcome.waiting },
+          'job invoiced on completion — waiting for approval',
         );
         return outcome;
       }
 
-      const { emails } = await deliverInvoices(
-        ready.map((invoice) => invoice.id),
-        AUTOMATIC_CALLER,
-      );
-
-      for (const invoice of ready) {
-        const email = emails.get(invoice.id);
-        if (email === undefined) continue;
-        outcome.sent.push(invoice.invoiceNumber);
-
-        // Nobody received it — the one case the office must hear about.
-        if (email.sentTo.length === 0) {
-          await notificationService.notifyOffice({
-            category: 'invoice',
-            severity: 'action',
-            title: `Invoice ${email.invoiceNumber} was not emailed`,
-            body: `${email.noRecipient ? `${email.accountName} has no email address for invoices` : `The email failed: ${email.failed[0]?.reason ?? 'unknown error'}`}. Open it and press Resend invoice.`,
-            href: `/admin/invoices/${invoice.id}`,
-            subjectKey: `auto-invoice-email-failed:${invoice.id}`,
-            jobId,
-            jobNumber: job.jobNumber,
-          });
-        }
+      /*
+       * 27 Nov — "Send automatically", but a per-kg job's kg is not final: a
+       * hand load waits for its truck's weighbridge figure (`sendWeighedInvoice`
+       * sends it then), and a kg far from the expected waits for the office.
+       */
+      const weightHold = weightHoldOf(job);
+      if (weightHold !== null) {
+        outcome.waiting = ready.map((invoice) => invoice.invoiceNumber);
+        await notifyWeightHold(job, weightHold);
+        log.info(
+          { jobId, jobNumber: job.jobNumber, waiting: outcome.waiting, hold: weightHold },
+          'job invoiced on completion — held over its kg',
+        );
+        return outcome;
       }
 
+      await sendOnItsOwn(job, ready, outcome);
       log.info({ jobId, jobNumber: job.jobNumber, ...outcome }, 'job invoiced on completion');
     } catch (error) {
       log.error({ err: error, jobId }, 'automatic invoicing failed — Raise invoice will finish it');
@@ -551,6 +587,39 @@ export const invoiceService = {
       });
     }
 
+    return outcome;
+  },
+
+  /**
+   * A per-kg job's weighbridge figure is in (27 Nov): with "Send automatically",
+   * its invoice that was waiting for it goes now — unless the kg is far from the
+   * expected, which waits for the office (the tip-off's bell says so). Under
+   * "Hold for approval" nothing moves: the office sends it.
+   *
+   * ⚠️ Never throws — it runs at the weighbridge, after the docket is written.
+   */
+  async sendWeighedInvoice(jobId: string): Promise<AutoInvoiceOutcome> {
+    const outcome: AutoInvoiceOutcome = { held: [], invoiced: [], sent: [], waiting: [] };
+    try {
+      if ((await settingsRepository.invoiceSendingMode()) !== 'automatic') return outcome;
+      const job = await jobRepository.findById(jobId, {
+        accountId: null,
+        bookedByUserId: null,
+        driverId: null,
+      });
+      if (!job || job.status !== 'completed' || weightHoldOf(job) !== null) return outcome;
+
+      // The base invoice carries the kg line. Extras never went out on their own.
+      const ready = (await invoiceRepository.forJob(jobId)).filter(
+        (invoice) => invoice.kind === 'base' && invoice.status === 'draft',
+      );
+      if (ready.length === 0) return outcome;
+
+      await sendOnItsOwn(job, ready, outcome);
+      log.info({ jobId, jobNumber: job.jobNumber, ...outcome }, 'per-kg invoice sent once weighed');
+    } catch (error) {
+      log.error({ err: error, jobId }, 'could not send a per-kg invoice once weighed');
+    }
     return outcome;
   },
 
@@ -571,7 +640,7 @@ export const invoiceService = {
       throw AppError.conflict(
         invoice.status === 'awaiting-po'
           ? 'That invoice is waiting for a purchase order — it has not been sent yet'
-          : 'That invoice has not been sent yet — use Send invoice',
+          : 'That invoice has not been sent yet — use Approve & send',
       );
     }
 
@@ -701,6 +770,12 @@ export const invoiceService = {
    */
   async billApprovedCharges(jobIds: readonly string[]): Promise<ApprovalBilling> {
     const result: ApprovalBilling = { invoices: [], awaitingJobCompletion: [], notInvoiced: [] };
+    /*
+     * 27 Nov — read once, and only when something is billed. An invoice raised
+     * here was never sent on its own, in either mode; under Hold it also gets
+     * the job's "waiting for approval" bell, like one raised on completion.
+     */
+    let holding: boolean | null = null;
 
     for (const jobId of jobIds) {
       const job = await jobRepository
@@ -731,6 +806,11 @@ export const invoiceService = {
 
         if (outcome.blocked.length > 0) {
           result.notInvoiced.push({ jobNumber: job.jobNumber, reason: outcome.blocked.join(' ') });
+        }
+
+        if (outcome.invoices.some((invoice) => invoice.status === 'draft')) {
+          holding ??= (await settingsRepository.invoiceSendingMode()) === 'hold';
+          if (holding) await notifyWaitingForApproval(job);
         }
       } catch (error) {
         log.error(
@@ -797,9 +877,17 @@ export const invoiceService = {
       requirePo: true,
     });
 
+    // The jobs grid follows (30 Nov): Awaiting PO → Waiting for approval, as
+    // it does when the PO is recorded on one invoice.
+    if (changed > 0) {
+      for (const jobId of await invoiceRepository.jobIdsOf(ids, scopeFor(caller))) {
+        await refreshJobRollup(jobId);
+      }
+    }
+
     if (changed === 0) {
       throw AppError.conflict(
-        'These invoices still need a purchase order before they can be approved',
+        'These invoices still need a purchase order before they can be released — record the PO on each one first',
       );
     }
 
@@ -1006,13 +1094,54 @@ interface BillingOutcome {
  * customer was under-billed and nothing said so. A futile job is exempt; it
  * bills only the attendance fee.
  */
-/** Charged per kg with no kg (Matt, 16 Nov) — held, like a per-m² job with no m². */
+/**
+ * Charged per kg with no kg (Matt, 16 Nov) — held, like a per-m² job with no m².
+ * The kg is the one it is BILLED on (27 Nov): weighed, else booked.
+ */
 function lacksWeight(job: BillableJob): boolean {
-  return (
-    job.status !== 'futile' &&
-    job.weightPriced &&
-    (job.expectedWeightKg === null || job.expectedWeightKg <= 0)
-  );
+  // A job read without its billing summary falls back to the booked kg.
+  const kg = job.weightBilling ? job.weightBilling.kg : job.expectedWeightKg;
+  return job.status !== 'futile' && job.weightPriced && (kg === null || kg <= 0);
+}
+
+/**
+ * Why "Send automatically" must not send a per-kg job's invoice yet (27 Nov),
+ * or null: a hand load waits for its truck's weighbridge figure, and a kg far
+ * from the expected waits for the office to check it.
+ */
+function weightHoldOf(job: BillableJob): 'weighbridge' | 'check' | null {
+  const billing = job.weightBilling;
+  if (!billing) return null;
+  if (billing.waitingForWeighbridge) return 'weighbridge';
+  return billing.bigDifference ? 'check' : null;
+}
+
+/** The bell for an invoice "Send automatically" kept back over its kg. Never throws. */
+async function notifyWeightHold(job: BillableJob, hold: 'weighbridge' | 'check'): Promise<void> {
+  const billing = job.weightBilling;
+  if (!billing) return;
+  const kg = billing.kg === null ? 'no kg' : `${String(billing.kg)} kg`;
+  try {
+    await notificationService.notifyOffice({
+      category: 'invoice',
+      severity: 'action',
+      title:
+        hold === 'weighbridge'
+          ? `Job #${String(job.jobNumber)} — invoice waiting for the weighbridge`
+          : `Job #${String(job.jobNumber)} — check the kg before it is sent`,
+      body:
+        hold === 'weighbridge'
+          ? `It is charged per kg and was hand loaded, so it is billed on its expected ${kg} for now. It goes on its own once the truck's weighbridge figure is in — or check it and press Approve & send.`
+          : `It is billed on ${kg} (${BILLED_WEIGHT_SOURCE_LABELS[billing.source]}), far from the expected ${billing.expectedKg === null ? 'kg' : `${String(billing.expectedKg)} kg`}, so it was not sent. Check it, use Set kg if it is wrong, then press Approve & send.`,
+      href: `/admin/jobs/${job.id}`,
+      // Under the approval prefix, so sending the invoice clears it too.
+      subjectKey: `${approvalBellPrefix(job.id)}kg-${hold}`,
+      jobId: job.id,
+      jobNumber: job.jobNumber,
+    });
+  } catch (error) {
+    log.error({ err: error, jobId: job.id }, 'could not ring the kg hold bell');
+  }
 }
 
 function lacksArea(job: BillableJob): boolean {
@@ -1323,8 +1452,9 @@ function sameLines(existing: JobInvoiceRow['lines'], planned: readonly BillableC
 /**
  * The job's invoice badge, worked out from ALL its invoices.
  *
- * `awaiting-po` wins while any of them waits on a PO — the grid shows the
- * worst state, not the most optimistic. The number shown is the base
+ * `awaiting-po` wins while any of them waits on a PO, then
+ * `waiting-approval` while any is raised but sent to nobody (30 Nov) — the
+ * grid shows the state that still needs the office, not the most optimistic. The number shown is the base
  * invoice's; `knownNumber` is what the job already records, so an unchanged
  * number is left alone rather than re-stamped with today's date.
  */
@@ -1339,9 +1469,11 @@ async function refreshJobRollup(jobId: string, knownNumber?: number | null): Pro
 
   const status = invoices.some((invoice) => invoice.status === 'awaiting-po')
     ? 'awaiting-po'
-    : invoices.every((invoice) => invoice.status === 'paid')
-      ? 'paid'
-      : 'invoiced';
+    : invoices.some((invoice) => invoice.status === 'draft')
+      ? 'waiting-approval'
+      : invoices.every((invoice) => invoice.status === 'paid')
+        ? 'paid'
+        : 'invoiced';
 
   await setInvoiceStatus(
     jobId,
@@ -1366,6 +1498,8 @@ async function deliverInvoices(
 ): Promise<{ changed: number; emails: Map<string, EmailOutcome> }> {
   const sentAt = new Date();
   const emails = new Map<string, EmailOutcome>();
+  /** Jobs whose invoices went out in this batch — their approval bells may be done with. */
+  const sentForJobs = new Set<string>();
 
   /*
    * ⚠️ `awaiting-po` is deliberately NOT in `fromStatuses`. An invoice still
@@ -1407,6 +1541,7 @@ async function deliverInvoices(
     ids.map(async (id) => {
       let invoice = await invoiceRepository.findById(id, scopeFor(caller));
       if (!invoice || invoice.status !== 'sent' || invoice.sentAt !== sentAt.toISOString()) return;
+      if (invoice.jobId) sentForJobs.add(invoice.jobId);
       // An undated invoice (imported, or seeded) is dated as it goes out, so the
       // customer's copy never has blank ISSUED and DUE boxes.
       if (invoice.issuedOn === null) {
@@ -1436,7 +1571,196 @@ async function deliverInvoices(
    */
   await pushInvoicesToXero(ids, caller);
 
+  // 27 Nov — a job with nothing left waiting has had its approval: the bell is done.
+  await clearApprovalBells(sentForJobs);
+
+  /*
+   * The jobs grid follows (30 Nov): Waiting for approval → Invoiced. It never
+   * had to while a raised invoice already read "Invoiced"; now that it reads
+   * Waiting for approval, a send that left it there would say the customer
+   * still has nothing.
+   */
+  for (const jobId of sentForJobs) await refreshJobRollup(jobId);
+
   return { changed, emails };
+}
+
+/**
+ * "Send automatically" sending a job's ready invoices with nobody pressing a
+ * button — at completion, or once a per-kg job's weighbridge figure is in.
+ *
+ * Raised, but not sent, while the PDF would print a blank FROM — a tax invoice
+ * with no supplier or ABN; the office is told once, per job. An email that
+ * reached nobody is the one other case the office must hear about.
+ */
+async function sendOnItsOwn(
+  job: BillableJob,
+  ready: ReadonlyArray<{ id: string; invoiceNumber: number }>,
+  outcome: AutoInvoiceOutcome,
+): Promise<void> {
+  const missingDetails = await businessDetailsProblem([job.brandId]);
+  if (missingDetails !== null) {
+    await notificationService.notifyOffice({
+      category: 'invoice',
+      severity: 'action',
+      title: `Job #${String(job.jobNumber)} was invoiced but not sent`,
+      body: `${missingDetails} Then open the invoice and press Send invoice.`,
+      href: '/admin/settings?tab=brands',
+      subjectKey: `auto-invoice-no-business:${job.id}`,
+      jobId: job.id,
+      jobNumber: job.jobNumber,
+    });
+    log.warn(
+      { jobId: job.id, jobNumber: job.jobNumber },
+      'auto invoice not sent — business details missing',
+    );
+    return;
+  }
+
+  const { emails } = await deliverInvoices(
+    ready.map((invoice) => invoice.id),
+    AUTOMATIC_CALLER,
+  );
+
+  for (const invoice of ready) {
+    const email = emails.get(invoice.id);
+    if (email === undefined) continue;
+    outcome.sent.push(invoice.invoiceNumber);
+
+    if (email.sentTo.length === 0) {
+      await notificationService.notifyOffice({
+        category: 'invoice',
+        severity: 'action',
+        title: `Invoice ${email.invoiceNumber} was not emailed`,
+        body: `${email.noRecipient ? `${email.accountName} has no email address for invoices` : `The email failed: ${email.failed[0]?.reason ?? 'unknown error'}`}. Open it and press Resend invoice.`,
+        href: `/admin/invoices/${invoice.id}`,
+        subjectKey: `auto-invoice-email-failed:${invoice.id}`,
+        jobId: job.id,
+        jobNumber: job.jobNumber,
+      });
+    }
+  }
+}
+
+/**
+ * The kg a per-kg job's invoice bills, for the office's invoice page (27 Nov).
+ * On the base invoice only — the one its kg line is on. Never throws: an
+ * invoice that cannot say where its kg came from still opens.
+ */
+async function weightBillingOn(invoice: Invoice): Promise<Invoice['weightBilling']> {
+  if (!invoice.jobId || invoice.kind !== 'base') return null;
+  try {
+    const job = await jobRepository.findById(invoice.jobId, {
+      accountId: null,
+      bookedByUserId: null,
+      driverId: null,
+    });
+    const billing = job?.weightBilling ?? null;
+    return billing ? { ...billing, editable: invoice.editable } : null;
+  } catch (error) {
+    log.warn({ err: error, invoiceId: invoice.id }, 'could not read the kg behind an invoice');
+    return null;
+  }
+}
+
+/**
+ * The kg line of a per-kg job, changed on the invoice (27 Nov): that is the
+ * office's kg now, and no later weighbridge figure replaces it. Best effort —
+ * the line is already changed.
+ */
+async function lockOfficeKg(jobId: string, chargeId: string, kg: number): Promise<void> {
+  try {
+    const charge = await jobRepository.findChargeOnJob(jobId, chargeId);
+    if (charge?.code !== 'weight-charge') return;
+    const facts = await weightFactsFor(jobId);
+    if (!facts?.weightPriced) return;
+    await setBilledWeight(jobId, { kg, source: 'office' }, { unlessOffice: false });
+  } catch (error) {
+    log.error({ err: error, jobId }, 'could not mark the invoice kg as the office’s');
+  }
+}
+
+/* ── Waiting for approval (27 Nov) ───────────────────────────────────────── */
+
+/**
+ * One bell for a job whose invoices are raised and waiting for the office to
+ * approve and send — however many there are, so a job with a base and an
+ * additional-charges invoice is one bell, not two.
+ *
+ * Says up front if the brand cannot issue a tax invoice yet (no ABN or company
+ * name), so nobody finds out by pressing Approve & send.
+ *
+ * ⚠️ Never throws: the invoice is already raised, and a bell that could not be
+ * rung must not turn that into "could not be invoiced".
+ */
+async function notifyWaitingForApproval(job: BillableJob): Promise<void> {
+  try {
+    const waiting = (await invoiceRepository.forJob(job.id))
+      .filter((row) => row.status === 'draft')
+      .sort((a, b) => a.invoiceNumber - b.invoiceNumber);
+    if (waiting.length === 0) return;
+
+    const invoices = (
+      await Promise.all(
+        waiting.map((row) => invoiceRepository.findById(row.id, { accountId: null })),
+      )
+    ).filter((invoice): invoice is Invoice => invoice !== null);
+    const first = invoices[0];
+    if (!first) return;
+
+    const context = await invoiceRenderService.context();
+    const numbers = await Promise.all(
+      invoices.map((invoice) => invoiceRenderService.numberLabel(invoice, context)),
+    );
+    const totalIncGst = centsToMoney(
+      invoices.reduce((sum, invoice) => sum + moneyToCents(invoice.totalIncGst), 0),
+    );
+    const subtotalExGst = centsToMoney(
+      invoices.reduce((sum, invoice) => sum + moneyToCents(invoice.subtotalExGst), 0),
+    );
+    const missingDetails = await businessDetailsProblem(invoices.map((invoice) => invoice.brandId));
+
+    const one = invoices.length === 1;
+    await notificationService.notifyOffice({
+      category: 'invoice',
+      severity: 'action',
+      title: one
+        ? `Job #${String(job.jobNumber)} — invoice waiting for approval`
+        : `Job #${String(job.jobNumber)} — ${String(invoices.length)} invoices waiting for approval`,
+      body: [
+        `${first.accountName}.`,
+        one
+          ? `Invoice ${numbers[0] ?? ''} (${formatMoney(totalIncGst)} inc GST) has not been emailed or sent to Xero.`
+          : `Invoices ${listOf(numbers)} (${formatMoney(totalIncGst)} inc GST together) have not been emailed or sent to Xero.`,
+        `Check ${one ? 'it' : 'them'}, change anything that needs it, then press Approve & send.`,
+        ...(missingDetails === null ? [] : [missingDetails]),
+      ].join(' '),
+      href: one ? `/admin/invoices/${first.id}` : '/admin/invoices?view=approval',
+      subjectKey: `${approvalBellPrefix(job.id)}${invoices.map((invoice) => invoice.id).join('+')}`,
+      valueExGst: subtotalExGst,
+      jobId: job.id,
+      jobNumber: job.jobNumber,
+    });
+  } catch (error) {
+    log.error({ err: error, jobId: job.id }, 'could not ring the waiting-for-approval bell');
+  }
+}
+
+/**
+ * Marks a job's "waiting for approval" bells read, for everybody, once none of
+ * its invoices is waiting any more. Best effort — the invoices are sent.
+ */
+async function clearApprovalBells(jobIds: ReadonlySet<string>): Promise<void> {
+  for (const jobId of jobIds) {
+    try {
+      const stillWaiting = (await invoiceRepository.forJob(jobId)).some(
+        (invoice) => invoice.status === 'draft',
+      );
+      if (!stillWaiting) await notificationRepository.markSubjectsRead(approvalBellPrefix(jobId));
+    } catch (error) {
+      log.warn({ err: error, jobId }, 'could not clear the waiting-for-approval bell');
+    }
+  }
 }
 
 /* ── Changing an unsent invoice (Matt, 16 Nov) ───────────────────────────── */

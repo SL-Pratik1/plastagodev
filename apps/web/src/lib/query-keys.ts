@@ -77,6 +77,8 @@ export const queryKeys = {
     all: ['invoices'] as const,
     list: (query: ListQuery) => [...queryKeys.invoices.all, 'list', query] as const,
     detail: (id: string) => [...queryKeys.invoices.all, 'detail', id] as const,
+    /** Waiting for approval / awaiting a PO (27 Nov). Under `all`, so every invoice write refreshes it. */
+    counts: () => [...queryKeys.invoices.all, 'counts'] as const,
   },
 
   reports: {
@@ -159,6 +161,13 @@ export const queryKeys = {
   xero: {
     all: ['xero'] as const,
     status: () => [...queryKeys.xero.all, 'status'] as const,
+    /** 27 Nov — one customer's Xero contact link. */
+    contactLink: (accountId: string) => [...queryKeys.xero.all, 'contact-link', accountId] as const,
+    /** The link picker's search, per search text and page. */
+    contacts: (search: string, page: number) =>
+      [...queryKeys.xero.all, 'contacts', search, page] as const,
+    /** The Customers banner's counts. */
+    linkSummary: () => [...queryKeys.xero.all, 'link-summary'] as const,
   },
 
   /**

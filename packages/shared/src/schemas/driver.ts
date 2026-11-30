@@ -247,8 +247,25 @@ export const RunStopSchema = z
      */
     setPriceItem: z.boolean(),
     loadType: LoadTypeSchema,
-    /** M2.3 — only ask for weight where the account records it. */
+    /**
+     * Whether to ask for crane-scale weights: where the account records weight
+     * (M2.3), and on every job charged per kg (27 Nov) — that kg is what the
+     * customer is billed, whatever the account records.
+     */
     capturesWeight: z.boolean(),
+    /**
+     * Charged per kg (27 Nov). A bagged one must have every bag weighed — the
+     * API refuses the weights without them — and a hand-loaded one is billed
+     * on its booked kg until the weighbridge. Additive: older builds ignore it.
+     */
+    chargedPerKg: z.boolean(),
+    /**
+     * The kg the job was booked at (30 Nov) — what a per-kg job is billed on
+     * until something better arrives. Shown in place of the m² on a per-kg
+     * job, which usually has none. Null when none was given. Additive: older
+     * builds ignore it, and an older API reads as null.
+     */
+    expectedWeightKg: z.number().nonnegative().nullable().default(null),
     /** The customer's PO or job reference — one field (Matt, 9:08). */
     poNumber: z.string().nullable(),
     urgent: z.boolean(),
@@ -718,6 +735,11 @@ export const TipOffReconciliationSchema = z
          * Flutter app, which does not read it.
          */
         wholeLoad: z.boolean().optional(),
+        /**
+         * Charged per kg and given no share — it has no m² to split by — so it
+         * stays on the kg it was booked at (27 Nov). Optional for older clients.
+         */
+        keepsBookedKg: z.boolean().optional(),
       }),
     ),
     /**

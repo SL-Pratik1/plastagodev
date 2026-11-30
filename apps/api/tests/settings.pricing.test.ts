@@ -52,7 +52,16 @@ beforeEach(() => {
  * three would pass while the rule it is exercising checked against four.
  */
 function zones(serviceCharge = '220.00', ratePerM2 = '0.16') {
-  return repo.zoneIds().map((zoneId) => ({ zoneId, serviceCharge, ratePerM2, itemPrices: [], itemRates: [] }));
+  // Per m² with no fixed charge — what the schema defaults a schedule row to.
+  return repo.zoneIds().map((zoneId) => ({
+    zoneId,
+    serviceCharge,
+    ratePerM2,
+    weightChargeKind: 'per-m2' as const,
+    fixedWeightCharge: null,
+    itemPrices: [],
+    itemRates: [],
+  }));
 }
 
 /* ── Creating a card (M6.1) ──────────────────────────────────────────────── */
@@ -442,18 +451,17 @@ describe('deleting a rate card', () => {
 /* ── Additional services (M6.5) ──────────────────────────────────────────── */
 
 describe('additional services', () => {
+  /** The office's own type (27 Nov): no code — the server makes it from the name. */
   const newCharge = {
-    code: 'site-access-fee',
     label: 'Site access fee',
     kind: 'fixed' as const,
     value: '45.00',
     requiresApproval: true,
-    driverRaisable: false,
   };
 
   it('creates one', async () => {
     const created = await settingsService.createAdditionalService(newCharge, ADMIN);
-    expect(created.code).toBe('site-access-fee');
+    expect(created.code).toBe('custom-site-access-fee');
     expect(created.value).toBe('45.00');
   });
 
@@ -467,7 +475,7 @@ describe('additional services', () => {
     expect(created.systemGenerated).toBe(false);
   });
 
-  it('refuses a code that already exists', async () => {
+  it('refuses to put back a built-in that is already on the list', async () => {
     await expect(
       settingsService.createAdditionalService({ ...newCharge, code: 'contamination' }, ADMIN),
     ).rejects.toMatchObject({ status: 409 });
@@ -488,14 +496,14 @@ describe('additional services', () => {
     // Zero is how a levy is switched off without deleting it.
     await expect(
       settingsService.createAdditionalService(
-        { ...newCharge, code: 'pct-100', kind: 'percentage', value: '100' },
+        { ...newCharge, label: 'All of it', kind: 'percentage', value: '100' },
         ADMIN,
       ),
     ).resolves.toBeDefined();
 
     await expect(
       settingsService.createAdditionalService(
-        { ...newCharge, code: 'pct-zero', kind: 'percentage', value: '0' },
+        { ...newCharge, label: 'None of it', kind: 'percentage', value: '0' },
         ADMIN,
       ),
     ).resolves.toBeDefined();
@@ -552,9 +560,10 @@ describe('additional services', () => {
   });
 
   /*
-   * Five codes are looked up by literal name in the application. Deleting one
-   * turns a driver tapping "Report contamination" into a 500, rather than
-   * shortening a list on a settings screen.
+   * The built-ins are looked up by literal code in the application. Deleting
+   * one turns a driver tapping "Report contamination" into a 500, rather than
+   * shortening a list on a settings screen. (Out of area joined them on 27 Nov
+   * — see settings.charge-types.test.ts; this fake does not seed it.)
    */
   it.each(['recycling-bags', 'futile-pickup', 'contamination', 'extra-bags', 'extra-load-time'])(
     'refuses to delete the protected code %s',
@@ -578,21 +587,21 @@ describe('additional services', () => {
   });
 
   it('refuses to delete a charge already raised on a job', async () => {
-    await settingsService.createAdditionalService(newCharge, ADMIN);
-    repo.chargeUsedOn('site-access-fee', 4);
+    const created = await settingsService.createAdditionalService(newCharge, ADMIN);
+    repo.chargeUsedOn(created.code, 4);
 
     await expect(
-      settingsService.deleteAdditionalService('site-access-fee', ADMIN),
-    ).rejects.toMatchObject({ status: 409 });
+      settingsService.deleteAdditionalService(created.code, ADMIN),
+    ).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/Switch it off/) });
 
     expect(repo.calls.deletedServices).toEqual([]);
   });
 
   it('deletes an unused, unprotected charge', async () => {
-    await settingsService.createAdditionalService(newCharge, ADMIN);
-    await settingsService.deleteAdditionalService('site-access-fee', ADMIN);
+    const created = await settingsService.createAdditionalService(newCharge, ADMIN);
+    await settingsService.deleteAdditionalService(created.code, ADMIN);
 
-    expect(repo.calls.deletedServices).toEqual(['site-access-fee']);
+    expect(repo.calls.deletedServices).toEqual(['custom-site-access-fee']);
   });
 
   it('refuses a non-administrator on every write', async () => {
@@ -652,6 +661,8 @@ describe('removing a rate schedule', () => {
       .map((zoneId) => ({
         zoneId,
         ...(rates[zoneId] ?? { serviceCharge: '220.00', ratePerM2: '0.1600' }),
+        weightChargeKind: 'per-m2' as const,
+        fixedWeightCharge: null,
         itemPrices: [],
         itemRates: [],
       }));

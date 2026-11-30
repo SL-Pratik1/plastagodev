@@ -70,6 +70,7 @@ const FULL_BRAND: BrandWrite = {
   bankBsb: '062-000',
   bankAccount: '12345678',
   showGbcaBadge: false,
+  certificateOutcomeText: '',
 };
 
 describe('the invoicing block', () => {

@@ -169,6 +169,9 @@ export const portalService = {
         account.captureMode === 'area-and-weight'
           ? Math.round(counts.weightThisMonthKg / 100) / 10
           : null,
+      // Exact, for the dashboard card — the tonnes above are rounded (30 Nov).
+      weightThisMonthKg:
+        account.captureMode === 'area-and-weight' ? counts.weightThisMonthKg : null,
       outstandingInvoiceCount: outstanding?.count ?? null,
       outstandingInvoiceTotalIncGst: outstanding?.totalIncGst ?? null,
       /*

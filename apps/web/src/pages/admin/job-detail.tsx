@@ -1,5 +1,6 @@
 import {
-  CHARGE_CODE_LABELS,
+  BILLED_WEIGHT_SOURCE_LABELS,
+  chargeTypeName,
   EXCEPTION_REASON_LABELS,
   EXCEPTION_REASONS,
   FUTILE_DECIDED_EVENT_LABELS,
@@ -39,6 +40,7 @@ import {
   FileIcon,
   RotateCcwIcon,
   ImageIcon,
+  LockIcon,
   MapPinIcon,
   PlusIcon,
   ReceiptIcon,
@@ -60,18 +62,24 @@ import { EvidenceGrid } from '@/components/queues/evidence-grid';
 import { useAuth } from '@/features/auth/auth-context';
 import { AddToRunDialog } from '@/features/dispatch/components/add-to-run-dialog';
 import { AddChargeDialog } from '@/features/jobs/components/add-charge-dialog';
+import {
+  ChangeChargeDialog,
+  ChargeRowActions,
+  RemoveChargeDialog,
+} from '@/features/jobs/components/change-charge-dialogs';
 import { JobCommentThreads } from '@/features/jobs/components/comment-thread';
 import { PublicJobLinkRow } from '@/features/jobs/components/public-job-link';
 import { ResendChargeEmailButton } from '@/features/jobs/components/resend-charge-email';
 import { EMAILED_CHARGES } from '@/features/jobs/emailed-charges';
 import { SetAreaDialog } from '@/features/jobs/components/set-area-dialog';
 import { SetWeightDialog } from '@/features/jobs/components/set-weight-dialog';
+import { weightBillingSentence } from '@/features/jobs/weight-billing';
 import { SetQuantityDialog } from '@/features/jobs/components/set-quantity-dialog';
 import { useRaiseInvoiceForJob } from '@/features/invoices/queries';
 import { useCancelJob, useJob, useRescheduleJob, useUnarriveJob } from '@/features/jobs/queries';
 import { reasonLabel } from '@/features/settings/driver-list-labels';
 import { useBrandLookup } from '@/features/brands/queries';
-import { useDriverLists } from '@/features/settings/queries';
+import { useDriverLists, useSettings } from '@/features/settings/queries';
 import { todayInSydney } from '@/lib/business-day';
 import { describeError } from '@/lib/error-message';
 import {
@@ -155,6 +163,8 @@ export function AdminJobDetailPage() {
   const invoicePrefix = useBrandLookup().prefixOf(job?.brandId);
   // A driver's reason is a key into the editable list (21 Oct); this is its wording.
   const driverLists = useDriverLists().data;
+  // Charge TYPES are named by the office too (27 Nov) — the grey line under each charge.
+  const chargeTypes = useSettings().data?.pricing.additionalServices;
 
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState<OfficeCancelReason>('customer-request');
@@ -165,6 +175,11 @@ export function AdminJobDetailPage() {
   const [weightOpen, setWeightOpen] = useState(false);
   const [quantityOpen, setQuantityOpen] = useState(false);
   const [chargeOpen, setChargeOpen] = useState(false);
+  // Change or remove one charge (Matt, 27 Nov). By id: the row is re-read after every save.
+  const [chargeAction, setChargeAction] = useState<{
+    mode: 'change' | 'remove';
+    chargeId: string;
+  } | null>(null);
   const [runOpen, setRunOpen] = useState(false);
 
   const visibleTabs: readonly TabKey[] = seesPricing
@@ -238,8 +253,24 @@ export function AdminJobDetailPage() {
    * reaches an invoice; without it the invoice waits.
    */
   const hasKg = job.expectedWeightKg !== null && job.expectedWeightKg > 0;
-  const canSetKg = seesPricing && job.weightPriced && openForPricing;
-  const waitingForKg = canSetKg && !hasKg && job.status !== 'futile';
+  /*
+   * 27 Nov — what it is billed on once finished (the crane scale, the
+   * weighbridge, or the office), and Set kg while the invoice billing it is
+   * still unsent — the server says which.
+   */
+  const weightBilling = job.weightBilling;
+  const billedKg = weightBilling?.kg ?? null;
+  const finishedJob = job.status === 'completed' || job.status === 'admin-complete';
+  const canSetKg =
+    seesPricing && job.weightPriced && (weightBilling ? weightBilling.editable : openForPricing);
+  const waitingForKg =
+    canSetKg && !(weightBilling ? billedKg !== null : hasKg) && job.status !== 'futile';
+  // Rule 2 and rule 5: an estimate, or far from the expected — checked before Send.
+  const checkKg =
+    seesPricing &&
+    finishedJob &&
+    weightBilling !== null &&
+    (weightBilling.estimated || weightBilling.bigDifference);
   /*
    * "Change quantity" (6 Nov): two hook bins where one was booked. Until the
    * job reaches an invoice, like the m² — and only for a set-price item.
@@ -525,6 +556,24 @@ export function AdminJobDetailPage() {
         </Alert>
       )}
 
+      {checkKg && weightBilling && (
+        <Alert variant="destructive" title="Check the kg before the invoice is sent">
+          {weightBillingSentence(weightBilling)}
+          {canSetKg && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="ml-1"
+              onClick={() => {
+                setWeightOpen(true);
+              }}
+            >
+              Set kg
+            </Button>
+          )}
+        </Alert>
+      )}
+
       {job.status === 'futile' && (
         <Alert variant="destructive" title="Futile pickup">
           The driver attended and could not collect
@@ -737,7 +786,71 @@ export function AdminJobDetailPage() {
                             ),
                           },
                       // Charged per kg (16 Nov): the kg it is invoiced on.
-                      ...(job.weightPriced || hasKg
+                      /*
+                       * 27 Nov — once the job is finished, the kg it is BILLED
+                       * on, where that came from, and the kg it was booked at.
+                       */
+                      ...(finishedJob && weightBilling
+                        ? [
+                            {
+                              label: 'Billed kg',
+                              value: (
+                                <span className="flex flex-wrap items-center gap-2">
+                                  {billedKg !== null ? (
+                                    <span
+                                      className={
+                                        weightBilling.estimated || weightBilling.bigDifference
+                                          ? 'font-semibold text-destructive'
+                                          : undefined
+                                      }
+                                    >
+                                      {billedKg.toLocaleString('en-AU')} kg
+                                    </span>
+                                  ) : (
+                                    <span className="text-muted-foreground">Not set</span>
+                                  )}
+                                  <Badge
+                                    variant={
+                                      weightBilling.estimated || weightBilling.bigDifference
+                                        ? 'destructive'
+                                        : weightBilling.source === 'crane-scale' ||
+                                            weightBilling.source === 'weighbridge'
+                                          ? 'success'
+                                          : 'secondary'
+                                    }
+                                  >
+                                    {BILLED_WEIGHT_SOURCE_LABELS[weightBilling.source]}
+                                    {weightBilling.estimated ? ' · estimated' : ''}
+                                  </Badge>
+                                  {weightBilling.expectedKg !== null &&
+                                    weightBilling.source !== 'expected' && (
+                                      <span className="text-xs text-muted-foreground">
+                                        expected {weightBilling.expectedKg.toLocaleString('en-AU')}{' '}
+                                        kg
+                                      </span>
+                                    )}
+                                  {weightBilling.waitingForWeighbridge && (
+                                    <span className="text-xs text-muted-foreground">
+                                      Hand loaded — waiting for the weighbridge
+                                    </span>
+                                  )}
+                                  {canSetKg && (
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => {
+                                        setWeightOpen(true);
+                                      }}
+                                    >
+                                      {billedKg !== null ? 'Change kg' : 'Set kg'}
+                                    </Button>
+                                  )}
+                                </span>
+                              ),
+                            },
+                          ]
+                        : []),
+                      ...(!(finishedJob && weightBilling) && (job.weightPriced || hasKg)
                         ? [
                             {
                               label: 'Expected kg',
@@ -947,6 +1060,34 @@ export function AdminJobDetailPage() {
               )}
             </CardHeader>
             <CardContent>
+              {/*
+                Charges on a sent invoice can't change (Matt, 27 Nov) — said once,
+                with what to do instead, naming each invoice.
+              */}
+              {(() => {
+                const sent = [
+                  ...new Set(
+                    job.charges.flatMap((charge) =>
+                      charge.onInvoice?.sent ? [charge.onInvoice.label] : [],
+                    ),
+                  ),
+                ];
+                if (sent.length === 0) return null;
+                return (
+                  <Alert
+                    variant="neutral"
+                    className="mb-4"
+                    title={
+                      sent.length === 1
+                        ? `Invoice ${sent[0] ?? ''} has been sent, so its charges can’t change`
+                        : `Invoices ${sent.join(' and ')} have been sent, so their charges can’t change`
+                    }
+                  >
+                    Correct a charge in Xero with a credit note, or add a new charge for anything
+                    still owed.
+                  </Alert>
+                );
+              })()}
               {job.charges.length === 0 ? (
                 <EmptyState
                   title="No charges yet"
@@ -990,6 +1131,9 @@ export function AdminJobDetailPage() {
                         >
                           Raised by
                         </th>
+                        <th scope="col" className="hidden py-2 sm:table-cell">
+                          <span className="sr-only">Change or remove</span>
+                        </th>
                       </tr>
                     </thead>
                     <tbody>
@@ -998,8 +1142,33 @@ export function AdminJobDetailPage() {
                           <td className="py-2.5">
                             <span className="block">{charge.description}</span>
                             <span className="block text-xs text-muted-foreground">
-                              {CHARGE_CODE_LABELS[charge.code]}
+                              {chargeTypeName(charge.code, chargeTypes)}
                             </span>
+                            {/*
+                              Why it can't be changed here, and where it can (27 Nov) —
+                              the server's words, so the page and the API agree. A sent
+                              invoice's guidance is said once, above the table, rather
+                              than on every one of its lines.
+                            */}
+                            {charge.changes.note !== null && (
+                              <span className="mt-1 flex max-w-md items-start gap-1 text-xs text-muted-foreground">
+                                <LockIcon aria-hidden className="mt-0.5 size-3 shrink-0" />
+                                {charge.onInvoice?.sent
+                                  ? `Locked — on sent invoice ${charge.onInvoice.label}`
+                                  : charge.changes.note}
+                              </span>
+                            )}
+                            {/* On a phone, here — not in a column off to the side. */}
+                            <ChargeRowActions
+                              charge={charge}
+                              className="-ml-2 mt-1 sm:hidden"
+                              onChange={() => {
+                                setChargeAction({ mode: 'change', chargeId: charge.id });
+                              }}
+                              onRemove={() => {
+                                setChargeAction({ mode: 'remove', chargeId: charge.id });
+                              }}
+                            />
                           </td>
                           <td className="py-2.5 text-right tabular-nums">
                             {charge.quantity.toLocaleString('en-AU')}
@@ -1069,6 +1238,17 @@ export function AdminJobDetailPage() {
                                 <ResendChargeEmailButton jobId={job.id} chargeId={charge.id} />
                               )}
                           </td>
+                          <td className="hidden py-2.5 pl-2 text-right align-top whitespace-nowrap sm:table-cell">
+                            <ChargeRowActions
+                              charge={charge}
+                              onChange={() => {
+                                setChargeAction({ mode: 'change', chargeId: charge.id });
+                              }}
+                              onRemove={() => {
+                                setChargeAction({ mode: 'remove', chargeId: charge.id });
+                              }}
+                            />
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -1080,17 +1260,20 @@ export function AdminJobDetailPage() {
                         <td className="py-2.5 text-right font-display font-semibold tabular-nums">
                           {formatMoney(valueExGst)}
                         </td>
-                        <td />
+                        <td colSpan={2} />
                       </tr>
                       {awaitingCents > 0 && (
                         <tr>
-                          <td colSpan={3} className="pb-2.5 text-right text-xs text-muted-foreground">
+                          <td
+                            colSpan={3}
+                            className="pb-2.5 text-right text-xs text-muted-foreground"
+                          >
                             Awaiting approval (not in the total)
                           </td>
                           <td className="pb-2.5 text-right text-xs text-muted-foreground tabular-nums">
                             {formatMoney(asMoney(awaitingCents))}
                           </td>
-                          <td />
+                          <td colSpan={2} />
                         </tr>
                       )}
                     </tfoot>
@@ -1200,7 +1383,8 @@ export function AdminJobDetailPage() {
                         ? 'Not issued'
                         : formatInvoiceNumber(job.invoiceNumber, invoicePrefix),
                   },
-                  { label: 'Issued', value: formatDateTime(job.invoicedAt) },
+                  // When it was raised — under Hold (27 Nov) that is not when it was sent.
+                  { label: 'Raised', value: formatDateTime(job.invoicedAt) },
                   { label: 'Purchase order', value: job.poNumber ?? 'Not supplied' },
                   { label: 'Total ex GST', value: formatMoney(valueExGst) },
                   { label: 'Total inc GST', value: formatMoney(valueIncGst) },
@@ -1208,9 +1392,11 @@ export function AdminJobDetailPage() {
               />
 
               <Alert variant="info" title="How this account is invoiced">
-                The base invoice goes out on completion against the original PO. Additional charges
-                are invoiced separately once their own PO arrives — so cash for the job itself is
-                never delayed by a second approval.
+                The base invoice is raised on completion against the original PO. It waits under
+                Invoices for someone in the office to approve and send it — or goes straight out,
+                if invoice sending is set to automatic in Settings. Additional charges are invoiced
+                separately once their own PO arrives, so cash for the job itself is never delayed
+                by a second approval.
               </Alert>
             </CardContent>
           </Card>
@@ -1328,6 +1514,34 @@ export function AdminJobDetailPage() {
           }}
         />
       )}
+
+      {(() => {
+        // Read from the job each render: a save, or somebody else's, moves the figures.
+        const target = chargeAction
+          ? job.charges.find((charge) => charge.id === chargeAction.chargeId)
+          : undefined;
+        if (!seesPricing || !chargeAction || !target) return null;
+        const close = () => {
+          setChargeAction(null);
+        };
+        return chargeAction.mode === 'change' && target.changes.edit !== null ? (
+          <ChangeChargeDialog
+            key={`change-${target.id}`}
+            job={job}
+            charge={target}
+            open
+            onClose={close}
+          />
+        ) : chargeAction.mode === 'remove' ? (
+          <RemoveChargeDialog
+            key={`remove-${target.id}`}
+            job={job}
+            charge={target}
+            open
+            onClose={close}
+          />
+        ) : null;
+      })()}
 
       {job.setPriceItem && (
         <SetQuantityDialog

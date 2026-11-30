@@ -69,6 +69,7 @@ import {
 import { useRateCardOptions } from '@/features/lookups/queries';
 import { useBrandLookup } from '@/features/brands/queries';
 import { useSettings } from '@/features/settings/queries';
+import { XeroContactCard } from '@/features/xero/components/xero-contact-card';
 import { describeError } from '@/lib/error-message';
 import {
   formatDate,
@@ -466,6 +467,9 @@ export function AdminCustomerDetailPage() {
                   View all jobs
                 </Link>
               </Card>
+
+              {/* 27 Nov — which Xero contact this customer's invoices go to. */}
+              <XeroContactCard accountId={account.id} />
 
               {account.poPolicy === 'required-before-invoice' && (
                 <Alert variant="warning" title="PO required before invoicing">

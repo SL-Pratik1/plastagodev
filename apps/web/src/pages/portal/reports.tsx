@@ -24,7 +24,7 @@ import { StatCard } from '@/components/stat-card';
 import { usePortalMonthlyReport, usePortalScope } from '@/features/portal/queries';
 import { firstOfMonthsAgo, todayInSydney } from '@/lib/business-day';
 import { describeError } from '@/lib/error-message';
-import { formatArea, formatMoney, formatWeight } from '@/lib/format';
+import { formatArea, formatKilograms, formatMoney, formatWeight } from '@/lib/format';
 import { useNow } from '@/lib/use-now';
 
 /**
@@ -187,7 +187,8 @@ export function PortalReportsPage() {
             {capturesWeight ? (
               <StatCard
                 label="Diverted from landfill"
-                value={totalWeightKg > 0 ? formatWeight(totalWeightKg) : '—'}
+                // Always kg, so it reads the same as the dashboard and the certificates.
+                value={totalWeightKg > 0 ? formatKilograms(totalWeightKg) : '—'}
                 hint="Recovered weight, measured at the tip"
                 tone="positive"
               />

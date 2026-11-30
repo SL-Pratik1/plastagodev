@@ -212,7 +212,7 @@ function outcomeTextOf(letterhead: BrandLetterhead): string {
 function sampleCertificate(brandId: string): Certificate {
   return {
     id: '000000000000000000000000',
-    reference: 'PG-CERT-SAMPLE',
+    reference: 'CERT-SAMPLE',
     scope: 'job',
     state: 'issued',
     accountId: '000000000000000000000000',

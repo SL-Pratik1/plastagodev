@@ -47,6 +47,11 @@ export const invoiceController = {
     res.json(await invoiceService.list(req.validated.query, callerFrom(req)));
   },
 
+  /** 27 Nov — waiting for approval, and awaiting a PO. */
+  counts: async (req: { auth?: Express.Request['auth'] }, res: Response): Promise<void> => {
+    res.json(await invoiceService.counts(callerFrom(req)));
+  },
+
   get: async (
     req: ValidatedRequest<{ params: typeof InvoiceIdParamsSchema }>,
     res: Response,

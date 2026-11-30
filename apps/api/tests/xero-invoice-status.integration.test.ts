@@ -85,7 +85,8 @@ describe('the "Send invoices as" setting', () => {
   it('refuses a status Xero does not have', async ({ skip }) => {
     if (!reachable) skip();
     await expect(
-      XeroSettingModel.create({ _id: 'singleton', invoiceStatus: 'PAID' }),
+      // Deliberately outside the type: the schema's enum is what is under test.
+      XeroSettingModel.create({ _id: 'singleton', invoiceStatus: 'PAID' } as never),
     ).rejects.toThrow();
   });
 });

@@ -28,6 +28,7 @@ import {
 let created: Array<Record<string, unknown>> = [];
 let updated: Array<Record<string, unknown>> = [];
 let statusChanges: Array<{ id: string; status: string }> = [];
+let listQueries: Array<Record<string, unknown>> = [];
 
 /** What the repository reports back. Set per test. */
 let stored: Record<string, unknown> | null = null;
@@ -37,8 +38,13 @@ let accountFound = true;
 
 vi.mock('../src/domains/users/user.repository.js', () => ({
   userRepository: {
-    list: () =>
-      Promise.resolve({ data: [], meta: { page: 1, pageSize: 20, total: 0, totalPages: 1 } }),
+    list: (query: Record<string, unknown>) => {
+      listQueries.push(query);
+      return Promise.resolve({
+        data: [],
+        meta: { page: 1, pageSize: 20, total: 0, totalPages: 1 },
+      });
+    },
     findById: () => Promise.resolve(stored),
     identifierTaken: () => Promise.resolve(identifierTaken),
     create: (input: Record<string, unknown>) => {
@@ -170,6 +176,7 @@ beforeEach(() => {
   created = [];
   updated = [];
   statusChanges = [];
+  listQueries = [];
   stored = user();
   identifierTaken = false;
   otherActiveAdmins = 1;
@@ -208,6 +215,100 @@ describe('who may administer users', () => {
 
   it('allows a super-admin to grant it', async () => {
     await expect(userService.create(draft({ role: 'super-admin' }), SUPER)).resolves.toBeDefined();
+  });
+});
+
+/*
+ * Operations onboards customers and does not administer the office (the web's
+ * `users:manage-customers`). Found in QA, 26 Nov: the screen narrowed, the API
+ * did not — operations could list staff, invite an office account and change
+ * a staff member's role through it.
+ */
+describe('operations manages customer users only', () => {
+  const customerDraft = () =>
+    draft({
+      role: 'customer-administrator',
+      accountId: 'b'.repeat(24),
+      email: 'pm@builder.com.au',
+    });
+
+  it('lists customer users only, whatever scope it asks for', async () => {
+    await userService.list({ page: 1, pageSize: 20, scope: 'staff' }, OPERATIONS);
+    await userService.list({ page: 1, pageSize: 20 }, OPERATIONS);
+    expect(listQueries.map((query) => query.scope)).toEqual(['customers', 'customers']);
+  });
+
+  it('leaves the super-admin list alone', async () => {
+    await userService.list({ page: 1, pageSize: 20, scope: 'staff' }, SUPER);
+    expect(listQueries[0]?.scope).toBe('staff');
+  });
+
+  it('refuses to invite a member of staff', async () => {
+    await expect(
+      userService.create(draft({ role: 'office-staff' }), OPERATIONS),
+    ).rejects.toMatchObject({
+      status: 403,
+    });
+    expect(created).toHaveLength(0);
+  });
+
+  it('invites a customer user', async () => {
+    await expect(userService.create(customerDraft(), OPERATIONS)).resolves.toBeDefined();
+    expect(created).toHaveLength(1);
+  });
+
+  it('refuses to edit a member of staff', async () => {
+    stored = user({ role: 'office-staff', roles: ['office-staff'] });
+    await expect(
+      userService.update(TARGET, draft({ role: 'operations' }), OPERATIONS),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(updated).toHaveLength(0);
+  });
+
+  it('refuses to turn a customer user into staff', async () => {
+    stored = user({
+      role: 'customer-administrator',
+      roles: ['customer-administrator'],
+      accountId: 'b'.repeat(24),
+    });
+    await expect(
+      userService.update(TARGET, draft({ role: 'office-staff' }), OPERATIONS),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(updated).toHaveLength(0);
+  });
+
+  it('edits a customer user', async () => {
+    stored = user({
+      role: 'customer-administrator',
+      roles: ['customer-administrator'],
+      accountId: 'b'.repeat(24),
+    });
+    await expect(userService.update(TARGET, customerDraft(), OPERATIONS)).resolves.toBeDefined();
+    expect(updated).toHaveLength(1);
+  });
+
+  it('refuses to suspend, re-invite or send a password link to staff', async () => {
+    stored = user({ role: 'office-staff', roles: ['office-staff'], lastSignedInAt: null });
+    await expect(userService.setStatus(TARGET, 'suspended', OPERATIONS)).rejects.toMatchObject({
+      status: 403,
+    });
+    await expect(userService.resendInvite(TARGET, OPERATIONS)).rejects.toMatchObject({
+      status: 403,
+    });
+    await expect(userService.sendPasswordLink(TARGET, OPERATIONS)).rejects.toMatchObject({
+      status: 403,
+    });
+    expect(statusChanges).toHaveLength(0);
+  });
+
+  it('suspends a customer user', async () => {
+    stored = user({
+      role: 'customer-site-supervisor',
+      roles: ['customer-site-supervisor'],
+      accountId: 'b'.repeat(24),
+    });
+    await expect(userService.setStatus(TARGET, 'suspended', OPERATIONS)).resolves.toBeDefined();
+    expect(statusChanges).toEqual([{ id: TARGET, status: 'suspended' }]);
   });
 });
 

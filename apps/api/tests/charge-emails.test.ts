@@ -64,6 +64,16 @@ vi.mock('../src/domains/photo-links/photo-link.service.js', () => ({
   },
 }));
 
+/** The charge types' names in Settings (27 Nov: the office renames them). */
+let typeNames: Record<string, string> = {};
+
+vi.mock('../src/domains/settings/settings.repository.js', () => ({
+  settingsRepository: {
+    findAdditionalService: (code: string) =>
+      Promise.resolve(typeNames[code] ? { code, label: typeNames[code] } : null),
+  },
+}));
+
 const { jobNotices } = await import('../src/domains/notifications/job-notices.service.js');
 
 function charge(over: Record<string, unknown>) {
@@ -82,6 +92,7 @@ function charge(over: Record<string, unknown>) {
 
 beforeEach(() => {
   sent = [];
+  typeNames = { contamination: 'Contamination charge' };
   contacts = [
     { role: 'site', email: 'site@clarendon.com.au', mobile: null },
     { role: 'accounts', email: 'accounts@clarendon.com.au', mobile: null },
@@ -127,6 +138,40 @@ describe('when the office approves', () => {
     expect(email?.text).toContain('$90.00');
     expect(email?.text).toContain('Timber offcuts through the pile');
     expect(email?.text).toContain('https://erp.example.test/photos/tok-job1');
+  });
+
+  it('names the charge by its type’s name in Settings — a rename reaches the subject (27 Nov)', async () => {
+    typeNames = { contamination: 'Contamination fee' };
+
+    await jobNotices.chargesApproved(['job1'], ['chg-contam']);
+
+    const email = sent[0]?.email('boss@thissite.com.au');
+    expect(email?.subject).toBe('Contamination fee — job #61309 — Lot 214, 46 Allambie Circuit');
+  });
+
+  /*
+   * Found in QA (30 Nov): the subject took the charge's own line, and a
+   * migrated or seeded line reads "Contamination — mixed construction waste
+   * including timber offcuts…" — the whole of it became the subject.
+   */
+  it('never puts the charge’s long line in the subject', async () => {
+    (job!.charges as Array<Record<string, unknown>>)[0] = charge({
+      description:
+        'Contamination — mixed construction waste including timber offcuts, plastic sheeting and metal strapping',
+    });
+
+    await jobNotices.chargesApproved(['job1'], ['chg-contam']);
+
+    const email = sent[0]?.email('boss@thissite.com.au');
+    expect(email?.subject).toBe('Contamination charge — job #61309 — Lot 214, 46 Allambie Circuit');
+  });
+
+  it('falls back to the built-in name when the type is not on the list', async () => {
+    typeNames = {};
+
+    await jobNotices.chargesApproved(['job1'], ['chg-contam']);
+
+    expect(sent[0]?.email('x@y.z').subject).toMatch(/^Contamination charge — job #61309/);
   });
 
   it('emails an extra-bags charge: how many, at what, and the total', async () => {

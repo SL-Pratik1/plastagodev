@@ -41,6 +41,7 @@ import {
   SettingsSchema,
   PresignedUploadSchema,
   type InvoicingSettings,
+  type InvoiceSendingSetting,
   TemplatePreviewSchema,
   UserListItemSchema,
   UserSchema,
@@ -411,6 +412,16 @@ export function createHttpSettingsService(api: ApiClient): SettingsService {
         }),
       ),
 
+    /* 27 Nov — its own Super Admin route, so the Workflow save never carries it. */
+    setInvoiceSending: (input: InvoiceSendingSetting) =>
+      viaService(() =>
+        api.request(`${base}/invoicing/sending`, {
+          method: 'PUT',
+          body: input,
+          schema: SettingsSchema.shape.invoicing,
+        }),
+      ),
+
     /* ── The certificate signature (M9.5 · F52) ────────────────────────── */
 
     /**
@@ -588,6 +599,15 @@ export function createHttpSettingsService(api: ApiClient): SettingsService {
         api.request(`${base}/additional-services/${encodeURIComponent(code)}`, {
           method: 'PATCH',
           body: input,
+          schema: serviceSchema,
+        }),
+      ),
+
+    setAdditionalServiceActive: (code: string, active: boolean) =>
+      viaService(() =>
+        api.request(`${base}/additional-services/${encodeURIComponent(code)}/active`, {
+          method: 'PUT',
+          body: { active },
           schema: serviceSchema,
         }),
       ),

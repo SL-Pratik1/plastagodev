@@ -105,6 +105,35 @@ export function PortalJobDetailPage() {
   return <PickupDetail job={job} onPhotosStale={() => void refetch()} />;
 }
 
+/**
+ * How far a pickup that can no longer be edited has got, in words (30 Nov
+ * live check). Both the banner and the change-request window said a driver —
+ * "a truck" — was committed, including for a pickup just put on a run sheet
+ * that had no driver or truck yet. That is `booked` with a run: the status
+ * moves to `assigned` only once the run has a driver.
+ */
+function committedTo(status: PortalJob['status']): { title: string; sentence: string } {
+  switch (status) {
+    case 'booked':
+      return {
+        title: 'This pickup is on a run sheet',
+        sentence: 'It is on a run sheet, but no driver or truck is assigned yet.',
+      };
+    case 'in-transit':
+      return {
+        title: 'The driver is on the way',
+        sentence: 'The driver is already on the way to this pickup.',
+      };
+    case 'arrived':
+      return { title: 'The driver is on site', sentence: 'The driver is on site now.' };
+    default:
+      return {
+        title: 'This pickup is scheduled with a driver',
+        sentence: 'A truck is already committed to this pickup.',
+      };
+  }
+}
+
 function BackLink() {
   return (
     <Link
@@ -279,7 +308,7 @@ function PickupDetail({
       )}
 
       {!job.editable && !isClosed && (
-        <Alert variant="info" title="This pickup is scheduled with a driver">
+        <Alert variant="info" title={committedTo(job.status).title}>
           It is on a run sheet now, so changes go through the office rather than being applied
           directly. Use <strong>Request a change</strong> and we will confirm.
         </Alert>
@@ -386,7 +415,13 @@ function PickupDetail({
                   // A hook bin is counted, not measured (6 Nov).
                   job.setPriceItem
                     ? { label: 'What we collect', value: formatItemCount(job) }
-                    : { label: 'Expected plasterboard', value: formatArea(job.expectedAreaM2) },
+                    : // Charged per kg (16 Nov): the kg it was booked at, not an m² it never had.
+                      job.weightPriced
+                      ? {
+                          label: 'Expected weight',
+                          value: formatWeight(job.expectedWeightKg, 'Not given'),
+                        }
+                      : { label: 'Expected plasterboard', value: formatArea(job.expectedAreaM2) },
                   ...(capturesWeight
                     ? [
                         {
@@ -770,8 +805,8 @@ function ChangeRequestDialog({
         </Field>
 
         <Alert variant="info" title="Nothing changes until we confirm">
-          A truck is already committed to this pickup. Sending this request tells the office; it
-          does not move the job on its own.
+          {committedTo(job.status).sentence} Sending this request tells the office; it does not
+          move the job on its own.
         </Alert>
       </div>
     </Dialog>

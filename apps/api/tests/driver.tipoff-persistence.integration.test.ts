@@ -101,6 +101,9 @@ describe('recordTipOff, against a real database', () => {
     docketReference: 'WB-449288',
     docketPhotoKey: 'runs/abc/dockets/x.jpg',
     tippedOffAt: new Date('2026-09-08T15:40:00.000Z'),
+    // The truck it went over the weighbridge in (21 Oct) — none chosen here.
+    vehicleId: null,
+    vehicleRego: null,
   };
 
   it('stores the weighbridge figure where the run sheet reads it', async ({ skip }) => {

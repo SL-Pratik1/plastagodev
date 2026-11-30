@@ -5,6 +5,7 @@ import {
   type JobStatus,
   type LoadType,
   type PhotoPurpose,
+  type WeighingMethod,
   type WeightBasis,
 } from '@plastago/shared';
 import { parseContaminationNote } from '../../src/domains/driver/contamination-note.js';
@@ -61,9 +62,15 @@ export interface StoredStop {
   runId: string | null;
   runSequence: number;
   expectedAreaM2: number | null;
+  /** The kg it was booked at (30 Nov) — shown to the driver on a per-kg job. */
+  expectedWeightKg?: number | null;
   bagCount: number;
   loadType: LoadType;
   capturesWeight: boolean;
+  /** Priced per kg (27 Nov). The real repository also turns `capturesWeight` on. */
+  chargedPerKg: boolean;
+  /** Which scale weighed an actual figure (16 Nov). */
+  weighingMethod: WeighingMethod | null;
   craneAvailable: boolean;
   riskAssessmentRequired: boolean;
   riskAssessmentDoneAt: Date | null;
@@ -201,11 +208,13 @@ export function createFakeDriverRepository(driverId: string) {
       notes: '',
       readyDate: '2026-09-10',
       expectedAreaM2: stop.expectedAreaM2,
+      expectedWeightKg: stop.expectedWeightKg ?? null,
       bagCount: stop.bagCount,
       serviceLevel: 'standard',
       riskAssessmentRequired: stop.riskAssessmentRequired,
       recoveredWeightKg: stop.recoveredWeightKg,
       recoveredWeightBasis: stop.recoveredWeightBasis,
+      weighingMethod: stop.weighingMethod,
       bagWeights: stop.bagWeights,
       collectedBagCount: stop.collectedBagCount,
       weightsRecordedAt: stop.weightsRecordedAt,
@@ -215,6 +224,7 @@ export function createFakeDriverRepository(driverId: string) {
       arrivedAt: stop.arrivedAt,
       completedAt: stop.completedAt,
       capturesWeight: stop.capturesWeight,
+      chargedPerKg: stop.chargedPerKg,
       loadType: stop.loadType,
       photoCount: [...photos.values()].filter((photo) => photo.jobId === stop.id).length,
       riskAssessmentDoneAt: stop.riskAssessmentDoneAt,
@@ -233,6 +243,8 @@ export function createFakeDriverRepository(driverId: string) {
         bagCount: 0,
         loadType: 'hand-load',
         capturesWeight: true,
+        chargedPerKg: false,
+        weighingMethod: null,
         craneAvailable: false,
         riskAssessmentRequired: false,
         riskAssessmentDoneAt: null,
@@ -555,7 +567,12 @@ export function createFakeDriverRepository(driverId: string) {
               siteName: stop.siteName,
               loadType: stop.loadType,
               expectedAreaM2: stop.expectedAreaM2,
-              craneScaleKg: stop.recoveredWeightBasis === 'actual' ? stop.recoveredWeightKg : null,
+              // As the real query: a crane reading only, never a whole-load weighbridge figure.
+              craneScaleKg:
+                stop.recoveredWeightBasis === 'actual' && stop.weighingMethod !== 'weighbridge'
+                  ? stop.recoveredWeightKg
+                  : null,
+              chargedPerKg: stop.chargedPerKg,
             })),
         });
       },

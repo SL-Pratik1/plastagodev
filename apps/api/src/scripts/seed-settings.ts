@@ -19,11 +19,14 @@ const log = logger.child({ module: 'seed-settings' });
 /**
  * A charge as the seed states it.
  *
- * `deletable` is absent because the READ computes it from the protected-code
- * list — the seed states what a charge is, not what may be done to it.
+ * `deletable`, `active` and the locks are absent because the READ works them
+ * out — the seed states what a charge is, not what may be done to it.
  */
 /** No Xero codes in the seed — the office types its own (16 Nov). */
-type SeededService = Omit<AdditionalServiceSetting, 'deletable' | 'xeroAccountCode' | 'xeroItemCode'>;
+type SeededService = Pick<
+  AdditionalServiceSetting,
+  'code' | 'label' | 'kind' | 'value' | 'requiresApproval' | 'driverRaisable' | 'systemGenerated'
+>;
 
 /**
  * A template as the seed states it.

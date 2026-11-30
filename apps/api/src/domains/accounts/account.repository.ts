@@ -13,6 +13,7 @@ import type {
   PoPolicy,
   RateCardId,
   TermsSignatureSummary,
+  XeroLinkState,
   Zone,
 } from '@plastago/shared';
 import { zoneLabelFor } from '../settings/zone-lookup.js';
@@ -20,6 +21,7 @@ import mongoose from 'mongoose';
 import { withTransaction } from '../../lib/transaction.js';
 import { TermsDocumentModel, TermsSignatureModel } from '../terms/terms.model.js';
 import { PickupReportSettingModel } from '../reports/pickup-report-email.model.js';
+import { xeroRepository } from '../xero/xero.repository.js';
 import { AccountModel, ContactModel } from './account.model.js';
 
 /**
@@ -76,6 +78,8 @@ export interface ListAccountsQuery {
   rateCardId?: RateCardId | undefined;
   poPolicy?: PoPolicy | undefined;
   captureMode?: CaptureMode | undefined;
+  /** The Customers grid's "Xero" facet (27 Nov). Office callers only. */
+  xeroLink?: XeroLinkState | undefined;
 }
 
 export interface CreateAccountInput {
@@ -202,6 +206,20 @@ export const accountRepository = {
     scope: AccountScope,
   ): Promise<{ data: AccountListItem[]; meta: PageMeta }> {
     const filter = buildFilter(query, scope);
+    const office = scope.accountId === null;
+
+    /*
+     * The "Xero" facet (27 Nov), as an id constraint — the link lives in its
+     * own collection. Office only: a customer's own link is not theirs to see,
+     * so the facet is ignored for them rather than answered.
+     */
+    if (office && query.xeroLink) {
+      const { op, ids } = await xeroRepository.accountIdsInLinkState(query.xeroLink);
+      filter.$and = [
+        ...(filter.$and ?? []),
+        op === '$in' ? { _id: { $in: ids } } : { _id: { $nin: ids } },
+      ];
+    }
 
     const sortKey = query.sort?.replace(/^-/, '') ?? '';
     // Typed as the literal union rather than `number`, so the sort object below
@@ -231,8 +249,14 @@ export const accountRepository = {
       AccountModel.countDocuments(filter),
     ]);
 
+    const xeroLinks = office
+      ? await xeroRepository.linkStatesFor(rows.map((row) => row._id.toHexString()))
+      : null;
+
     return {
-      data: rows.map((row) => toListItem(row)),
+      data: rows.map((row) =>
+        toListItem(row, xeroLinks?.get(row._id.toHexString()) ?? (office ? 'not-linked' : null)),
+      ),
       meta: {
         page: query.page,
         pageSize: query.pageSize,
@@ -252,13 +276,15 @@ export const accountRepository = {
     const account = await AccountModel.findById(id).lean<RawAccount>();
     if (!account) return null;
 
-    const [contacts, terms] = await Promise.all([
+    const office = scope.accountId === null;
+    const [contacts, terms, xeroLinks] = await Promise.all([
       ContactModel.find({ accountId: account._id }).sort({ role: 1, name: 1 }).lean<RawContact[]>(),
       termsOf(account),
+      office ? xeroRepository.linkStatesFor([id]) : Promise.resolve(null),
     ]);
 
     return {
-      ...toListItem(account),
+      ...toListItem(account, xeroLinks?.get(id) ?? (office ? 'not-linked' : null)),
       // M7.5 — null means "follow the brand", resolved when the PDF renders.
       invoiceTemplateId: account.invoiceTemplateId ? String(account.invoiceTemplateId) : null,
       riskAssessmentRequired: account.riskAssessmentRequired,
@@ -449,7 +475,8 @@ export const accountRepository = {
           options,
         );
 
-        return toListItem(account.toObject<RawAccount>());
+        // A customer created a moment ago has no Xero contact yet.
+        return toListItem(account.toObject<RawAccount>(), 'not-linked');
       },
       {
         label: 'accounts.create',
@@ -686,7 +713,7 @@ function buildFilter(query: ListAccountsQuery, scope: AccountScope): AccountFilt
  * them and the grid renders them — a missing field would blank the column, and
  * an invented number would be worse.
  */
-function toListItem(account: RawAccount): AccountListItem {
+function toListItem(account: RawAccount, xeroLink: XeroLinkState | null): AccountListItem {
   return {
     id: account._id.toHexString(),
     code: account.code,
@@ -699,6 +726,8 @@ function toListItem(account: RawAccount): AccountListItem {
     status: account.status,
     openJobCount: 0,
     lastJobAt: null,
+    // Null for a customer-role caller — see `AccountListItemSchema.xeroLink`.
+    xeroLink,
   };
 }
 

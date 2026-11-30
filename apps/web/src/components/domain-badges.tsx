@@ -2,11 +2,13 @@ import {
   ACCOUNT_TYPE_LABELS,
   EXPIRY_STATE_LABELS,
   INVOICE_STATUS_LABELS,
+  JOB_INVOICE_STATUS_LABELS,
   JOB_STATUS_LABELS,
   USER_STATUS_LABELS,
   type AccountType,
   type ExpiryState,
   type InvoiceStatus,
+  type JobInvoiceStatus,
   type JobStatus,
   type UserStatus,
 } from '@plastago/shared';
@@ -56,24 +58,20 @@ export function InvoiceStatusBadge({ status }: { status: InvoiceStatus }) {
   return <Badge variant={INVOICE_STATUS_VARIANT[status]}>{INVOICE_STATUS_LABELS[status]}</Badge>;
 }
 
-/** The job-level invoice rollup shown on the jobs grid. */
-const JOB_INVOICE_LABELS = {
-  'not-invoiced': 'Not invoiced',
-  'awaiting-po': 'Awaiting PO',
-  invoiced: 'Invoiced',
-  paid: 'Paid',
-} as const;
+/**
+ * The job-level invoice rollup shown on the jobs grid. Waiting for approval
+ * looks like the invoice's own state (`draft`) — the same words, the same badge.
+ */
+const JOB_INVOICE_VARIANT: Record<JobInvoiceStatus, BadgeProps['variant']> = {
+  'not-invoiced': 'outline',
+  'awaiting-po': 'warning',
+  'waiting-approval': INVOICE_STATUS_VARIANT.draft,
+  invoiced: 'secondary',
+  paid: 'success',
+};
 
-export function JobInvoiceBadge({ status }: { status: keyof typeof JOB_INVOICE_LABELS }) {
-  const variant: BadgeProps['variant'] =
-    status === 'paid'
-      ? 'success'
-      : status === 'awaiting-po'
-        ? 'warning'
-        : status === 'invoiced'
-          ? 'secondary'
-          : 'outline';
-  return <Badge variant={variant}>{JOB_INVOICE_LABELS[status]}</Badge>;
+export function JobInvoiceBadge({ status }: { status: JobInvoiceStatus }) {
+  return <Badge variant={JOB_INVOICE_VARIANT[status]}>{JOB_INVOICE_STATUS_LABELS[status]}</Badge>;
 }
 
 const USER_STATUS_VARIANT: Record<UserStatus, BadgeProps['variant']> = {

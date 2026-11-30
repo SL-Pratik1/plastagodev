@@ -323,9 +323,11 @@ export function AdminQueueAwaitingPoPage() {
       </Card>
 
       <Alert variant="info" title="Why these are separate invoices">
-        The base invoice for the job went out on completion against its original PO and is already
-        earning. Only the additional charges — contamination, extra load time — need a second PO, so
-        only they wait here. Cash for the pickup itself is never held up by a second approval.
+        The base invoice for the job is raised on completion against its original PO, without
+        waiting for these. Only the additional charges — contamination, extra load time — need a
+        second PO, so only they wait here. Once the PO is recorded with Release (PO received), the
+        invoice moves to Waiting for approval like any other. Cash for the pickup itself is never
+        held up by a second approval.
       </Alert>
 
       <Dialog

@@ -179,3 +179,64 @@ const xeroSettingSchema = new Schema(
 );
 
 export const XeroSettingModel = model('XeroSetting', xeroSettingSchema);
+
+export const XERO_CONTACT_LINKS_COLLECTION = 'xerocontactlinks';
+
+/**
+ * Which Xero contact one customer's invoices go to (27 Nov, Matt 1:15–1:24).
+ *
+ * ── Why a link at all ─────────────────────────────────────────────────────
+ * A builder trades under one name and is billed under another: "Montana Homes"
+ * in PlastaGo is "Western Star Civil and Construction" in Xero. Finding the
+ * contact by the customer's name cannot get from one to the other, so the
+ * office picks it once and every push uses it.
+ *
+ * ── Its own collection, keyed by the customer ─────────────────────────────
+ * A reference, not fields on the account (the data-modelling rule): the link
+ * belongs to the Xero integration, it is written by the push as well as by the
+ * office, and it carries Xero's own vocabulary. One row per customer — the
+ * unique index — and any number of customers may share one contact, because
+ * two trading names can belong to one legal entity.
+ */
+const xeroContactLinkSchema = new Schema(
+  {
+    accountId: { type: Schema.Types.ObjectId, ref: 'Account', required: true },
+
+    /** Xero's ContactID (a GUID, lower-case). */
+    contactId: { type: String, required: true, trim: true, lowercase: true },
+
+    /** Xero's name for the contact. Refreshed whenever a push reads it. */
+    contactName: { type: String, required: true, trim: true },
+
+    /**
+     * The organisation the contact lives in. A ContactID means nothing in any
+     * other set of books, so a link made before Xero was reconnected to a
+     * different organisation must be relinked, not used.
+     */
+    tenantId: { type: String, required: true, trim: true },
+    tenantName: { type: String, required: true, trim: true },
+
+    /** `manual` — picked by somebody. `auto-name` — exact-name match on a push. */
+    source: { type: String, required: true, enum: ['manual', 'auto-name'] },
+
+    /** Who picked it. Null for an exact-name match made by a push. */
+    linkedByUserId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    linkedByName: { type: String, default: null, trim: true },
+    linkedAt: { type: Date, required: true },
+
+    /**
+     * Why it needs relinking — the contact was archived, merged or removed in
+     * Xero. Found by a push, cleared by a relink or by a push that finds the
+     * contact active again. Null while healthy.
+     */
+    problem: { type: String, default: null },
+    problemAt: { type: Date, default: null },
+  },
+  { timestamps: true, collection: XERO_CONTACT_LINKS_COLLECTION },
+);
+
+xeroContactLinkSchema.index({ accountId: 1 }, { unique: true, name: 'account_unique' });
+/** "Also linked to" in the picker — which customers share a contact. */
+xeroContactLinkSchema.index({ tenantId: 1, contactId: 1 }, { name: 'tenant_contact' });
+
+export const XeroContactLinkModel = model('XeroContactLink', xeroContactLinkSchema);

@@ -247,6 +247,16 @@ export const TEMPLATE_DEFINITIONS: readonly TemplateDefinition[] = [
       SITE,
       JOB,
       ACCOUNT,
+      /*
+       * The charge's name in Settings → Pricing → Additional charges (27 Nov)
+       * — the office renames charge types, and the subject follows. Same
+       * words as before until somebody does.
+       */
+      {
+        name: 'chargeName',
+        label: 'The charge’s name, as in Settings',
+        sample: 'Contamination charge',
+      },
       { name: 'amount', label: 'The charge, excluding GST', sample: '90.00' },
       {
         name: 'note',
@@ -257,7 +267,7 @@ export const TEMPLATE_DEFINITIONS: readonly TemplateDefinition[] = [
     ],
     required: [],
     buttonLabel: 'See the photos',
-    subject: 'Contamination charge — job #{{jobNumber}} — {{siteName}}',
+    subject: '{{chargeName}} — job #{{jobNumber}} — {{siteName}}',
     body: [
       'A contamination charge has been added to pickup **#{{jobNumber}}** at **{{siteName}}**: **${{amount}}** plus GST.',
       'What the driver found: {{note}}',
@@ -276,6 +286,11 @@ export const TEMPLATE_DEFINITIONS: readonly TemplateDefinition[] = [
       SITE,
       JOB,
       ACCOUNT,
+      {
+        name: 'chargeName',
+        label: 'The charge’s name, as in Settings',
+        sample: 'Extra bags (not on the original PO)',
+      },
       { name: 'bags', label: 'How many extra bags', sample: '3 bags' },
       { name: 'unitRate', label: 'The price per bag, excluding GST', sample: '30.00' },
       { name: 'amount', label: 'The charge, excluding GST', sample: '90.00' },
@@ -372,7 +387,7 @@ export const TEMPLATE_DEFINITIONS: readonly TemplateDefinition[] = [
     sentWhen: 'When a certificate is issued to a customer whose certificates are emailed.',
     tags: [
       ACCOUNT,
-      { name: 'reference', label: 'The certificate number', sample: 'PG-CERT-2026-0003' },
+      { name: 'reference', label: 'The certificate number', sample: 'CERT-2026-0003' },
       { name: 'weight', label: 'What was diverted', sample: '1,840 kg' },
       {
         name: 'where',
@@ -383,7 +398,7 @@ export const TEMPLATE_DEFINITIONS: readonly TemplateDefinition[] = [
       {
         name: 'attachment',
         label: 'The attached PDF’s name — empty if it could not be made',
-        sample: 'Waste Diversion and Recycling Certificate PG-CERT-2026-0003.pdf',
+        sample: 'Waste Diversion and Recycling Certificate CERT-2026-0003.pdf',
         optional: true,
       },
     ],
@@ -441,7 +456,7 @@ export const TEMPLATE_DEFINITIONS: readonly TemplateDefinition[] = [
       {
         name: 'items',
         label: 'The freight items it covers — empty when it covers every item',
-        sample: 'Plasterboard recycling, Recycling bags',
+        sample: 'Plasterboard — bagged, Plasterboard — hand load',
         optional: true,
       },
       {

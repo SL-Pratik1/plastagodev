@@ -44,6 +44,14 @@ export interface ReconciliationStop {
   expectedAreaM2: number | null;
   /** From the crane scale. Null on a hand load — there is no bag to lift. */
   craneScaleKg: number | null;
+  /**
+   * Charged per kg (27 Nov). Its m² is optional at booking — "for the record
+   * only" — so it often has none and cannot share the leftover by size. It
+   * still has a figure to bill on: the kg it was booked at. So a per-kg stop
+   * with no m² keeps that, and never makes the docket unrecordable the way an
+   * unsized stop with nothing to bill on does. Left out = false.
+   */
+  chargedPerKg?: boolean;
 }
 
 export interface ReconciliationInput {
@@ -135,6 +143,15 @@ export function reconcileTipOff(input: ReconciliationInput): TipOffReconciliatio
   );
   const handLoadAreaM2 = splittable.reduce((sum, stop) => sum + (stop.expectedAreaM2 ?? 0), 0);
 
+  /*
+   * The unweighed stops with no m² to share by, in two kinds (27 Nov). A
+   * per-kg one keeps the kg it was booked at; any other has nothing to stand
+   * on, and is what the "add the areas first" refusal is about. A whole load
+   * is neither — it needs no m².
+   */
+  const unsized = wholeLoad ? [] : unweighed.filter((stop) => !splittable.includes(stop));
+  const keepsBookedCount = unsized.filter((stop) => stop.chargedPerKg === true).length;
+
   const assessed = assess({
     totalKg: input.totalKg,
     measuredKg,
@@ -143,6 +160,8 @@ export function reconcileTipOff(input: ReconciliationInput): TipOffReconciliatio
     // A whole load needs no split, so no m².
     splittableCount: wholeLoad ? 1 : splittable.length,
     handLoadAreaM2,
+    keepsBookedCount,
+    needsAreaCount: unsized.length - keepsBookedCount,
   });
   // Nothing collected yet: there is no job this docket's weight could belong to.
   const { looksWrong, warning } =
@@ -204,6 +223,12 @@ export function reconcileTipOff(input: ReconciliationInput): TipOffReconciliatio
         shareOfRemainder:
           imputed !== null && remainderKg > 0 ? imputed / remainderKg : imputed !== null ? 0 : null,
         wholeLoad: wholeLoad !== undefined && wholeLoad.jobId === stop.jobId && imputed !== null,
+        // A per-kg job given no share stays on its booked kg (27 Nov).
+        keepsBookedKg:
+          !looksWrong &&
+          stop.chargedPerKg === true &&
+          imputed === null &&
+          !weighed.includes(stop),
       };
     }),
     openStops: (input.openStops ?? []).map((stop) => ({ ...stop })),
@@ -225,6 +250,10 @@ function assess(input: {
   handLoadCount: number;
   splittableCount: number;
   handLoadAreaM2: number;
+  /** Unweighed per-kg stops with no m²: they stay on their booked kg. */
+  keepsBookedCount: number;
+  /** Unweighed stops with no m² and nothing else to bill on. */
+  needsAreaCount: number;
 }): { looksWrong: boolean; warning: string | null } {
   const differenceKg = Math.abs(input.remainderKg);
 
@@ -270,7 +299,12 @@ function assess(input: {
    * proportional split. Refusing beats splitting equally: an equal share is a
    * different claim, and it would be indistinguishable from a real one later.
    */
-  if (input.remainderKg > 0 && input.handLoadCount > 0 && input.splittableCount === 0) {
+  if (
+    input.remainderKg > 0 &&
+    input.handLoadCount > 0 &&
+    input.splittableCount === 0 &&
+    input.needsAreaCount > 0
+  ) {
     return {
       looksWrong: true,
       warning:
@@ -278,14 +312,39 @@ function assess(input: {
     };
   }
 
-  // Not fatal, but worth saying: some stops will get nothing.
-  if (input.splittableCount > 0 && input.splittableCount < input.handLoadCount) {
-    const missing = input.handLoadCount - input.splittableCount;
+  /*
+   * Every stop that could not share is charged per kg (27 Nov). Each keeps the
+   * kg it was booked at, so nothing is left unbillable: the docket is recorded
+   * — a driver is never stuck at the weighbridge over an m² the booking form
+   * called optional — and the leftover goes to no job, as in the scales case.
+   */
+  if (input.remainderKg > 0 && input.handLoadCount > 0 && input.splittableCount === 0) {
     return {
       looksWrong: false,
-      warning: `${String(missing)} ${missing === 1 ? 'stop' : 'stops'} without a crane weight ${missing === 1 ? 'has' : 'have'} no expected m², so ${missing === 1 ? 'it is' : 'they are'} excluded from the split.`,
+      warning: `${keptOnBookedKg(input.keepsBookedCount)} The ${String(input.remainderKg)} kg left over is not given to any job.`,
+    };
+  }
+
+  // Not fatal, but worth saying: some stops will get nothing.
+  if (input.splittableCount > 0 && input.splittableCount < input.handLoadCount) {
+    const missing = input.needsAreaCount;
+    const excluded =
+      missing === 0
+        ? null
+        : `${String(missing)} ${missing === 1 ? 'stop' : 'stops'} without a crane weight ${missing === 1 ? 'has' : 'have'} no expected m², so ${missing === 1 ? 'it is' : 'they are'} excluded from the split.`;
+    const kept = input.keepsBookedCount === 0 ? null : keptOnBookedKg(input.keepsBookedCount);
+    return {
+      looksWrong: false,
+      warning: [excluded, kept].filter((part) => part !== null).join(' '),
     };
   }
 
   return { looksWrong: false, warning: null };
+}
+
+/** "2 per-kg jobs have no m², so they keep the kg they were booked at." */
+function keptOnBookedKg(count: number): string {
+  return count === 1
+    ? '1 per-kg job has no m², so it keeps the kg it was booked at.'
+    : `${String(count)} per-kg jobs have no m², so they keep the kg they were booked at.`;
 }

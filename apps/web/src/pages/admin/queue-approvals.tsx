@@ -1,9 +1,4 @@
-import {
-  CHARGE_CODES,
-  CHARGE_CODE_LABELS,
-  type ChargeApprovalItem,
-  type ChargeDecisionOutcome,
-} from '@plastago/shared';
+import type { ChargeApprovalItem, ChargeDecisionOutcome } from '@plastago/shared';
 import {
   Alert,
   Badge,
@@ -29,6 +24,8 @@ import { AgeBadge } from '@/components/queues/age-badge';
 import { EvidenceGrid } from '@/components/queues/evidence-grid';
 import { useAccountOptions, useDriverOptions } from '@/features/lookups/queries';
 import { useApprovalDecide, useApprovalDetail, useApprovalList } from '@/features/queues/queries';
+import { useChargeTypeName } from '@/features/settings/charge-type-name';
+import { useSettings } from '@/features/settings/queries';
 import { describeError } from '@/lib/error-message';
 import { formatDateTime, formatMoney } from '@/lib/format';
 
@@ -66,13 +63,11 @@ const FILTER_KEYS = [
   'approvalState',
 ] as const;
 
+/*
+ * The "Charge" filter is built in the page from the Settings list (27 Nov):
+ * the office names and adds its own charge types now.
+ */
 const STATIC_FILTERS: readonly FilterDefinition[] = [
-  {
-    key: 'code',
-    label: 'Charge',
-    allLabel: 'Any charge',
-    options: CHARGE_CODES.map((code) => ({ value: code, label: CHARGE_CODE_LABELS[code] })),
-  },
   {
     key: 'po',
     label: 'PO policy',
@@ -126,6 +121,12 @@ const STATIC_FILTERS: readonly FilterDefinition[] = [
   },
 ];
 
+/** A charge type's name as the office has it today (27 Nov) — a component, so a table cell can ask. */
+function ChargeTypeLabel({ code }: { code: string }) {
+  const typeName = useChargeTypeName();
+  return <span className="block font-medium">{typeName(code)}</span>;
+}
+
 const COLUMNS: readonly DataTableColumn<ChargeApprovalItem>[] = [
   {
     id: 'description',
@@ -133,7 +134,7 @@ const COLUMNS: readonly DataTableColumn<ChargeApprovalItem>[] = [
     priority: 'primary',
     cell: (row) => (
       <span className="block">
-        <span className="block font-medium">{CHARGE_CODE_LABELS[row.code]}</span>
+        <ChargeTypeLabel code={row.code} />
         <span className="block text-xs text-muted-foreground">{row.description}</span>
       </span>
     ),
@@ -249,6 +250,8 @@ export function AdminQueueApprovalsPage() {
   const { data, error, isPending, isFetching, refetch } = useApprovalList(controller.query);
   const accounts = useAccountOptions();
   const drivers = useDriverOptions();
+  // Every type on the list, switched-off ones too: their charges can still be waiting here.
+  const chargeTypes = useSettings().data?.pricing.additionalServices ?? [];
 
   const [selected, setSelected] = useState<string[]>([]);
   const [reviewingId, setReviewingId] = useState<string | null>(null);
@@ -257,6 +260,12 @@ export function AdminQueueApprovalsPage() {
   const decide = useApprovalDecide();
 
   const filters: readonly FilterDefinition[] = [
+    {
+      key: 'code',
+      label: 'Charge',
+      allLabel: 'Any charge',
+      options: chargeTypes.map((type) => ({ value: type.code, label: type.label })),
+    },
     ...STATIC_FILTERS,
     { key: 'account', label: 'Customer', allLabel: 'All customers', options: accounts.data ?? [] },
     { key: 'driver', label: 'Raised by', allLabel: 'Anyone', options: drivers.data ?? [] },
@@ -497,7 +506,7 @@ function announceApproval(
     const where =
       invoice.status === 'awaiting-po'
         ? 'waiting for a PO in Awaiting PO'
-        : 'ready to send from Invoices';
+        : 'waiting for approval in Invoices';
     return invoice.change === 'created'
       ? `Invoice #${String(invoice.invoiceNumber)} raised for job #${String(invoice.jobNumber)} — ${where}.`
       : `Added to invoice #${String(invoice.invoiceNumber)} for job #${String(invoice.jobNumber)} — ${where}.`;
@@ -541,6 +550,7 @@ interface ChargeEvidenceDialogProps {
 
 function ChargeEvidenceDialog({ id, onClose, onDecided }: ChargeEvidenceDialogProps) {
   const toast = useToast();
+  const typeName = useChargeTypeName();
   const { data: charge, isPending, error, refetch } = useApprovalDetail(id ?? undefined);
   const decide = useApprovalDecide();
 
@@ -595,7 +605,7 @@ function ChargeEvidenceDialog({ id, onClose, onDecided }: ChargeEvidenceDialogPr
       open={id !== null}
       onClose={close}
       size="lg"
-      title={charge ? CHARGE_CODE_LABELS[charge.code] : 'Charge'}
+      title={charge ? typeName(charge.code) : 'Charge'}
       description={
         charge
           ? `${formatMoney(charge.amountExGst)} ex GST · job #${String(charge.jobNumber)} · ${charge.accountName}`
@@ -718,8 +728,9 @@ function ChargeEvidenceDialog({ id, onClose, onDecided }: ChargeEvidenceDialogPr
             <Alert variant="warning" title="This account requires a purchase order">
               {charge.jobFinished ? (
                 <>
-                  Approving puts the charge on its own invoice in the Awaiting PO queue. It is sent
-                  once the PO arrives — the base invoice for job #{charge.jobNumber} is not held up.
+                  Approving puts the charge on its own invoice in the Awaiting PO queue. Once the PO
+                  arrives it waits for approval like any other invoice — the base invoice for
+                  job #{charge.jobNumber} is not held up.
                 </>
               ) : (
                 <>

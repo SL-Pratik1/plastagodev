@@ -28,6 +28,26 @@ export const JobIdParamsSchema = z
   .meta({ id: 'InvoiceJobIdParams' });
 
 /**
+ * The Invoices page's "Issued" choices. `unissued` is an invoice with no
+ * issue date yet — one nobody has sent.
+ */
+export const INVOICE_ISSUED_WINDOWS = [
+  'today',
+  'this-month',
+  'last-7',
+  'last-30',
+  'last-90',
+  'unissued',
+] as const;
+
+/**
+ * The Invoices page's "Payment" choices. Outstanding is owed and not paid —
+ * the portal's and the dashboard's definition; overdue includes a sent invoice
+ * past its due date, because nothing flips the status at midnight.
+ */
+export const INVOICE_PAYMENT_FILTERS = ['outstanding', 'overdue', 'paid', 'unknown'] as const;
+
+/**
  * The invoice grid's query.
  *
  * Facets are a fixed set, not a pass-through — an arbitrary filter reaching
@@ -48,7 +68,9 @@ export const ListInvoicesQuerySchema = z
     brandId: BrandIdSchema.optional(),
     xeroState: XeroSyncStateSchema.optional(),
     /** Relative windows, matching how the office phrases a filter. */
-    issuedWindow: z.enum(['today', 'last-7', 'last-30', 'last-90']).optional(),
+    issuedWindow: z.enum(INVOICE_ISSUED_WINDOWS).optional(),
+    /** Whether the money arrived — a separate question from the invoice's state. */
+    payment: z.enum(INVOICE_PAYMENT_FILTERS).optional(),
   })
   .meta({ id: 'ListInvoicesQuery' });
 

@@ -70,6 +70,7 @@ import { AdditionalChargesSection } from '@/features/settings/components/additio
 import { RateCardsSection } from '@/features/rate-cards/components/rate-cards-section';
 import { TermsLibraryCard } from '@/features/terms/components/terms-library-card';
 import { DriverListsCard } from '@/features/settings/components/driver-lists-card';
+import { InvoiceSendingCard } from '@/features/settings/components/invoice-sending-card';
 import { describeError } from '@/lib/error-message';
 import { useUnsavedChanges } from '@/lib/use-unsaved-changes';
 
@@ -637,7 +638,10 @@ function InvoicingSection({ settings }: { settings: Settings }) {
         <TabsTrigger value="certificates">Certificates</TabsTrigger>
       </TabsList>
 
-      <TabsPanel value="workflow">
+      <TabsPanel value="workflow" className="space-y-4">
+        {/* 27 Nov — its own Super Admin save, outside this form's Save bar. */}
+        <InvoiceSendingCard sending={settings.invoicing.sending} />
+
         <Card>
           <CardHeader>
             <CardTitle>Workflow</CardTitle>
@@ -655,8 +659,9 @@ function InvoicingSection({ settings }: { settings: Settings }) {
               <label htmlFor="split-charges" className="text-sm">
                 Invoice additional charges separately
                 <span className="block text-xs text-muted-foreground">
-                  The base invoice goes out on completion against the original PO; additional
-                  charges follow once their own PO arrives, so cash for the job is never delayed.
+                  The base invoice is raised on completion against the original PO; additional
+                  charges follow on their own invoice once their own PO arrives, so cash for the
+                  job is never delayed.
                 </span>
               </label>
             </div>
@@ -1337,7 +1342,11 @@ function InvoiceTemplateDialog({
  * guard over nothing.
  */
 function writable(invoicing: Settings['invoicing']): InvoicingSettings {
-  const { certificateSignatureUrl: _signatureUrl, ...rest } = invoicing;
+  /*
+   * `sending` has its own Super Admin save (27 Nov). Left in, changing it would
+   * flag this form as unsaved — the draft would hold the old choice.
+   */
+  const { certificateSignatureUrl: _signatureUrl, sending: _sending, ...rest } = invoicing;
   return rest;
 }
 

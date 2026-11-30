@@ -1,8 +1,8 @@
 import {
-  CHARGE_CODES,
-  CHARGE_CODE_LABELS,
+  BUILT_IN_CHARGE_LABELS,
+  RESTORABLE_SYSTEM_CHARGE_CODES,
+  SYSTEM_CHARGE_TYPES,
   type AdditionalServiceSetting,
-  type ChargeCode,
 } from '@plastago/shared';
 import {
   Alert,
@@ -21,43 +21,47 @@ import {
   Input,
   Select,
   Spinner,
+  Switch,
+  cn,
   useToast,
 } from '@plastago/ui';
-import { CircleDollarSignIcon, PencilIcon, PlusIcon, Trash2Icon } from 'lucide-react';
+import { CircleDollarSignIcon, LockIcon, PencilIcon, PlusIcon, Trash2Icon } from 'lucide-react';
 import { useState } from 'react';
 import {
   useCreateAdditionalService,
   useDeleteAdditionalService,
+  useSetAdditionalServiceActive,
   useUpdateAdditionalService,
 } from '@/features/settings/queries';
 import { describeError } from '@/lib/error-message';
 import { formatMoney } from '@/lib/format';
-import { UNBILLED_CHARGE_CODES } from '../unbilled-charges';
 
 /**
- * Settings → Pricing → Additional charges (20 Nov) — the extras on top of a
- * job's price: fuel levy, recycling bags, contamination, out of area.
+ * Settings → Pricing → Additional charges — the extras on top of a job's
+ * price: fuel levy, recycling bags, contamination, out of area.
  *
- * A list, and an Edit popup — the same shape as Freight items — instead of a
- * row of always-open boxes with a Save button each. The internal code is not
- * shown; it is chosen once, from the charge types the system can apply.
+ * ── The office's own list (Matt, 27 Nov) ──────────────────────────────────
+ * *"there's nowhere for me to edit those"* — the types used to be a fixed list
+ * in the code. Now the office adds its own (a name, a fixed amount or a
+ * percentage, Xero codes, whether it needs approval), renames any of them, and
+ * switches off the ones it does not use. The built-ins the system raises or
+ * prices by itself are locked, and say why. All of it is worked out by the
+ * server (`canSwitchOff`, `approvalLocked`, `deletable`, `systemNote`), so this
+ * screen never offers what the API would refuse.
  *
  * ── Why editing one is safe ───────────────────────────────────────────────
- * A job's charge is written onto the job when it is raised, at the amount of
- * the day, so a new price changes the NEXT job only. A rate card's own price
- * for a charge (its Charges tab) wins over the standard one here.
+ * A job's charge is written onto the job when it is raised — its amount AND its
+ * name — so a new price or name reaches the NEXT charge only. Jobs and invoices
+ * already raised keep theirs. A rate card's own price for a charge (its Charges
+ * tab) wins over the standard one here.
  */
 
-/** The rate card's own lines — priced there, never added as an extra. */
-const RATE_CARD_LINES: readonly ChargeCode[] = [
-  'service-fee',
-  'area-charge',
-  'weight-charge',
-  'hook-bin',
-  'freight-item',
-];
-
 const AMOUNT = /^\d+(\.\d{1,4})?$/;
+
+/** A name as the server compares it: case and runs of spaces do not count. */
+function nameKey(label: string): string {
+  return label.trim().replace(/\s+/g, ' ').toLocaleLowerCase('en-AU');
+}
 
 function priceText(service: AdditionalServiceSetting): string {
   return service.kind === 'percentage'
@@ -77,16 +81,47 @@ export function AdditionalChargesSection({
 }: {
   services: readonly AdditionalServiceSetting[];
 }) {
+  const toast = useToast();
+  const setActive = useSetAdditionalServiceActive();
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<AdditionalServiceSetting | null>(null);
   const [deleting, setDeleting] = useState<AdditionalServiceSetting | null>(null);
+  const [switchingOff, setSwitchingOff] = useState<AdditionalServiceSetting | null>(null);
 
+  /** Built-ins the system needs that are missing from the list — "Add charge" can put them back. */
   const configured = new Set(services.map((service) => service.code));
-  const addable = CHARGE_CODES.filter(
-    (code) =>
-      !configured.has(code) &&
-      !RATE_CARD_LINES.includes(code) &&
-      !UNBILLED_CHARGE_CODES.includes(code),
+  const missingBuiltIns = RESTORABLE_SYSTEM_CHARGE_CODES.filter((code) => !configured.has(code));
+
+  const switchOn = async (service: AdditionalServiceSetting) => {
+    try {
+      await setActive.mutateAsync({ code: service.code, active: true });
+      toast.success(`${service.label} switched on`, 'It is offered on Add charge again.');
+    } catch (caught) {
+      const described = describeError(caught);
+      toast.error(described.title, described.detail);
+    }
+  };
+
+  /** On / off for one type — in its own column, or under the name on a phone. */
+  const onOffSwitch = (service: AdditionalServiceSetting) => (
+    <span
+      className="inline-flex"
+      title={
+        service.canSwitchOff
+          ? undefined
+          : `Always on — ${service.systemNote ?? 'the system relies on it'}`
+      }
+    >
+      <Switch
+        checked={service.active}
+        disabled={!service.canSwitchOff || setActive.isPending}
+        aria-label={`${service.label} — ${service.active ? 'on, offered on jobs' : 'switched off'}`}
+        onCheckedChange={(next) => {
+          if (next) void switchOn(service);
+          else setSwitchingOff(service);
+        }}
+      />
+    </span>
   );
 
   return (
@@ -96,14 +131,13 @@ export function AdditionalChargesSection({
           <span>
             <CardTitle>Additional charges</CardTitle>
             <CardDescription>
-              Extras on top of a job&apos;s price. A new price applies to the next job; invoices
+              Extras on top of a job&apos;s price. Add your own, rename them, or switch off the ones
+              you don&apos;t use. A new price or name applies to the next charge; jobs and invoices
               already raised keep theirs. A rate card can set its own price for any of these.
             </CardDescription>
           </span>
           <Button
             size="sm"
-            disabled={addable.length === 0}
-            title={addable.length === 0 ? 'Every kind of charge is already on the list' : undefined}
             onClick={() => {
               setAdding(true);
             }}
@@ -130,6 +164,7 @@ export function AdditionalChargesSection({
                     <th className="px-3 py-2 font-medium">Charge</th>
                     <th className="px-3 py-2 text-right font-medium">Standard price</th>
                     <th className="hidden px-3 py-2 font-medium md:table-cell">Xero</th>
+                    <th className="hidden px-3 py-2 font-medium sm:table-cell">On</th>
                     <th className="px-3 py-2 text-right font-medium">
                       <span className="sr-only">Actions</span>
                     </th>
@@ -141,9 +176,16 @@ export function AdditionalChargesSection({
                       key={service.code}
                       className="border-b border-border/60 align-middle last:border-b-0"
                     >
-                      <td className="px-3 py-2.5">
+                      <td className={cn('px-3 py-2.5', !service.active && 'text-muted-foreground')}>
                         <span className="font-medium">{service.label}</span>
                         <span className="mt-1 flex flex-wrap gap-1.5">
+                          {!service.active && <Badge variant="outline">Switched off</Badge>}
+                          {service.systemNote !== null && (
+                            <Badge variant="secondary" title={service.systemNote}>
+                              <LockIcon aria-hidden className="mr-1 size-3" />
+                              Built in
+                            </Badge>
+                          )}
                           {service.requiresApproval && (
                             <Badge variant="warning">Needs approval</Badge>
                           )}
@@ -155,13 +197,24 @@ export function AdditionalChargesSection({
                         <span className="mt-1 block text-xs text-muted-foreground md:hidden">
                           Xero: {xeroText(service) ?? 'no codes yet'}
                         </span>
+                        {/* On a phone the switch sits here: its own column would push Edit off screen. */}
+                        <span className="mt-2 flex items-center gap-2 text-xs text-muted-foreground sm:hidden">
+                          {onOffSwitch(service)}
+                          {service.active ? 'On' : 'Off'}
+                        </span>
                       </td>
-                      <td className="px-3 py-2.5 text-right font-medium whitespace-nowrap tabular-nums">
+                      <td
+                        className={cn(
+                          'px-3 py-2.5 text-right font-medium whitespace-nowrap tabular-nums',
+                          !service.active && 'text-muted-foreground',
+                        )}
+                      >
                         {priceText(service)}
                       </td>
                       <td className="hidden px-3 py-2.5 text-xs text-muted-foreground md:table-cell">
                         {xeroText(service) ?? 'No codes yet'}
                       </td>
+                      <td className="hidden px-3 py-2.5 sm:table-cell">{onOffSwitch(service)}</td>
                       <td className="px-3 py-1.5 text-right whitespace-nowrap">
                         <Button
                           variant="outline"
@@ -200,7 +253,8 @@ export function AdditionalChargesSection({
 
       {adding && (
         <ChargeDialog
-          addable={addable}
+          services={services}
+          missingBuiltIns={missingBuiltIns}
           onClose={() => {
             setAdding(false);
           }}
@@ -210,7 +264,8 @@ export function AdditionalChargesSection({
         <ChargeDialog
           key={editing.code}
           service={editing}
-          addable={addable}
+          services={services}
+          missingBuiltIns={[]}
           onClose={() => {
             setEditing(null);
           }}
@@ -224,18 +279,37 @@ export function AdditionalChargesSection({
           }}
         />
       )}
+      {switchingOff && (
+        <SwitchOffCharge
+          service={switchingOff}
+          onClose={() => {
+            setSwitchingOff(null);
+          }}
+        />
+      )}
     </>
   );
 }
 
-/** Add a charge, or edit one — the same fields, with the type fixed once it exists. */
+type BuiltInCode = (typeof RESTORABLE_SYSTEM_CHARGE_CODES)[number];
+
+/**
+ * Add a charge type, or edit one — the same fields, with how it is charged
+ * fixed once it exists.
+ *
+ * Adding is a new type of the office's own: no code to choose, the server
+ * makes one from the name. Only when a built-in the system needs is missing
+ * does "What kind" appear, to put that one back.
+ */
 function ChargeDialog({
   service,
-  addable,
+  services,
+  missingBuiltIns,
   onClose,
 }: {
   service?: AdditionalServiceSetting;
-  addable: readonly ChargeCode[];
+  services: readonly AdditionalServiceSetting[];
+  missingBuiltIns: readonly BuiltInCode[];
   onClose: () => void;
 }) {
   const toast = useToast();
@@ -244,14 +318,19 @@ function ChargeDialog({
   const pending = create.isPending || update.isPending;
   const editing = service !== undefined;
 
-  const [code, setCode] = useState<string>(service?.code ?? '');
+  /** '' — a new charge of the office's own; otherwise the built-in being put back. */
+  const [builtIn, setBuiltIn] = useState<BuiltInCode | ''>('');
   const [label, setLabel] = useState(service?.label ?? '');
   const [kind, setKind] = useState<'fixed' | 'percentage'>(service?.kind ?? 'fixed');
   const [value, setValue] = useState(service?.value ?? '');
-  const [requiresApproval, setRequiresApproval] = useState(service?.requiresApproval ?? true);
+  const [requiresApproval, setRequiresApproval] = useState(service?.requiresApproval ?? false);
   const [xeroAccountCode, setXeroAccountCode] = useState(service?.xeroAccountCode ?? '');
   const [xeroItemCode, setXeroItemCode] = useState(service?.xeroItemCode ?? '');
   const [error, setError] = useState<string | null>(null);
+
+  const restoring = builtIn === '' ? null : SYSTEM_CHARGE_TYPES[builtIn];
+  const approvalLocked = editing ? service.approvalLocked : restoring?.alwaysNeedsApproval === true;
+  const systemNote = editing ? service.systemNote : (restoring?.note ?? null);
 
   const changed =
     !editing ||
@@ -261,9 +340,20 @@ function ChargeDialog({
     xeroAccountCode !== (service.xeroAccountCode ?? '') ||
     xeroItemCode !== (service.xeroItemCode ?? '');
 
+  // The same rule the server applies, said before the round trip.
+  const clash = services.find(
+    (other) => other.code !== service?.code && nameKey(other.label) === nameKey(label),
+  );
+
   const submit = async () => {
-    if (!editing && code === '') return setError('Choose which charge this is');
     if (label.trim() === '') return setError('Give the charge a name — it prints on the invoice');
+    if (clash) {
+      return setError(
+        clash.active
+          ? `There's already a charge called "${clash.label}" — use a different name`
+          : `There's already a charge called "${clash.label}" — it is switched off. Switch it back on instead of adding it again.`,
+      );
+    }
     if (!AMOUNT.test(value.trim())) {
       return setError(
         kind === 'percentage'
@@ -271,21 +361,33 @@ function ChargeDialog({
           : 'The price is an amount, like 90.00',
       );
     }
+    if (kind === 'percentage' && Number(value) > 100) {
+      return setError('Enter the percentage itself — 10 for ten percent, not 1000');
+    }
     setError(null);
     const fields = {
       label: label.trim(),
       value: value.trim(),
-      requiresApproval,
+      requiresApproval: approvalLocked ? true : requiresApproval,
       xeroAccountCode: xeroAccountCode.trim(),
       xeroItemCode: xeroItemCode.trim(),
     };
     try {
       if (editing) {
         await update.mutateAsync({ code: service.code, patch: fields });
-        toast.success(`${fields.label} saved`, 'The next job is charged the new price.');
+        toast.success(
+          `${fields.label} saved`,
+          fields.label !== service.label
+            ? 'New charges use the new name. Jobs and invoices already raised keep the old one.'
+            : 'The next charge is at the new price.',
+        );
       } else {
-        await create.mutateAsync({ code, kind, ...fields });
-        toast.success(`${fields.label} added`);
+        await create.mutateAsync({
+          ...fields,
+          kind: restoring ? 'fixed' : kind,
+          ...(builtIn === '' ? {} : { code: builtIn }),
+        });
+        toast.success(`${fields.label} added`, 'The office can add it to a job with Add charge.');
       }
       onClose();
     } catch (caught) {
@@ -302,8 +404,8 @@ function ChargeDialog({
       title={editing ? `Edit ${service.label}` : 'Add charge'}
       description={
         editing
-          ? 'A new price applies to the next job. Invoices already raised keep theirs.'
-          : 'An extra the office can add to a job, at this standard price.'
+          ? 'A new price or name applies to the next charge. Jobs and invoices already raised keep theirs.'
+          : 'A charge the office can add to a job, at this standard price.'
       }
       footer={
         <>
@@ -330,29 +432,32 @@ function ChargeDialog({
       >
         {error && <Alert variant="destructive" title={error} />}
 
-        {!editing && (
+        {!editing && missingBuiltIns.length > 0 && (
           <Field
             id="charge-type"
-            label="Which charge"
-            required
-            hint="The kinds of charge the system can apply. Each can be on the list once."
+            label="What kind of charge"
+            hint="A built-in the system needs is missing from the list — you can put it back."
           >
             {(aria) => (
               <Select
                 {...aria}
-                value={code}
+                value={builtIn}
                 onChange={(event) => {
-                  setCode(event.target.value);
-                  // The name follows the choice, then stays editable.
-                  setLabel(CHARGE_CODE_LABELS[event.target.value as ChargeCode] ?? '');
+                  const next = event.target.value as BuiltInCode | '';
+                  setBuiltIn(next);
+                  setError(null);
+                  if (next !== '') {
+                    // The name follows the choice, then stays editable.
+                    setLabel(BUILT_IN_CHARGE_LABELS[next]);
+                    setKind('fixed');
+                    if (SYSTEM_CHARGE_TYPES[next].alwaysNeedsApproval) setRequiresApproval(true);
+                  }
                 }}
               >
-                <option value="" disabled>
-                  Choose a charge…
-                </option>
-                {addable.map((chargeCode) => (
-                  <option key={chargeCode} value={chargeCode}>
-                    {CHARGE_CODE_LABELS[chargeCode]}
+                <option value="">A new charge of my own</option>
+                {missingBuiltIns.map((code) => (
+                  <option key={code} value={code}>
+                    Put back: {BUILT_IN_CHARGE_LABELS[code]}
                   </option>
                 ))}
               </Select>
@@ -360,13 +465,18 @@ function ChargeDialog({
           </Field>
         )}
 
-        <Field id="charge-name" label="Name" required hint="As it prints on the invoice line.">
+        <Field
+          id="charge-name"
+          label="Name"
+          required
+          hint="As it prints on the job, the invoice and in Xero. Each charge has its own name."
+        >
           {(aria) => (
             <Input
               {...aria}
               value={label}
               maxLength={80}
-              placeholder="Fuel levy"
+              placeholder="Skip hire"
               onChange={(event) => {
                 setLabel(event.target.value);
               }}
@@ -375,13 +485,19 @@ function ChargeDialog({
         </Field>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          {editing ? (
+          {editing || restoring ? (
             <div className="text-sm">
               <p className="font-medium">How it is charged</p>
               <p className="mt-2 text-muted-foreground">
-                {kind === 'percentage' ? 'A percentage of the job' : 'A fixed amount'}
+                {kind === 'percentage'
+                  ? 'A percentage of the job'
+                  : builtIn === 'out-of-area' || service?.code === 'out-of-area'
+                    ? 'A fixed amount per km'
+                    : 'A fixed amount'}
               </p>
-              <p className="mt-1 text-xs text-muted-foreground">Set when it was added.</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {editing ? 'Set when it was added.' : 'Fixed for this charge.'}
+              </p>
             </div>
           ) : (
             <Field
@@ -398,7 +514,7 @@ function ChargeDialog({
                     setKind(event.target.value as 'fixed' | 'percentage');
                   }}
                 >
-                  <option value="fixed">A fixed amount</option>
+                  <option value="fixed">A fixed amount (× how many)</option>
                   <option value="percentage">A percentage of the job</option>
                 </Select>
               )}
@@ -410,7 +526,7 @@ function ChargeDialog({
             required
             hint={
               kind === 'percentage'
-                ? '10 means ten percent.'
+                ? '10 means ten percent of the job’s price.'
                 : 'Ex GST. A rate card can set its own.'
             }
           >
@@ -431,7 +547,8 @@ function ChargeDialog({
 
         <label className="flex items-start gap-2 text-sm">
           <Checkbox
-            checked={requiresApproval}
+            checked={approvalLocked ? true : requiresApproval}
+            disabled={approvalLocked}
             className="mt-0.5"
             onChange={() => {
               setRequiresApproval(!requiresApproval);
@@ -440,7 +557,9 @@ function ChargeDialog({
           <span>
             Needs approval
             <span className="block text-xs text-muted-foreground">
-              The office approves it on the job before it can be invoiced.
+              {approvalLocked
+                ? 'Always — it is checked in Approvals before it can be invoiced.'
+                : 'The office approves it in Approvals before it can be invoiced.'}
             </span>
           </span>
         </label>
@@ -480,21 +599,70 @@ function ChargeDialog({
           </Field>
         </div>
 
-        {editing && !service.deletable && (
-          <p className="text-xs text-muted-foreground">
-            The system uses this charge, so it can&apos;t be deleted. Set its price to 0.00 to stop
-            charging for it.
+        {systemNote !== null && (
+          <p className="flex items-start gap-2 rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground">
+            <LockIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+            <span>
+              <span className="font-medium text-foreground">Built in. </span>
+              {systemNote} You can rename and reprice it
+              {editing && service.canSwitchOff ? ', or switch it off,' : ''} but not delete it.
+            </span>
           </p>
         )}
-        {!editing && (
+        {editing && systemNote === null && !service.deletable && (
+          <p className="text-xs text-muted-foreground">
+            It is already on jobs, so it can&apos;t be deleted — switch it off instead. Those jobs
+            keep it.
+          </p>
+        )}
+        {!editing && systemNote === null && (
           <p className="rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground">
-            Adding it here sets its price. The office adds it to a job with{' '}
-            <span className="font-medium text-foreground">Add charge</span> on the job page;
-            contamination and futile pickups come from the driver&apos;s report.
+            The office adds it to a job with{' '}
+            <span className="font-medium text-foreground">Add charge</span> on the job page, or on
+            an invoice that is still waiting.
           </p>
         )}
       </form>
     </Dialog>
+  );
+}
+
+/** Switching one off: it stops being offered; nothing already raised changes. */
+function SwitchOffCharge({
+  service,
+  onClose,
+}: {
+  service: AdditionalServiceSetting;
+  onClose: () => void;
+}) {
+  const toast = useToast();
+  const setActive = useSetAdditionalServiceActive();
+
+  const submit = async () => {
+    try {
+      await setActive.mutateAsync({ code: service.code, active: false });
+      toast.success(`${service.label} switched off`, 'Jobs already charged keep it.');
+      onClose();
+    } catch (caught) {
+      const described = describeError(caught);
+      toast.error(described.title, described.detail);
+    }
+  };
+
+  return (
+    <ConfirmDialog
+      open
+      title={`Switch off ${service.label}?`}
+      description={
+        service.code === 'out-of-area'
+          ? 'Bookings outside your zones stop adding it, and it is no longer offered on Add charge. Jobs already charged keep it. You can switch it back on at any time.'
+          : 'It is no longer offered on Add charge. Jobs and invoices already charged keep it. You can switch it back on at any time.'
+      }
+      confirmLabel="Switch off"
+      pending={setActive.isPending}
+      onCancel={onClose}
+      onConfirm={() => void submit()}
+    />
   );
 }
 
@@ -523,7 +691,7 @@ function DeleteCharge({
     <ConfirmDialog
       open
       title={`Delete ${service.label}?`}
-      description="It stops being offered on jobs. Jobs already charged for it keep their line and amount."
+      description="It comes off the list for good. No job has used it, so nothing else changes."
       confirmLabel="Delete charge"
       tone="destructive"
       pending={remove.isPending}

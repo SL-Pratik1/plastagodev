@@ -140,6 +140,11 @@ vi.mock('../src/domains/xero/xero.repository.js', () => ({
       return Promise.resolve(true);
     },
     touchSynced: () => Promise.resolve(),
+    // 27 Nov — no customer linked: the push matches the exact name and links it.
+    // The link rules themselves are pinned in xero.contact-link.test.ts.
+    findContactLink: () => Promise.resolve(null),
+    autoLinkContact: () => Promise.resolve(),
+    findLinkableAccount: () => Promise.resolve(null),
   },
 }));
 
@@ -151,13 +156,6 @@ vi.mock('../src/domains/invoices/invoice.repository.js', () => ({
     },
     findById: () => Promise.resolve(fullInvoice),
     xeroCodesForLines: () => Promise.resolve(lineCodes),
-  },
-}));
-
-vi.mock('../src/domains/accounts/account.repository.js', () => ({
-  accountRepository: {
-    findById: () =>
-      Promise.resolve({ contacts: [{ role: 'accounts', email: 'ap@builder.com.au' }] }),
   },
 }));
 
@@ -186,9 +184,11 @@ vi.mock('../src/integrations/xero.js', async () => {
         vendorCalls.push('disconnect');
         return Promise.resolve({ ok: true, value: null });
       },
-      findContact: () => Promise.resolve({ ok: true, value: { contactId: 'c1', name: 'Builder' } }),
-      createContact: () =>
-        Promise.resolve({ ok: true, value: { contactId: 'c1', name: 'Builder' } }),
+      findContact: () =>
+        Promise.resolve({
+          ok: true,
+          value: { contactId: 'c1', name: 'Builder', status: 'ACTIVE', mergedToContactId: null },
+        }),
       upsertInvoice: (_t: string, _tid: string, payload: Record<string, unknown>) => {
         vendorCalls.push('upsert');
         lastUpsertPayload = payload;
@@ -692,6 +692,16 @@ describe('chooseInvoiceStatus — what one invoice goes into Xero as', () => {
     const result = chooseInvoiceStatus({ setting: 'AUTHORISED', previouslySentAs: null, lines });
     expect(result.reason).toContain('All 5 of this invoice’s lines have');
     expect(result.reason).toContain('“A”, “B”, “C” and 2 more');
+  });
+
+  /* QA, 26 Nov: it read "All 2 of this invoice’s lines have…". */
+  it('says "Both" when both of two lines are uncoded', () => {
+    const lines = ['Service fee', 'Hand load (per m²)'].map((description) => ({
+      description,
+      accountCode: null,
+    }));
+    const result = chooseInvoiceStatus({ setting: 'AUTHORISED', previouslySentAs: null, lines });
+    expect(result.reason).toMatch(/^Both of this invoice’s lines have no Xero account code/);
   });
 
   it('keeps an invoice already Approved in Xero Approved — Xero will not take it back to Draft', () => {

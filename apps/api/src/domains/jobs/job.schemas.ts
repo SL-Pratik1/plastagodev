@@ -2,6 +2,7 @@ import {
   EXCEPTION_REASONS,
   IsoDateSchema,
   JOB_STATUSES,
+  JobInvoiceStatusSchema,
   ObjectIdSchema,
   PageQuerySchema,
   SERVICE_LEVELS,
@@ -61,7 +62,7 @@ export const ListJobsQuerySchema = PageQuerySchema.extend({
    * and act on.
    */
   zoneId: z.string().trim().max(40).optional(),
-  invoiceStatus: z.enum(['not-invoiced', 'awaiting-po', 'invoiced', 'paid']).optional(),
+  invoiceStatus: JobInvoiceStatusSchema.optional(),
   serviceLevel: z.enum(SERVICE_LEVELS).optional(),
   readyWindow: z.enum(READY_WINDOWS).optional(),
   /** Open jobs whose target date has passed — the SLA breach being chased. */

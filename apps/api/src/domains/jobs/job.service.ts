@@ -1,11 +1,18 @@
 import {
+  BILLED_WEIGHT_SOURCE_LABELS,
   FUTILE_DECIDED_EVENT_LABELS,
+  chargeQuantityProblem,
+  isBigWeightDifference,
+  type BilledWeightSource,
   type ExceptionReason,
   type FreightItem,
   type Job,
   type JobAreaResult,
   type JobCharge,
+  type JobChargeChange,
+  type JobChargeChangeResult,
   type JobChargeDraft,
+  type JobChargeRemove,
   type JobComment,
   type JobCommentDraft,
   type JobDraft,
@@ -16,12 +23,13 @@ import {
   type PricePreview,
   type RateCardId,
   type Role,
+  type TipOffReconciliation,
   type UnofferedItems,
 } from '@plastago/shared';
 import { env } from '../../config/env.js';
 import { AppError } from '../../lib/app-error.js';
 import { distanceKm } from '../../lib/geo.js';
-import { centsToMoney, moneyToCents } from '../../lib/money.js';
+import { applyRate, centsToMoney, moneyToCents } from '../../lib/money.js';
 import { getMapsProvider, isPrecise, type MapsProvider } from '../../integrations/maps.js';
 import { assertPlausibleReadyDate } from '../../lib/ready-date.js';
 import { logger } from '../../lib/logger.js';
@@ -44,11 +52,25 @@ import {
 import { pricingService, withAddedLine } from '../settings/pricing.service.js';
 import { settingsRepository } from '../settings/settings.repository.js';
 import { invoiceService } from '../invoices/invoice.service.js';
+import { UNSENT_STATUSES, invoiceRepository } from '../invoices/invoice.repository.js';
+import { brandRepository } from '../brands/brand.repository.js';
 import {
+  CHARGE_CHANGE_LABELS,
+  chargeChangeRule,
+  type ChargeChangeRule,
+  type ChargeInvoiceForRule,
+} from './charge-changes.js';
+import {
+  type ChargeForChange,
+  type ChargeInvoice,
   areaStateOf,
+  markWeighbridged,
+  setBilledWeight,
   setExpectedArea,
   setExpectedWeight,
   setItemQuantity,
+  shiftQuotedTotals,
+  weightFactsFor,
   writeQuotedCharges,
   jobRepository,
   jobsForPurchaseOrders,
@@ -57,6 +79,12 @@ import {
   type JobScope,
   type ListJobsQuery,
 } from './job.repository.js';
+import {
+  isFinished,
+  kgToBill,
+  mayReplaceAutomatically,
+  weightAtCompletion,
+} from './billed-weight.js';
 
 /**
  * A purchase order as the booking picker shows it.
@@ -169,11 +197,19 @@ export const jobService = {
     // caller probing for another account's work wants to know.
     if (!job) throw AppError.notFound('No such job');
 
-    if (seesPricing(caller)) return job;
+    // Each charge says which invoice it is on and what may be done to it (27 Nov),
+    // and a per-kg job whether Set kg can still change it.
+    if (seesPricing(caller)) return withWeightBilling(await withChargeChanges(job));
 
     // `charges` goes too: a line reading "Contamination — $90" is the price,
-    // whatever the totals say.
-    return { ...redactListItem(job), gst: null, totalIncGst: null, charges: [] };
+    // whatever the totals say. And what a per-kg job is billed on (27 Nov).
+    return {
+      ...redactListItem(job),
+      gst: null,
+      totalIncGst: null,
+      charges: [],
+      weightBilling: null,
+    };
   },
 
   /**
@@ -493,6 +529,8 @@ export const jobService = {
         status: null,
         detail: `${change.reason} — $${job.totalExGst} → $${preview.subtotalExGst} ex GST`,
       });
+      // A percentage charge is a share of THIS price — it moves with it (27 Nov).
+      await reworkPercentageCharges(jobId, preview.subtotalExGst, change.actor);
     }
 
     return { jobNumber: job.jobNumber, previous: job.totalExGst, next: preview.subtotalExGst };
@@ -605,6 +643,8 @@ export const jobService = {
       totalExGst: repriced?.next ?? job.totalExGst,
       invoiced: invoice.invoiced,
       held: invoice.held,
+      // 27 Nov — so the screen can say which went out and which wait for approval.
+      ...('sent' in invoice ? { sent: invoice.sent, waiting: invoice.waiting } : {}),
     };
   },
 
@@ -624,7 +664,13 @@ export const jobService = {
    * "Set kg" on the office job page (Matt, 16 Nov) — for a job charged per kg,
    * exactly as "Set m²" is for one charged per m²: re-priced on the card that
    * priced it, and a completed job held for its kg is invoiced there and then.
-   * Refused once the job is on an invoice.
+   *
+   * ── Before the pickup and after it (27 Nov) ───────────────────────────────
+   * Before, it corrects the BOOKED kg — the crane scale or the weighbridge
+   * still replaces it. After, it is the kg the customer is billed on, it is
+   * the office's, and no later crane reading or weighbridge docket changes it.
+   * It may change while the invoice billing it is unsent; once that invoice is
+   * sent it is locked.
    */
   async setWeight(id: string, expectedWeightKg: number, caller: Caller): Promise<JobAreaResult> {
     if (!seesPricing(caller)) {
@@ -638,6 +684,30 @@ export const jobService = {
     if (state.status === 'cancelled') {
       throw AppError.conflict('That job is cancelled, so its kg no longer matters');
     }
+
+    if (isFinished(state.status)) {
+      const outcome = await this.applyBilledWeight(id, expectedWeightKg, 'office', caller.name);
+      if (outcome.kind === 'sent') {
+        throw AppError.conflict(
+          `Invoice ${outcome.invoiceLabel} for job #${String(job.jobNumber)} has been sent, so its kg can't change now`,
+        );
+      }
+      if (outcome.kind === 'skipped') throw AppError.conflict(outcome.reason);
+
+      // A completed job held for its kg goes out now — see `invoiceCompletedJob`.
+      const invoice =
+        state.status === 'completed' && state.invoiceStatus === 'not-invoiced'
+          ? await invoiceService.invoiceCompletedJob(id)
+          : { invoiced: [], held: [] };
+      const fresh = await jobRepository.findSummary(id, scopeFor(caller));
+      return {
+        totalExGst: fresh?.totalExGst ?? job.totalExGst,
+        invoiced: invoice.invoiced,
+        held: invoice.held,
+        ...('sent' in invoice ? { sent: invoice.sent, waiting: invoice.waiting } : {}),
+      };
+    }
+
     if (state.invoiceStatus !== 'not-invoiced') {
       throw AppError.conflict(
         `Job #${String(job.jobNumber)} is already on an invoice, so its kg can't change now`,
@@ -683,7 +753,214 @@ export const jobService = {
       totalExGst: repriced?.next ?? job.totalExGst,
       invoiced: invoice.invoiced,
       held: invoice.held,
+      // 27 Nov — so the screen can say which went out and which wait for approval.
+      ...('sent' in invoice ? { sent: invoice.sent, waiting: invoice.waiting } : {}),
     };
+  },
+
+  /**
+   * Bill a per-kg job on this kg, from this source (Matt, 27 Nov) — the one
+   * write every path goes through: completion, the tip-off, and Set kg.
+   *
+   *  • An automatic figure never replaces an office one (checked in the write).
+   *  • Once the invoice billing it is sent, nothing changes — the caller is
+   *    told, and says so to whoever needs to know.
+   *  • On no invoice yet, the job is re-priced as a whole. On an unsent one,
+   *    its kg line is re-priced at its own rate (an office price edit stands),
+   *    the job's price and percentage charges follow, and the invoice is
+   *    rebuilt — or everything is put back.
+   */
+  async applyBilledWeight(
+    jobId: string,
+    kg: number,
+    source: BilledWeightSource,
+    actor: string,
+  ): Promise<BilledWeightOutcome> {
+    const facts = await weightFactsFor(jobId);
+    if (!facts) return { kind: 'skipped', jobNumber: null, reason: 'No such job' };
+    const jobNumber = facts.jobNumber;
+    if (!facts.weightPriced) {
+      return { kind: 'skipped', jobNumber, reason: `Job #${String(jobNumber)} is not charged per kg` };
+    }
+    if (facts.status === 'cancelled') {
+      return { kind: 'skipped', jobNumber, reason: 'That job is cancelled, so its kg no longer matters' };
+    }
+
+    const automatic = source !== 'office';
+    const current = kgToBill(facts);
+    if (automatic && !mayReplaceAutomatically(facts.billedWeightSource)) {
+      return { kind: 'kept-office', jobNumber, officeKg: current };
+    }
+
+    const { charge, invoice } = await weightChargeInvoice(jobId);
+    if (invoice?.rule.sent) {
+      return { kind: 'sent', jobNumber, billedKg: current, invoiceLabel: invoice.rule.label };
+    }
+    if (current === kg && facts.billedWeightSource === source) return { kind: 'unchanged', jobNumber };
+
+    const previous = { kg: facts.billedWeightKg, source: facts.billedWeightSource };
+    if (!(await setBilledWeight(jobId, { kg, source }, { unlessOffice: automatic }))) {
+      return automatic
+        ? { kind: 'kept-office', jobNumber, officeKg: current }
+        : { kind: 'skipped', jobNumber, reason: 'That job was cancelled a moment ago — reload it' };
+    }
+
+    try {
+      // Only the source moved (e.g. booked kg confirmed): the price already says it.
+      if (charge?.quantity !== kg) {
+        await repriceForWeight(
+          { id: jobId, jobNumber, invoiced: facts.invoiceStatus !== 'not-invoiced' },
+          kg,
+          { charge, invoice },
+          actor,
+          `kg set to ${String(kg)} — ${BILLED_WEIGHT_SOURCE_LABELS[source]}`,
+        );
+      }
+    } catch (error) {
+      await setBilledWeight(jobId, previous, { unlessOffice: false });
+      throw error;
+    }
+
+    // "Expected" confirmed as it was booked says nothing worth a timeline line.
+    if (current !== kg || source !== 'expected') {
+      await jobRepository.appendEvent({
+        jobId,
+        label: 'kg updated',
+        actor,
+        status: null,
+        detail: `${current === null ? 'No kg' : `${String(current)} kg`} → ${String(kg)} kg — ${BILLED_WEIGHT_SOURCE_LABELS[source]}${source === 'weighbridge-split' ? ' (estimated)' : ''}`,
+      });
+    }
+    log.info({ jobId, jobNumber, from: current, to: kg, source, actor }, 'billed kg updated');
+    return { kind: 'updated', jobNumber, from: current, to: kg, source };
+  },
+
+  /**
+   * The kg a per-kg job is billed on when it is finished (27 Nov) — the bags'
+   * crane-scale kg, else the kg it was booked at — before it is invoiced.
+   *
+   * ⚠️ Never throws. The completion is written; the invoice still waits for
+   * a kg it lacks, and the office is told by the billing that follows.
+   */
+  async settleBilledWeight(jobId: string, actor: string): Promise<void> {
+    try {
+      const facts = await weightFactsFor(jobId);
+      const target = facts ? weightAtCompletion(facts) : null;
+      if (!target) return;
+      await this.applyBilledWeight(jobId, target.kg, target.source, actor);
+    } catch (error) {
+      log.error({ err: error, jobId }, 'could not settle the billed kg at completion');
+    }
+  },
+
+  /**
+   * A weighbridge docket has been recorded (27 Nov): bill each per-kg job on
+   * what it says, where the rule allows, and tell the office what changed —
+   * or why nothing could.
+   *
+   *  • A crane-weighed job keeps its crane kg.
+   *  • Alone on the truck → the whole docket, actual.
+   *  • A share → the split, estimated — but only when every unweighed job on
+   *    the truck had a size; otherwise the share could carry another job's
+   *    weight (a hook bin's), and it stays on its booked kg for the office.
+   *  • No share (no m²) or a share of 0 kg → its booked kg stays.
+   *
+   * With "Send automatically", an invoice that was waiting for this docket goes.
+   *
+   * ⚠️ Never throws: the driver is standing at the weighbridge and the docket
+   * is already written.
+   */
+  async billFromTipOff(input: {
+    stops: ReadonlyArray<{ jobId: string; jobNumber: number; chargedPerKg?: boolean }>;
+    lines: TipOffReconciliation['lines'];
+    actor: string;
+    at: Date;
+  }): Promise<void> {
+    const perKg = input.stops.filter((stop) => stop.chargedPerKg === true);
+    if (perKg.length === 0) return;
+
+    try {
+      await markWeighbridged(
+        perKg.map((stop) => stop.jobId),
+        input.at,
+      );
+    } catch (error) {
+      log.error({ err: error }, 'could not stamp the jobs a weighbridge docket reached');
+    }
+
+    const lines = new Map(input.lines.map((line) => [line.jobId, line]));
+    // A share is only trusted when every unweighed stop took one — see above.
+    const splitTrusted = !input.lines.some(
+      (line) => line.measuredKg === null && line.imputedKg === null && line.wholeLoad !== true,
+    );
+
+    for (const stop of perKg) {
+      const line = lines.get(stop.jobId);
+      if (!line || line.measuredKg !== null) continue;
+
+      try {
+        const facts = await weightFactsFor(stop.jobId);
+        if (!facts) continue;
+        const booked = kgToBill(facts);
+        const share = line.imputedKg;
+
+        if (share === null || share <= 0 || (!splitTrusted && line.wholeLoad !== true)) {
+          await weighbridgeBell(stop, input.at, {
+            title: `Job #${String(stop.jobNumber)} — kg not changed by the weighbridge`,
+            body: [
+              share === null
+                ? 'It has no m², so the weighbridge figure could not be shared to it.'
+                : share <= 0
+                  ? 'Its share of the weighbridge came to 0 kg.'
+                  : `The truck also carried a job with no size, so its share of the weighbridge (${String(share)} kg) can’t be trusted.`,
+              `It stays on ${booked === null ? 'no kg' : `${String(booked)} kg`}. Check it before you send the invoice, and use Set kg if it needs changing.`,
+            ].join(' '),
+          });
+          continue;
+        }
+
+        const source: BilledWeightSource = line.wholeLoad === true ? 'weighbridge' : 'weighbridge-split';
+        const outcome = await this.applyBilledWeight(stop.jobId, share, source, input.actor);
+        const weighbridge =
+          source === 'weighbridge'
+            ? `The weighbridge (the only job on the truck) says ${String(share)} kg.`
+            : `Its weighbridge split (estimated) is ${String(share)} kg.`;
+
+        if (outcome.kind === 'updated') {
+          const expected = facts.expectedWeightKg;
+          const far = isBigWeightDifference(expected, share);
+          await weighbridgeBell(stop, input.at, {
+            title: `Job #${String(stop.jobNumber)} — kg updated from the weighbridge`,
+            body: [
+              `${weighbridge} The invoice now bills ${String(share)} kg instead of ${booked === null ? 'no kg' : `${String(booked)} kg`}.`,
+              far && expected !== null ? `That is far from the expected ${String(expected)} kg.` : '',
+              'Check it before you send it.',
+            ]
+              .filter((part) => part !== '')
+              .join(' '),
+          });
+          await invoiceService.sendWeighedInvoice(stop.jobId);
+        } else if (outcome.kind === 'unchanged') {
+          await invoiceService.sendWeighedInvoice(stop.jobId);
+        } else if (outcome.kind === 'kept-office') {
+          await weighbridgeBell(stop, input.at, {
+            title: `Job #${String(stop.jobNumber)} — your kg stays`,
+            body: `${weighbridge} You set ${outcome.officeKg === null ? 'its kg' : `${String(outcome.officeKg)} kg`} with Set kg, so that stays.`,
+          });
+        } else if (outcome.kind === 'sent') {
+          await weighbridgeBell(stop, input.at, {
+            title: `Job #${String(stop.jobNumber)} — invoice already sent`,
+            body: `${weighbridge} Invoice ${outcome.invoiceLabel} was already sent at ${outcome.billedKg === null ? 'its kg' : `${String(outcome.billedKg)} kg`}, so it was not changed. Fix it in Xero if it needs changing.`,
+          });
+        }
+      } catch (error) {
+        log.error({ err: error, jobId: stop.jobId }, 'could not bill a job on its weighbridge figure');
+        await weighbridgeBell(stop, input.at, {
+          title: `Job #${String(stop.jobNumber)} — weighbridge kg not applied`,
+          body: `The weighbridge figure could not be put on its invoice${error instanceof AppError ? `: ${error.message}` : ''}. Check the kg on the job before you send it.`,
+        });
+      }
+    }
   },
 
   async setQuantity(id: string, itemQuantity: number, caller: Caller): Promise<JobAreaResult> {
@@ -1466,6 +1743,28 @@ export const jobService = {
     }
 
     /*
+     * Only a type on the Settings list, switched on, and one the office adds
+     * by hand (27 Nov). The screen offers no other — but a charge is money, so
+     * the API refuses the rest itself rather than trusting the dropdown.
+     */
+    const type = await settingsRepository.findAdditionalService(draft.code);
+    if (!type) {
+      throw AppError.validation('That charge is not on the list', [
+        { path: 'code', message: 'Choose a charge from the list — reload if it is not there' },
+      ]);
+    }
+    if (!type.active) {
+      throw AppError.conflict(
+        `${type.label} is switched off, so it can't be added. Switch it on in Settings → Pricing → Additional charges.`,
+      );
+    }
+    if (!type.addable) {
+      throw AppError.validation(`${type.label} can't be added by hand`, [
+        { path: 'code', message: type.systemNote ?? 'The system adds this charge itself' },
+      ]);
+    }
+
+    /*
      * A percentage service is a proportion OF THE JOB, so it needs the job's
      * own ex-GST total to apply to. A fixed one ignores it.
      */
@@ -1512,7 +1811,694 @@ export const jobService = {
     if (!charge) throw new Error('charge vanished immediately after it was created');
     return charge;
   },
+
+  /**
+   * A charge's new quantity, from the job card (Matt, 27 Nov: "if I
+   * accidentally put in two and I meant to put in three, I can't edit it").
+   * A percentage charge has no quantity: leaving it out re-works it from the
+   * job's price instead.
+   *
+   * ── The rules, all in `chargeChangeRule` ──────────────────────────────────
+   * Not on a sent invoice; not a rate-card line (Set m² / Set kg / Change
+   * quantity own those); not a driver's charge still waiting in Approvals.
+   *
+   * ── An unsent invoice changes with it ─────────────────────────────────────
+   * The charge is re-priced first and the invoice rebuilt from the job — the
+   * same order the invoice's own line edit uses (16 Nov), so the job, the
+   * invoice and its PDF say one thing. If the invoice cannot be brought up to
+   * date the charge is put back: never the job saying one figure and the
+   * invoice another.
+   */
+  async changeCharge(
+    jobId: string,
+    chargeId: string,
+    input: JobChargeChange,
+    caller: Caller,
+  ): Promise<JobChargeChangeResult> {
+    assertChargeEditor(caller);
+    const { job, charge, invoice, rule } = await chargeUnderChange(jobId, chargeId);
+    if (rule.edit === null) {
+      throw AppError.conflict(rule.note ?? 'This charge can’t be changed here');
+    }
+    assertAsSeen(charge, input.was);
+
+    const before = figuresOf(charge);
+    let after: ChargeFigures;
+    if (rule.edit === 'quantity') {
+      const quantity = input.quantity;
+      if (quantity === undefined) {
+        throw AppError.validation('Enter the new quantity', [
+          { path: 'quantity', message: 'Enter the new quantity' },
+        ]);
+      }
+      const problem = chargeQuantityProblem(charge.code, quantity);
+      if (problem) throw AppError.validation(problem, [{ path: 'quantity', message: problem }]);
+      if (quantity === charge.quantity) {
+        throw AppError.validation('Nothing has changed', [
+          {
+            path: 'quantity',
+            message: `It is already ${quantity.toLocaleString('en-AU')} — change the number, or cancel`,
+          },
+        ]);
+      }
+      after = {
+        quantity,
+        // Its own rate — what it was added at, not today's price list.
+        unitRate: charge.unitRate,
+        amount: centsToMoney(applyRate(charge.unitRate, quantity)),
+      };
+    } else {
+      // A share of the job's price, on this customer's card where it has its own %.
+      const priced = await pricingService
+        .priceAdditionalService(charge.code, { baseAmount: job.totalExGst, jobId })
+        .catch((error: unknown) => {
+          if (error instanceof AppError && error.status === 404) {
+            throw AppError.conflict(
+              `${charge.description} is no longer on the price list, so it can’t be recalculated — remove it instead`,
+            );
+          }
+          throw error;
+        });
+      after = { quantity: 1, unitRate: priced.amountExGst, amount: priced.amountExGst };
+      /*
+       * A 409, not a 422: nothing typed is wrong — the charge is already what
+       * it would become, and the console shows a conflict's own words (QA, 27 Nov:
+       * as a 422 with no field it read "Some details need correcting").
+       */
+      if (charge.quantity === 1 && moneyToCents(after.amount) === moneyToCents(before.amount)) {
+        throw AppError.conflict(
+          `Already up to date — ${dollars(after.amount)} on the job’s price of ${dollars(job.totalExGst)} ex GST`,
+        );
+      }
+    }
+
+    const seen = {
+      quantity: charge.quantity,
+      amount: charge.amount,
+      approvalState: charge.approvalState,
+    };
+    if (!(await jobRepository.repriceChargeIf(jobId, chargeId, seen, after))) {
+      throw await movedMeanwhile(jobId, chargeId);
+    }
+
+    if (invoice) {
+      try {
+        await rebillChargeInvoice(job, invoice);
+      } catch (error) {
+        // Put it back as it was, and the invoice with it.
+        await jobRepository.repriceChargeIf(
+          jobId,
+          chargeId,
+          { quantity: after.quantity, amount: after.amount, approvalState: charge.approvalState },
+          before,
+        );
+        await invoiceService.billApprovedCharges([jobId]);
+        throw error;
+      }
+      await recordOnInvoice(invoice, jobId, caller, {
+        action: 'line-changed',
+        description: charge.description,
+        before,
+        after,
+        reason: input.reason,
+      });
+    }
+
+    await noteOnTimeline(jobId, caller, {
+      label: CHARGE_CHANGE_LABELS.changed,
+      detail:
+        `${charge.description}: ${figuresText(before)} → ${figuresText(after)}.` +
+        (invoice ? ` Invoice ${invoice.rule.label} updated to match.` : '') +
+        ` Why: ${input.reason}`,
+    });
+    log.info(
+      {
+        jobId,
+        chargeId,
+        code: charge.code,
+        before,
+        after,
+        invoice: invoice?.rule.label,
+        by: caller.name,
+      },
+      'charge changed on the job card',
+    );
+
+    return {
+      jobNumber: job.jobNumber,
+      description: charge.description,
+      before,
+      after,
+      invoiceLabel: invoice?.rule.label ?? null,
+    };
+  },
+
+  /**
+   * Take a charge off a job (Matt, 27 Nov: "If I need to delete the charge,
+   * I can't delete it"). The same rules as a change, and the last line on an
+   * unsent invoice stays — a draft for nothing is not an invoice.
+   */
+  async removeCharge(
+    jobId: string,
+    chargeId: string,
+    input: JobChargeRemove,
+    caller: Caller,
+  ): Promise<JobChargeChangeResult> {
+    assertChargeEditor(caller);
+    const { job, charge, invoice, rule } = await chargeUnderChange(jobId, chargeId);
+    if (!rule.remove) {
+      throw AppError.conflict(rule.note ?? 'This charge can’t be removed here');
+    }
+    assertAsSeen(charge, input.was);
+
+    const removed = await jobRepository.deleteChargeIf(jobId, chargeId, {
+      quantity: charge.quantity,
+      amount: charge.amount,
+      approvalState: charge.approvalState,
+    });
+    if (!removed) throw await movedMeanwhile(jobId, chargeId);
+
+    const before = figuresOf(charge);
+    if (invoice) {
+      try {
+        await rebillChargeInvoice(job, invoice);
+      } catch (error) {
+        // Exactly as it was — same id, same approval record — and the invoice with it.
+        await jobRepository.restoreCharge(removed);
+        await invoiceService.billApprovedCharges([jobId]);
+        throw error;
+      }
+      await recordOnInvoice(invoice, jobId, caller, {
+        action: 'line-removed',
+        description: charge.description,
+        before,
+        after: null,
+        reason: input.reason,
+      });
+    }
+
+    await noteOnTimeline(jobId, caller, {
+      label: CHARGE_CHANGE_LABELS.removed,
+      detail:
+        `${charge.description} (${figuresText(before)}) taken off.` +
+        (invoice ? ` Invoice ${invoice.rule.label} updated to match.` : '') +
+        ` Why: ${input.reason}`,
+    });
+    log.info(
+      { jobId, chargeId, code: charge.code, before, invoice: invoice?.rule.label, by: caller.name },
+      'charge removed on the job card',
+    );
+
+    return {
+      jobNumber: job.jobNumber,
+      description: charge.description,
+      before,
+      after: null,
+      invoiceLabel: invoice?.rule.label ?? null,
+    };
+  },
 };
+
+/* ── Changing a charge on the job card (Matt, 27 Nov) ─────────────────────── */
+
+type ChargeFigures = { quantity: number; unitRate: Money; amount: Money };
+
+const UNSCOPED: JobScope = { accountId: null, bookedByUserId: null, driverId: null };
+
+/** A sent invoice's date, as the office reads it. */
+const SENT_ON = new Intl.DateTimeFormat('en-AU', {
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+  timeZone: 'Australia/Sydney',
+});
+
+/** An invoice a charge is on: the stored facts, and what the rule needs of them. */
+interface ChargeInvoiceView {
+  raw: ChargeInvoice;
+  rule: ChargeInvoiceForRule;
+}
+
+function assertChargeEditor(caller: Caller): void {
+  if (!seesPricing(caller)) {
+    throw AppError.forbidden(
+      'Only super-admin, operations or office staff can change a job’s charges',
+    );
+  }
+}
+
+/** "$1,234.50" — an amount as the office reads it. */
+function dollars(value: Money): string {
+  return `$${Number(value).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+/** "2 × $30.00 = $60.00" — a rate keeps its four places when it has them. */
+function figuresText(figures: { quantity: number; unitRate: Money; amount: Money }): string {
+  const rate = Number(figures.unitRate);
+  const shownRate = Number.isInteger(Math.round(rate * 10_000) / 100)
+    ? dollars(figures.unitRate)
+    : `$${String(rate)}`;
+  return `${figures.quantity.toLocaleString('en-AU')} × ${shownRate} = ${dollars(figures.amount)}`;
+}
+
+function figuresOf(charge: ChargeForChange): ChargeFigures {
+  return { quantity: charge.quantity, unitRate: charge.unitRate, amount: charge.amount };
+}
+
+/** The codes that are a percentage on the price list. */
+async function percentageCodes(): Promise<Set<string>> {
+  const index = await settingsRepository.additionalServiceIndex();
+  return new Set(
+    [...index].filter(([, service]) => service.kind === 'percentage').map(([code]) => code),
+  );
+}
+
+/**
+ * The invoice each charge is on, named as the customer's PDF names it
+ * ("PGE-104103"), and whether it has gone out — sent, or already in Xero.
+ */
+async function invoicesForCharges(
+  chargeIds: readonly string[],
+): Promise<Map<string, ChargeInvoiceView>> {
+  const invoices = await jobRepository.invoicesForCharges(chargeIds);
+  if (invoices.size === 0) return new Map();
+  const views = await invoiceViews([...invoices.values()]);
+  return new Map(
+    [...invoices].flatMap(([chargeId, invoice]): Array<[string, ChargeInvoiceView]> => {
+      const view = views.get(invoice.invoiceId);
+      return view ? [[chargeId, view]] : [];
+    }),
+  );
+}
+
+/** A job's invoice typed in by hand, if it has one — see `typedInvoicesForJob`. */
+async function typedJobInvoice(jobId: string): Promise<ChargeInvoiceForRule | null> {
+  const [first] = await jobRepository.typedInvoicesForJob(jobId);
+  if (!first) return null;
+  return (await invoiceViews([first])).get(first.invoiceId)?.rule ?? null;
+}
+
+/** Invoices as the rule reads them, by id — labelled as the customer's PDF labels them. */
+async function invoiceViews(
+  invoices: readonly ChargeInvoice[],
+): Promise<Map<string, ChargeInvoiceView>> {
+  const letterheads = await brandRepository
+    .findLetterheads(invoices.map((invoice) => invoice.brandId))
+    .catch((error: unknown) => {
+      // A missing prefix is a plainer label, not a failed page.
+      log.warn({ err: error }, 'could not read brand prefixes for charge invoices');
+      return new Map<string, { invoicePrefix: string }>();
+    });
+
+  return new Map(
+    invoices.map((invoice): [string, ChargeInvoiceView] => {
+      const prefix = letterheads.get(invoice.brandId)?.invoicePrefix.trim() ?? '';
+      return [
+        invoice.invoiceId,
+        {
+          raw: invoice,
+          rule: {
+            // As the console's `formatInvoiceNumber` prints it.
+            label:
+              prefix === ''
+                ? `#${String(invoice.invoiceNumber)}`
+                : `${prefix}-${String(invoice.invoiceNumber)}`,
+            sent: !UNSENT_STATUSES.includes(invoice.status) || invoice.inXero,
+            sentOn: invoice.sentAt ? SENT_ON.format(invoice.sentAt) : null,
+            inXero: invoice.inXero,
+            lineCount: invoice.lineCount,
+            typedLineCount: invoice.typedLineCount,
+          },
+        },
+      ];
+    }),
+  );
+}
+
+/** The job read, with each charge's invoice and what may be done to it. */
+async function withChargeChanges(job: Job): Promise<Job> {
+  if (job.charges.length === 0) return job;
+
+  const [stored, invoices, percentages, typed] = await Promise.all([
+    jobRepository.chargesOfJob(job.id),
+    invoicesForCharges(job.charges.map((charge) => charge.id)),
+    percentageCodes(),
+    typedJobInvoice(job.id),
+  ]);
+  const byId = new Map(stored.map((charge) => [charge.id, charge]));
+
+  return {
+    ...job,
+    charges: job.charges.map((charge): JobCharge => {
+      const invoice = invoices.get(charge.id) ?? null;
+      const own = byId.get(charge.id);
+      const changes: ChargeChangeRule = own
+        ? chargeChangeRule(own, {
+            jobStatus: job.status,
+            percentage: percentages.has(charge.code),
+            invoice: invoice?.rule ?? null,
+            typedJobInvoice: typed,
+          })
+        : { edit: null, remove: false, note: null };
+      return {
+        ...charge,
+        onInvoice: invoice
+          ? { id: invoice.raw.invoiceId, label: invoice.rule.label, sent: invoice.rule.sent }
+          : null,
+        changes,
+      };
+    }),
+  };
+}
+
+/** The job, the charge, its invoice and the rule — or the 404 that fits. */
+async function chargeUnderChange(
+  jobId: string,
+  chargeId: string,
+): Promise<{
+  job: NonNullable<Awaited<ReturnType<typeof jobRepository.findSummary>>>;
+  charge: ChargeForChange;
+  invoice: ChargeInvoiceView | null;
+  rule: ChargeChangeRule;
+}> {
+  const job = await jobRepository.findSummary(jobId, UNSCOPED);
+  if (!job) throw AppError.notFound('No such job');
+  const charge = await jobRepository.findChargeOnJob(jobId, chargeId);
+  if (!charge) throw AppError.notFound('That charge is no longer on this job — reload it');
+
+  const [invoices, percentages, typed] = await Promise.all([
+    invoicesForCharges([charge.id]),
+    percentageCodes(),
+    typedJobInvoice(jobId),
+  ]);
+  const invoice = invoices.get(charge.id) ?? null;
+  return {
+    job,
+    charge,
+    invoice,
+    rule: chargeChangeRule(charge, {
+      jobStatus: job.status,
+      percentage: percentages.has(charge.code),
+      invoice: invoice?.rule ?? null,
+      typedJobInvoice: typed,
+    }),
+  };
+}
+
+/**
+ * The charge must still read as the person saw it. Somebody else's change in
+ * the meantime is not written over — they are told what it is now.
+ */
+function assertAsSeen(charge: ChargeForChange, was: { quantity: number; amount: Money }): void {
+  if (
+    charge.quantity === was.quantity &&
+    moneyToCents(charge.amount) === moneyToCents(was.amount)
+  ) {
+    return;
+  }
+  throw AppError.conflict(
+    `Somebody changed this charge a moment ago — it is now ${figuresText(charge)}. Reload the job and check it before changing it.`,
+  );
+}
+
+/** Why a guarded write matched nothing: gone, decided, or changed underneath. */
+async function movedMeanwhile(jobId: string, chargeId: string): Promise<AppError> {
+  const now = await jobRepository.findChargeOnJob(jobId, chargeId);
+  if (!now) return AppError.notFound('That charge has already been removed — reload the job');
+  return AppError.conflict(
+    `Somebody changed this charge a moment ago — it is now ${figuresText(now)}${
+      now.approvalState === 'approved' || now.approvalState === 'rejected'
+        ? `, ${now.approvalState}`
+        : ''
+    }. Reload the job and check it before changing it.`,
+  );
+}
+
+/**
+ * Brings the unsent invoice a changed charge is on up to date — the billing an
+ * approval runs. Throws when that invoice was not rebuilt (sent in the
+ * meantime, or billing refused), so the caller puts the charge back.
+ */
+async function rebillChargeInvoice(
+  job: { id: string; jobNumber: number },
+  invoice: ChargeInvoiceView,
+): Promise<void> {
+  const billing = await invoiceService.billApprovedCharges([job.id]);
+  const rebuilt = billing.invoices.some(
+    (raised) => raised.invoiceNumber === invoice.raw.invoiceNumber,
+  );
+  if (rebuilt) return;
+
+  const state = await jobRepository.invoiceState(invoice.raw.invoiceId);
+  if (state && (!UNSENT_STATUSES.includes(state.status) || state.inXero)) {
+    throw AppError.conflict(
+      `Invoice ${invoice.rule.label} was sent while you were changing it, so nothing was changed. Reload the job.`,
+    );
+  }
+  const reason = billing.notInvoiced.find((entry) => entry.jobNumber === job.jobNumber)?.reason;
+  throw AppError.conflict(
+    `Invoice ${invoice.rule.label} could not be brought up to date, so nothing was changed${
+      reason ? ` — ${reason}` : ''
+    }. Reload the job and try again.`,
+  );
+}
+
+/* ── The billed kg of a per-kg job (27 Nov) ──────────────────────────────── */
+
+/** What `applyBilledWeight` did. */
+export type BilledWeightOutcome =
+  | {
+      kind: 'updated';
+      jobNumber: number;
+      from: number | null;
+      to: number;
+      source: BilledWeightSource;
+    }
+  | { kind: 'unchanged'; jobNumber: number }
+  /** An automatic figure met a Set kg — the office's figure stands. */
+  | { kind: 'kept-office'; jobNumber: number; officeKg: number | null }
+  /** The invoice billing it has gone — its kg is locked. */
+  | { kind: 'sent'; jobNumber: number; billedKg: number | null; invoiceLabel: string }
+  | { kind: 'skipped'; jobNumber: number | null; reason: string };
+
+/** The job's kg line, and the invoice it is on (if any). */
+async function weightChargeInvoice(
+  jobId: string,
+): Promise<{ charge: ChargeForChange | null; invoice: ChargeInvoiceView | null }> {
+  const charges = await jobRepository.chargesWithCodes(jobId, ['weight-charge']);
+  // The quoted line — a quote writes one, as `system`.
+  const charge = charges.find((row) => row.source === 'system') ?? charges[0] ?? null;
+  if (!charge) return { charge: null, invoice: null };
+  const invoice = (await invoicesForCharges([charge.id])).get(charge.id) ?? null;
+  return { charge, invoice };
+}
+
+/**
+ * Re-prices a job for a new billed kg. On no invoice: the whole quote, on the
+ * card that priced it. On an unsent invoice: the kg line at its OWN rate, the
+ * job's price and percentage charges with it, then the invoice — and if the
+ * invoice cannot be rebuilt, all of it is put back.
+ */
+async function repriceForWeight(
+  job: { id: string; jobNumber: number; invoiced: boolean },
+  kg: number,
+  weight: { charge: ChargeForChange | null; invoice: ChargeInvoiceView | null },
+  actor: string,
+  reason: string,
+): Promise<void> {
+  if (!job.invoiced) {
+    const state = await areaStateOf(job.id);
+    const summary = await jobRepository.findSummary(job.id, UNSCOPED);
+    const rateCardId =
+      state?.rateCardId ??
+      (summary
+        ? ((await accountRepository.findById(summary.accountId, { accountId: null }))?.rateCardId ??
+          null)
+        : null);
+    if (rateCardId === null) return;
+    const repriced = await jobService.reprice(job.id, rateCardId, { actor, reason });
+    if (repriced === null) {
+      throw AppError.conflict(
+        `Job #${String(job.jobNumber)} was invoiced a moment ago — reload it and set the kg again`,
+      );
+    }
+    return;
+  }
+
+  const { charge, invoice } = weight;
+  if (!charge || !invoice) {
+    throw AppError.conflict(
+      `Job #${String(job.jobNumber)}'s invoice has no kg line to change — reload the job`,
+    );
+  }
+
+  const before = figuresOf(charge);
+  const after: ChargeFigures = {
+    quantity: kg,
+    // Its own rate: a price the office changed on the invoice stands.
+    unitRate: charge.unitRate,
+    amount: centsToMoney(applyRate(charge.unitRate, kg)),
+  };
+  const seen = { quantity: charge.quantity, amount: charge.amount, approvalState: charge.approvalState };
+  if (!(await jobRepository.repriceChargeIf(job.id, charge.id, seen, after))) {
+    throw await movedMeanwhile(job.id, charge.id);
+  }
+  const delta = moneyToCents(after.amount) - moneyToCents(before.amount);
+  const price = await shiftQuotedTotals(job.id, delta);
+  if (price !== null) await reworkPercentageCharges(job.id, price, actor);
+
+  try {
+    await rebillChargeInvoice(job, invoice);
+  } catch (error) {
+    await jobRepository.repriceChargeIf(
+      job.id,
+      charge.id,
+      { quantity: after.quantity, amount: after.amount, approvalState: charge.approvalState },
+      before,
+    );
+    const restored = await shiftQuotedTotals(job.id, -delta);
+    if (restored !== null) await reworkPercentageCharges(job.id, restored, actor);
+    await invoiceService.billApprovedCharges([job.id]);
+    throw error;
+  }
+}
+
+/** One bell per job per docket — what the weighbridge did to its kg. Never throws. */
+async function weighbridgeBell(
+  stop: { jobId: string; jobNumber: number },
+  at: Date,
+  message: { title: string; body: string },
+): Promise<void> {
+  try {
+    await notificationService.notifyOffice({
+      category: 'invoice',
+      severity: 'action',
+      title: message.title,
+      body: message.body,
+      href: `/admin/jobs/${stop.jobId}`,
+      subjectKey: `weighbridge-kg:${stop.jobId}:${String(at.getTime())}`,
+      jobId: stop.jobId,
+      jobNumber: stop.jobNumber,
+    });
+  } catch (error) {
+    log.error({ err: error, jobId: stop.jobId }, 'could not ring the weighbridge kg bell');
+  }
+}
+
+/**
+ * Whether Set kg may change the job's kg now: the repository answers "on no
+ * invoice"; this widens it to "on an unsent one", which needs the invoices.
+ */
+async function withWeightBilling(job: Job): Promise<Job> {
+  const billing = job.weightBilling;
+  if (!billing || billing.editable || job.status === 'cancelled') return job;
+  const { invoice } = await weightChargeInvoice(job.id);
+  return {
+    ...job,
+    weightBilling: { ...billing, editable: invoice !== null && !invoice.rule.sent },
+  };
+}
+
+/** The change on the invoice's own trail — its "Changes" list. Never undoes the change. */
+async function recordOnInvoice(
+  invoice: ChargeInvoiceView,
+  jobId: string,
+  caller: Caller,
+  change: {
+    action: 'line-changed' | 'line-removed';
+    description: string;
+    before: ChargeFigures;
+    after: ChargeFigures | null;
+    reason: string;
+  },
+): Promise<void> {
+  await invoiceRepository
+    .recordChange({
+      invoiceId: invoice.raw.invoiceId,
+      jobId,
+      ...change,
+      byId: caller.userId,
+      by: caller.name,
+    })
+    .catch((error: unknown) => {
+      log.error(
+        { err: error, invoiceId: invoice.raw.invoiceId, jobId },
+        'charge changed, but the invoice trail could not be written',
+      );
+    });
+}
+
+/** The change on the job's timeline: who, what, and why. Never undoes the change. */
+async function noteOnTimeline(
+  jobId: string,
+  caller: Caller,
+  entry: { label: string; detail: string },
+): Promise<void> {
+  await jobRepository
+    .appendEvent({
+      jobId,
+      label: entry.label,
+      actor: caller.name,
+      status: null,
+      detail: entry.detail,
+    })
+    .catch((error: unknown) => {
+      log.error(
+        { err: error, jobId },
+        'charge changed, but the timeline entry could not be written',
+      );
+    });
+}
+
+/**
+ * Re-work the job's percentage charges on its new price (27 Nov) — a fuel
+ * levy of 10% was left at 10% of the OLD price after Set m². Only charges on no
+ * invoice reach here: a re-price is refused once the job is invoiced.
+ *
+ * ⚠️ Never throws. The re-price is already written, and a levy that could not
+ * be re-worked is one the office can recalculate on the job card.
+ *
+ * Exported for tests; `jobService.reprice` is its one caller.
+ */
+export async function reworkPercentageCharges(
+  jobId: string,
+  base: Money,
+  actor: string,
+): Promise<void> {
+  try {
+    const percentages = await percentageCodes();
+    const charges = await jobRepository.chargesWithCodes(jobId, [...percentages]);
+    for (const charge of charges) {
+      const priced = await pricingService.priceAdditionalService(charge.code, {
+        baseAmount: base,
+        jobId,
+      });
+      if (
+        charge.quantity === 1 &&
+        moneyToCents(priced.amountExGst) === moneyToCents(charge.amount)
+      ) {
+        continue;
+      }
+      const after = { quantity: 1, unitRate: priced.amountExGst, amount: priced.amountExGst };
+      const written = await jobRepository.repriceChargeIf(
+        jobId,
+        charge.id,
+        { quantity: charge.quantity, amount: charge.amount, approvalState: charge.approvalState },
+        after,
+      );
+      if (!written) continue;
+      await jobRepository.appendEvent({
+        jobId,
+        label: CHARGE_CHANGE_LABELS.recalculated,
+        actor,
+        status: null,
+        detail: `${charge.description}: ${dollars(charge.amount)} → ${dollars(after.amount)} — re-worked on the job’s new price of ${dollars(base)} ex GST`,
+      });
+    }
+  } catch (error) {
+    log.warn({ err: error, jobId }, 'percentage charges could not be re-worked after a re-price');
+  }
+}
 
 /* ── Out of area (Matt, 16 Nov) ───────────────────────────────────────────── */
 
@@ -1534,6 +2520,9 @@ async function chargeOutOfArea(
   actor: string,
 ): Promise<void> {
   try {
+    // Switched off in Settings (Matt may, 27 Nov): bookings stop adding it — no map lookup either.
+    if ((await settingsRepository.findAdditionalService(OUT_OF_AREA_CODE))?.active === false) return;
+
     const answer = await outOfAreaFor(point);
     if (answer.kind === 'inside') return;
 
@@ -1622,6 +2611,10 @@ async function estimateOutOfArea(
   try {
     // No zone has an area yet: nothing can be out of area, so Google is not asked.
     if (!(await settingsRepository.activeZones()).some((zone) => zone.pin !== null)) return null;
+    // Switched off (27 Nov): the booking will add nothing, so the estimate shows nothing.
+    if ((await settingsRepository.findAdditionalService(OUT_OF_AREA_CODE))?.active === false) {
+      return null;
+    }
 
     const typed = draft.addressLine.trim();
     const street = typed.toLowerCase() === ESTIMATE_PLACEHOLDER_ADDRESS ? '' : typed;
