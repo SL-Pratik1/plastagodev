@@ -26,6 +26,7 @@ import { Link } from 'react-router';
 import {
   useOnboardingInvite,
   usePortalAccount,
+  usePortalScope,
   usePortalUpdateAccount,
 } from '@/features/portal/queries';
 import { describeError } from '@/lib/error-message';
@@ -83,8 +84,46 @@ export function PortalAccountPage() {
   return <AccountSettings key={account.accountId} account={account} />;
 }
 
+/**
+ * What is genuinely missing from the company details (1 Dec live QA).
+ *
+ * The prompt used to key off whether the CUSTOMER had ever submitted the
+ * form, so an account whose ABN and certificate mailbox the office had typed in
+ * was still told "we are missing your ABN and mailbox". Now it reads what is
+ * on file. The mailbox only counts for a customer who receives certificates.
+ */
+function missingDetails(
+  details: {
+    abn: string | null;
+    addressLine: string | null;
+    suburb: string | null;
+    postcode: string | null;
+    certificateEmails: readonly string[];
+  } | null,
+  receivesCertificates: boolean,
+): string[] {
+  if (!details) return ['your registered address', 'ABN'];
+  const missing: string[] = [];
+  const blank = (value: string | null) => value === null || value.trim() === '';
+  if (blank(details.addressLine) || blank(details.suburb) || blank(details.postcode)) {
+    missing.push('your registered address');
+  }
+  if (blank(details.abn)) missing.push('ABN');
+  if (receivesCertificates && details.certificateEmails.length === 0) {
+    missing.push('the mailbox your recycling certificates should go to');
+  }
+  return missing;
+}
+
+/** "a, b and c". */
+function listOf(items: readonly string[]): string {
+  if (items.length <= 1) return items.join('');
+  return `${items.slice(0, -1).join(', ')} and ${items.at(-1) ?? ''}`;
+}
+
 function AccountSettings({ account }: { account: PortalAccount }) {
   const onboarding = useOnboardingInvite();
+  const scope = usePortalScope();
   const toast = useToast();
   // The sticky "Save" bar sits where the support bubble does on a phone.
   useHideSupportBubble('phone');
@@ -141,12 +180,15 @@ function AccountSettings({ account }: { account: PortalAccount }) {
     }
   };
 
+  const missing = onboarding.data
+    ? missingDetails(onboarding.data.details, scope.data?.receivesCertificates === true)
+    : [];
   const detailsPrompt = onboarding.data ? (
-    onboarding.data.completedAt === null ? (
+    missing.length > 0 ? (
       <Alert variant="info" title="We are missing your company details">
         <p>
-          Your registered address, ABN and the mailbox your recycling certificates should go to.
-          They take a minute, and they appear on your invoices.
+          {listOf(missing).replace(/^./, (first) => first.toUpperCase())}. They take a minute, and
+          they appear on your invoices.
         </p>
         <Link
           to="/portal/welcome"

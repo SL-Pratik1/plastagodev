@@ -413,6 +413,8 @@ export const pricingService = {
           : areaPriced && input.expectedAreaM2 === null
             ? 'The area comes from the purchase order, so this shows the call-out fee only. The final invoice will include it.'
             : 'Estimate on your agreed rates. Additional charges raised on site — contamination, extra load time — are quoted and approved separately.',
+        // Only the first two are a missing figure; the third is a standing note.
+        incomplete: missingKg || (areaPriced && input.expectedAreaM2 === null),
         areaPriced,
         weightPriced,
         // The job's own price. The booking's estimate adds it — see `withAddedLine`.

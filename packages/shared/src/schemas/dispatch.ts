@@ -123,6 +123,13 @@ const JOB_LOAD_FIELDS = {
   itemQuantity: z.number().int().positive(),
   /** True for a set-price item — counted, not measured. */
   setPriceItem: z.boolean(),
+  /**
+   * The kg it was booked at, and whether it is charged per kg (1 Dec live QA).
+   * A per-kg pickup usually has no m², so the board's load badge read "—"
+   * where the driver's card shows the kg. Defaults keep an older API readable.
+   */
+  expectedWeightKg: z.number().nonnegative().nullable().default(null),
+  chargedPerKg: z.boolean().default(false),
 };
 
 /**

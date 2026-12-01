@@ -1756,7 +1756,13 @@ async function clearApprovalBells(jobIds: ReadonlySet<string>): Promise<void> {
       const stillWaiting = (await invoiceRepository.forJob(jobId)).some(
         (invoice) => invoice.status === 'draft',
       );
-      if (!stillWaiting) await notificationRepository.markSubjectsRead(approvalBellPrefix(jobId));
+      // Read, and reworded as done, so the centre stops asking (1 Dec live QA).
+      if (!stillWaiting) {
+        await notificationRepository.markSubjectsRead(approvalBellPrefix(jobId), {
+          title: 'invoice sent',
+          body: 'It has gone to the customer. Nothing on this job is waiting for approval any more.',
+        });
+      }
     } catch (error) {
       log.warn({ err: error, jobId }, 'could not clear the waiting-for-approval bell');
     }

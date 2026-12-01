@@ -32,7 +32,12 @@ import { useDriverLists, useSaveDriverList } from '../queries';
 const LIST_HINTS: Record<DriverListName, string> = {
   siteHazards: 'What the driver can tick on the site risk assessment.',
   riskControls: 'What the driver did about the hazards, on the same form.',
-  cantCollectReasons: 'Why the driver could not collect — the reason a futile fee is charged on.',
+  /*
+   * Only the driver app's list (1 Dec). The office's cancel reasons on a futile
+   * job are fixed, and a switch here never hides one of them.
+   */
+  cantCollectReasons:
+    'The reasons a driver can pick in the driver app when they can’t collect a pickup. This list only changes the driver app. The office’s cancel reasons in the Futile queue stay the same.',
   contaminationTypes: 'What was in a contaminated load.',
 };
 

@@ -25,7 +25,7 @@ import { accountRepository } from '../accounts/account.repository.js';
 import { brandRepository } from '../brands/brand.repository.js';
 import { freightItemRepository } from '../freight-items/freight-item.repository.js';
 import { freightItemService } from '../freight-items/freight-item.service.js';
-import { pricingInputsFor } from '../jobs/job.repository.js';
+import { jobRepository, pricingInputsFor } from '../jobs/job.repository.js';
 import { jobService, type Caller as JobCaller } from '../jobs/job.service.js';
 import { callUpService, type CallUpOutcome } from '../queues/call-up.service.js';
 import { pricingService } from '../settings/pricing.service.js';
@@ -485,12 +485,19 @@ export const portalService = {
      * from everyone not on a fixed price. Asked of the pricing service on the
      * EDITED date, which is the date the job will be priced on.
      */
+    /*
+     * The kg, where the form sent one (1 Dec live QA): the booking form asks
+     * for it, and the edit had no box — a customer who booked 250 kg could
+     * not correct it. An older client sends none, and the stored kg stands.
+     */
+    const expectedWeightKg =
+      input.expectedWeightKg === undefined ? priced.expectedWeightKg : input.expectedWeightKg;
+
     const quote = await pricingService.quote({
       rateCardId: account.rateCardId,
       zoneId: priced.zoneId,
       expectedAreaM2: input.expectedAreaM2,
-      // The kg is the office's to set (16 Nov) — the edit keeps what is stored.
-      expectedWeightKg: priced.expectedWeightKg,
+      expectedWeightKg,
       bagCount: input.bagCount,
       freightItemId,
       // The office's two hook bins stay two; a portal item is always one.
@@ -503,6 +510,12 @@ export const portalService = {
           path: 'expectedAreaM2',
           message: 'Enter the exact square metres, e.g. 972.62 — this pickup is charged per m²',
         },
+      ]);
+    }
+    // Booking's rule (16 Nov): a per-kg pickup cannot be priced without its kg.
+    if (quote.weightPriced && input.expectedWeightKg !== undefined && !expectedWeightKg) {
+      throw AppError.validation('Enter the kg', [
+        { path: 'expectedWeightKg', message: 'Enter the kg — this pickup is charged per kg' },
       ]);
     }
 
@@ -518,6 +531,7 @@ export const portalService = {
       // The SLA clock restarts from the customer's new ready date (M2.4a).
       targetDate: addBusinessDays(input.readyDate, slaBusinessDays),
       expectedAreaM2: input.expectedAreaM2,
+      ...(input.expectedWeightKg === undefined ? {} : { expectedWeightKg }),
       bagCount: input.bagCount,
       freightItemId,
       ...(swapped ? { brandId: swapped.brandId } : {}),
@@ -538,12 +552,48 @@ export const portalService = {
      */
     if (
       input.expectedAreaM2 !== priced.expectedAreaM2 ||
+      expectedWeightKg !== priced.expectedWeightKg ||
       input.bagCount !== priced.bagCount ||
       freightItemId !== priced.freightItemId
     ) {
       await jobService.reprice(id, account.rateCardId, {
         actor: caller.name,
         reason: 'Edited in the portal',
+      });
+    }
+
+    /*
+     * On the job's timeline (1 Dec live QA): a customer's own edit left no
+     * trace, so the office saw a different ready date or m² and nothing said
+     * who changed it or when. Says what moved, in the customer's words.
+     */
+    const changes = describeEdit(
+      {
+        readyDate: existing.readyDate,
+        expectedAreaM2: priced.expectedAreaM2,
+        expectedWeightKg: priced.expectedWeightKg,
+        bagCount: priced.bagCount,
+        serviceLevel: existing.serviceLevel,
+        poNumber: existing.poNumber,
+        notes: existing.notes,
+      },
+      {
+        readyDate: input.readyDate,
+        expectedAreaM2: input.expectedAreaM2,
+        expectedWeightKg,
+        bagCount: input.bagCount,
+        serviceLevel: input.serviceLevel,
+        poNumber: input.poNumber.trim() || null,
+        notes: input.notes,
+      },
+    );
+    if (changes.length > 0) {
+      await jobRepository.appendEvent({
+        jobId: id,
+        label: PORTAL_EDIT_LABEL,
+        actor: caller.name,
+        status: null,
+        detail: changes.join(' · '),
       });
     }
 
@@ -641,6 +691,15 @@ export const portalService = {
     }
 
     log.info({ jobId: id, urgent, by: caller.name }, 'urgency changed from the portal');
+
+    // On the job's timeline, like an edit (1 Dec live QA) — either way.
+    await jobRepository.appendEvent({
+      jobId: id,
+      label: PORTAL_EDIT_LABEL,
+      actor: caller.name,
+      status: null,
+      detail: urgent ? 'Marked urgent' : 'No longer urgent',
+    });
 
     /*
      * ⚠️ The portal tells the customer "The office has been alerted". Nothing
@@ -786,6 +845,67 @@ export const portalService = {
     return job;
   },
 };
+
+/* ── A customer's own edit, on the timeline (1 Dec live QA) ──────────────── */
+
+/** The timeline label for an edit made in the portal. */
+export const PORTAL_EDIT_LABEL = 'Changed in the portal';
+
+interface EditableFields {
+  readyDate: string;
+  expectedAreaM2: number | null;
+  expectedWeightKg: number | null;
+  bagCount: number;
+  serviceLevel: 'standard' | 'urgent';
+  poNumber: string | null;
+  notes: string;
+}
+
+/** "3 Dec 2026" — a plain calendar date, so read in UTC. */
+function calendarDate(isoDate: string): string {
+  return new Intl.DateTimeFormat('en-AU', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(new Date(`${isoDate}T00:00:00.000Z`));
+}
+
+/**
+ * What an edit changed, one phrase each — "Ready date 3 Dec 2026 → 5 Dec 2026".
+ * Empty when the customer saved without changing anything: no event then.
+ * Notes are named, not quoted — they can be long, and the job shows them.
+ */
+export function describeEdit(before: EditableFields, after: EditableFields): string[] {
+  const changes: string[] = [];
+  const amount = (value: number | null, unit: string) =>
+    value === null ? 'none' : `${value.toLocaleString('en-AU')} ${unit}`;
+
+  if (before.readyDate !== after.readyDate) {
+    changes.push(`Ready date ${calendarDate(before.readyDate)} → ${calendarDate(after.readyDate)}`);
+  }
+  if (before.expectedAreaM2 !== after.expectedAreaM2) {
+    changes.push(
+      `m² ${amount(before.expectedAreaM2, 'm²')} → ${amount(after.expectedAreaM2, 'm²')}`,
+    );
+  }
+  if (before.expectedWeightKg !== after.expectedWeightKg) {
+    changes.push(
+      `Weight ${amount(before.expectedWeightKg, 'kg')} → ${amount(after.expectedWeightKg, 'kg')}`,
+    );
+  }
+  if (before.bagCount !== after.bagCount) {
+    changes.push(`Bags ${String(before.bagCount)} → ${String(after.bagCount)}`);
+  }
+  if (before.serviceLevel !== after.serviceLevel) {
+    changes.push(after.serviceLevel === 'urgent' ? 'Marked urgent' : 'No longer urgent');
+  }
+  if ((before.poNumber ?? '') !== (after.poNumber ?? '')) {
+    changes.push(`Reference ${before.poNumber ?? 'none'} → ${after.poNumber ?? 'none'}`);
+  }
+  if (before.notes.trim() !== after.notes.trim()) changes.push('Notes changed');
+  return changes;
+}
 
 /* ── Describing a change request ─────────────────────────────────────────── */
 

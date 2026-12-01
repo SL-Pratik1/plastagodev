@@ -88,12 +88,24 @@ export function PortalJobsPage() {
    * so the options come from the jobs on screen — which is also more honest: it
    * only ever offers a suburb the customer actually has work in.
    */
-  const suburbs = [...new Set((data?.data ?? []).map((job) => job.suburb))].sort();
+  /*
+   * ⚠️ The chosen suburb is always kept (1 Dec live QA). Once the list is
+   * filtered to one suburb, the rows on screen offer only that one — so the
+   * filter vanished the moment it worked, leaving no way to change it.
+   */
+  const chosenSuburb = controller.filters.suburb;
+  const suburbs = [
+    ...new Set([
+      ...(data?.data ?? []).map((job) => job.suburb),
+      ...(chosenSuburb ? [chosenSuburb] : []),
+    ]),
+  ].sort();
 
   const filters: readonly FilterDefinition[] = [
     ...STATIC_FILTERS,
-    // One option is not a choice; the filter only earns its place past that.
-    ...(suburbs.length > 1
+    // One option is not a choice; the filter only earns its place past that —
+    // unless one is chosen already, which must stay changeable.
+    ...(suburbs.length > 1 || chosenSuburb
       ? [
           {
             key: 'suburb',

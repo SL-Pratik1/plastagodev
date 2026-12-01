@@ -160,6 +160,26 @@ describe('quoting a job', () => {
     expect(quote.lines).toHaveLength(1);
     expect(quote.subtotalExGst).toBe('220.00');
     expect(quote.caveat).toContain('purchase order');
+    expect(quote.incomplete).toBe(true);
+  });
+
+  /*
+   * 1 Dec live QA — every estimate carries a worded caveat, and the office
+   * form read any caveat as "Estimate is incomplete". A complete one says so.
+   */
+  it('is not incomplete when every figure is there', async () => {
+    const quote = await pricingService.quote({
+      freightItemId: FREIGHT.bagged,
+      itemQuantity: 1,
+      rateCardId: '6a000000000000000000a150',
+      zoneId: ZONE.sydney,
+      expectedAreaM2: 40,
+      bagCount: 0,
+      onDate: PRICED_ON,
+    });
+
+    expect(quote.caveat).toMatch(/agreed rates/);
+    expect(quote.incomplete).toBe(false);
   });
 
   it('omits the area line rather than showing a zero one', async () => {

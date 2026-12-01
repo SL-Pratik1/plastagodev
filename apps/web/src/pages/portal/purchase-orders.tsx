@@ -88,9 +88,14 @@ export function PortalPurchaseOrdersPage(): React.JSX.Element {
        * site for a truck that was never scheduled.
        */
       if (outcome.state === 'applied') {
+        /*
+         * Booked, not scheduled (1 Dec live QA): it said "is on our run
+         * sheet", but a called-up order is a booking — the allocator puts it on
+         * a run later. The wording follows what actually happened.
+         */
         toast.success(
           `Booked for ${formatDate(readyDate)}`,
-          `Pickup ${outcome.jobNumber === null ? '' : `#${String(outcome.jobNumber)} `}is on our run sheet.`,
+          `Pickup ${outcome.jobNumber === null ? '' : `#${String(outcome.jobNumber)} `}is booked. We will let you know when the driver is on the way.`,
         );
       } else {
         toast.info(

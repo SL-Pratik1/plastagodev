@@ -49,7 +49,7 @@ export function DailyPickupChart({
       tableRows={days.map((day) => [formatDate(day.date), day.jobs, day.weightKg])}
     >
       <ResponsiveContainer width="100%" height="100%">
-        <BarChart data={rows} margin={{ top: 18, right: 8, bottom: 4, left: -12 }}>
+        <BarChart data={rows} margin={{ top: 18, right: 8, bottom: 4, left: 0 }}>
           <CartesianGrid vertical={false} stroke={GRID} />
           <XAxis dataKey="label" tickLine={false} axisLine={false} tick={AXIS_STYLE} />
           <YAxis
@@ -57,7 +57,7 @@ export function DailyPickupChart({
             axisLine={false}
             tick={AXIS_STYLE}
             allowDecimals={false}
-            width={56}
+            width="auto"
           />
           <Tooltip
             cursor={{ fill: 'var(--color-muted)', opacity: 0.5 }}
@@ -103,7 +103,7 @@ export function ZonePickupChart({ zones }: { zones: readonly PickupVolumeZone[] 
       tableRows={zones.map((zone) => [zone.label, zone.jobs, zone.weightKg])}
     >
       <ResponsiveContainer width="100%" height="100%">
-        <BarChart data={[...zones]} margin={{ top: 18, right: 8, bottom: 4, left: -12 }}>
+        <BarChart data={[...zones]} margin={{ top: 18, right: 8, bottom: 4, left: 0 }}>
           <CartesianGrid vertical={false} stroke={GRID} />
           <XAxis dataKey="label" tickLine={false} axisLine={false} tick={AXIS_STYLE} />
           <YAxis
@@ -111,7 +111,7 @@ export function ZonePickupChart({ zones }: { zones: readonly PickupVolumeZone[] 
             axisLine={false}
             tick={AXIS_STYLE}
             allowDecimals={false}
-            width={56}
+            width="auto"
           />
           <Tooltip
             cursor={{ fill: 'var(--color-muted)', opacity: 0.5 }}

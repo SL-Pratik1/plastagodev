@@ -303,6 +303,24 @@ export const PortalJobSchema = PortalJobListItemSchema.extend({
    * form only to be refused. Optional for a client that does not read it.
    */
   openChangeRequestAt: IsoDateTimeSchema.nullable().optional(),
+  /**
+   * The invoices that billed this pickup, as the customer sees them (1 Dec
+   * live QA: the pickup page had no way to its invoice). Never a draft — one
+   * the office has not sent. Empty for a site supervisor, who sees no money.
+   * Optional for a client that does not read it.
+   */
+  invoices: z
+    .array(
+      z.object({
+        id: ObjectIdSchema,
+        invoiceNumber: z.number().int().positive(),
+        /** This invoice's own brand prefix — see `PortalInvoiceSchema`. */
+        invoiceNumberPrefix: z.string(),
+        kind: z.enum(['base', 'additional-charges']),
+        status: z.enum(['awaiting-po', 'sent', 'paid', 'overdue']),
+      }),
+    )
+    .optional(),
 }).meta({ id: 'PortalJob' });
 
 /**
@@ -437,6 +455,18 @@ export const PortalJobEditSchema = z
     readyDate: IsoDateSchema,
     /** Null only where the customer is on a fixed price — the server checks. */
     expectedAreaM2: z.number().positive().max(100000).nullable(),
+    /**
+     * The kg, where the pickup is charged per kg — the booking form's own field
+     * (1 Dec live QA: the edit had no kg box, so a customer could not correct
+     * the figure their price is worked on). Left out by an older client, and
+     * then the stored kg stands. The server checks it is there when needed.
+     */
+    expectedWeightKg: z
+      .number({ error: 'Enter the kg' })
+      .positive('Must be more than zero')
+      .max(1_000_000, 'That looks too large — check the figure')
+      .nullable()
+      .optional(),
     bagCount: z.number().int().min(0).max(200),
     serviceLevel: ServiceLevelSchema,
     /** PO number or job reference — one field (Matt, 9:08). */

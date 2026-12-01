@@ -218,7 +218,7 @@ export const vehicleRepository = {
       data: rows.map((row) =>
         toListItem(
           row,
-          derive(byVehicle.get(row._id.toHexString()) ?? []),
+          derive(byVehicle.get(row._id.toHexString()) ?? [], row.odometerKm),
           defectCounts.get(row._id.toHexString()) ?? 0,
           driversToday.get(row._id.toHexString()) ?? null,
           checkedToday.has(row._id.toHexString()),
@@ -288,7 +288,7 @@ export const vehicleRepository = {
       namesOf([row.assignedDriverId]),
     ]);
 
-    const derived = derive(expenses);
+    const derived = derive(expenses, row.odometerKm);
 
     return {
       ...toListItem(
@@ -460,6 +460,37 @@ export const vehicleRepository = {
     );
   },
 
+  /**
+   * The lowest reading a new expense dated `isoDate` can honestly carry (1 Dec).
+   *
+   * It used to be the odometer, full stop. The odometer now moves with every
+   * driver's pre-start, so a fuel receipt typed in a day late — with
+   * yesterday's lower reading — would be refused as a typo. So: the highest
+   * reading logged on or before that date (expenses and pre-starts); and where
+   * nothing was logged AFTER it, the odometer too, which is then still what it
+   * read on that day — a typo that drops a digit is still caught.
+   */
+  async readingFloorOn(vehicleId: string, isoDate: string, odometerKm: number): Promise<number> {
+    if (!mongoose.isValidObjectId(vehicleId)) return odometerKm;
+    const _id = new mongoose.Types.ObjectId(vehicleId);
+    const highest = { sort: { odometerKm: -1 as const }, projection: { odometerKm: 1 } };
+
+    const [expenseBefore, preStartBefore, expenseAfter, preStartAfter] = await Promise.all([
+      VehicleExpenseModel.findOne({ vehicleId: _id, incurredOn: { $lte: isoDate } }, highest.projection)
+        .sort(highest.sort)
+        .lean<{ odometerKm: number }>(),
+      JobPreStartModel.findOne({ vehicleId: _id, date: { $lte: isoDate } }, highest.projection)
+        .sort(highest.sort)
+        .lean<{ odometerKm: number }>(),
+      VehicleExpenseModel.exists({ vehicleId: _id, incurredOn: { $gt: isoDate } }),
+      JobPreStartModel.exists({ vehicleId: _id, date: { $gt: isoDate } }),
+    ]);
+
+    const before = Math.max(0, expenseBefore?.odometerKm ?? 0, preStartBefore?.odometerKm ?? 0);
+    const loggedLater = expenseAfter !== null || preStartAfter !== null;
+    return loggedLater ? before : Math.max(before, odometerKm);
+  },
+
   async setNextService(id: string, dueOn: string | null): Promise<boolean> {
     if (!mongoose.isValidObjectId(id)) return false;
 
@@ -615,11 +646,15 @@ export const vehicleRepository = {
  * before anybody started logging. That produces a figure that looks precise and
  * is meaningless.
  *
- * So the denominator is first-logged reading → last-logged reading: the
- * distance the expense log actually covers. With fewer than two readings there
- * is no distance, and the honest answer is null rather than a number.
+ * So the denominator starts at the first-logged reading and runs to the
+ * truck's latest reading — the last expense's, or the odometer's when that is
+ * further on. The odometer moves with every driver's pre-start (1 Dec live
+ * QA), so the kilometres driven since the last receipt count: the costs logged
+ * so far are spread over the distance actually driven since logging began.
+ * With fewer than two readings there is no distance, and the honest answer is
+ * null rather than a number.
  */
-function derive(expenses: RawExpense[]): Derived {
+function derive(expenses: RawExpense[], odometerKm: number): Derived {
   const totalCents = expenses.reduce(
     (sum, expense) => sum + moneyToCents(fromDecimal128(expense.amountExGst)),
     0,
@@ -628,11 +663,15 @@ function derive(expenses: RawExpense[]): Derived {
   const services = expenses.filter((expense) => expense.kind === 'service');
   const lastServiceOn = services.length > 0 ? (services.at(-1)?.incurredOn ?? null) : null;
 
-  if (expenses.length < 2) {
+  const logged = expenses.map((expense) => expense.odometerKm);
+  // The odometer is a reading of its own only once it is past the log.
+  const readings =
+    logged.length > 0 && odometerKm > Math.max(...logged) ? [...logged, odometerKm] : logged;
+
+  if (readings.length < 2) {
     return { totalCents, costPerKm: null, lastServiceOn, distanceKm: null };
   }
 
-  const readings = expenses.map((expense) => expense.odometerKm);
   const distanceKm = Math.max(...readings) - Math.min(...readings);
 
   return {

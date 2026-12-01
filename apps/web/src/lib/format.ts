@@ -154,6 +154,11 @@ export function formatItemCount(item: { itemQuantity: number; freightItemName: s
 /**
  * How big a job is, in the terms it is priced on (6 Nov): a set-price item —
  * a hook bin — by how many ("2 × Hook bin 10 m³"); plasterboard by its m².
+ *
+ * ⚠️ By its booked kg where it is charged per kg (1 Dec live QA): such a
+ * pickup usually has no m², and the dispatch board read "—" where the
+ * driver's card shows "250 kg". Where a screen does not know how it is priced,
+ * a kg with no m² beside it still says what is being collected.
  */
 export function formatLoad(
   job: {
@@ -161,10 +166,20 @@ export function formatLoad(
     itemQuantity: number;
     freightItemName: string;
     expectedAreaM2: number | null;
+    expectedWeightKg?: number | null;
+    /** Dispatch's name for "charged per kg". */
+    chargedPerKg?: boolean;
+    /** The portal's name for it. */
+    weightPriced?: boolean;
   },
   fallback = '—',
 ): string {
-  return job.setPriceItem ? formatItemCount(job) : formatArea(job.expectedAreaM2, fallback);
+  if (job.setPriceItem) return formatItemCount(job);
+  const kg = job.expectedWeightKg ?? null;
+  const perKg = job.chargedPerKg === true || job.weightPriced === true;
+  const noArea = job.expectedAreaM2 === null || job.expectedAreaM2 === 0;
+  if (kg !== null && kg > 0 && (perKg || noArea)) return formatWeight(kg);
+  return formatArea(job.expectedAreaM2, fallback);
 }
 
 /**

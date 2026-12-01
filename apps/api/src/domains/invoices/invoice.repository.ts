@@ -17,6 +17,7 @@ import { InvoiceChangeModel, InvoiceLineModel, InvoiceModel } from './invoice.mo
 import { FreightItemModel } from '../freight-items/freight-item.model.js';
 import { JobChargeModel, JobModel } from '../jobs/job.model.js';
 import { AdditionalServiceModel } from '../settings/settings.model.js';
+import { invoiceNumberClauses } from './invoice-search.js';
 
 /** A line's Xero codes (16 Nov). Null: sent without one. */
 export interface XeroLineCodes {
@@ -186,6 +187,35 @@ interface InvoiceFilter {
 }
 
 export const invoiceRepository = {
+  /**
+   * The ids of the lines billed from a charge a DRIVER raised (1 Dec).
+   *
+   * The customer's PDF names who raised a line only for these — the driver's
+   * evidence trail. A line the office added, or one the system priced, is the
+   * business billing, and printing a staff member's name on it read as odd.
+   */
+  async driverRaisedLineIds(invoiceId: string): Promise<Set<string>> {
+    if (!mongoose.isValidObjectId(invoiceId)) return new Set();
+
+    const lines = await InvoiceLineModel.find(
+      { invoiceId: new mongoose.Types.ObjectId(invoiceId), sourceChargeId: { $type: 'objectId' } },
+      { _id: 1, sourceChargeId: 1 },
+    ).lean<Array<{ _id: mongoose.Types.ObjectId; sourceChargeId: mongoose.Types.ObjectId }>>();
+    if (lines.length === 0) return new Set();
+
+    const driverCharges = await JobChargeModel.find(
+      { _id: { $in: lines.map((line) => line.sourceChargeId) }, source: 'driver' },
+      { _id: 1 },
+    ).lean<Array<{ _id: mongoose.Types.ObjectId }>>();
+    const driverChargeIds = new Set(driverCharges.map((charge) => charge._id.toHexString()));
+
+    return new Set(
+      lines
+        .filter((line) => driverChargeIds.has(line.sourceChargeId.toHexString()))
+        .map((line) => line._id.toHexString()),
+    );
+  },
+
   /**
    * Each line's Xero account and item code (Matt, 16 Nov), by line id —
    * found through the job charge the line was billed from: a priced line
@@ -1095,14 +1125,9 @@ function searchClause(q: string | undefined): Record<string, unknown> | null {
   if (!term) return null;
 
   const like = { $regex: escapeRegex(term), $options: 'i' };
-  const digits = Number(term.replace(/\D/g, ''));
 
   return {
-    $or: [
-      { accountName: like },
-      { poNumber: like },
-      ...(Number.isSafeInteger(digits) && digits > 0 ? [{ invoiceNumber: digits }] : []),
-    ],
+    $or: [{ accountName: like }, { poNumber: like }, ...invoiceNumberClauses(term)],
   };
 }
 

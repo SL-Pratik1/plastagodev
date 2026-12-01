@@ -141,6 +141,9 @@ export function createFakeRunRepository() {
         freightItemName: 'Plasterboard — bagged',
         itemQuantity: 1,
         setPriceItem: false,
+        // Per m² — the kg a per-kg pickup carries (1 Dec) is not set here.
+        expectedWeightKg: null,
+        chargedPerKg: false,
         // Geocoded, so the fake board is a run that CAN be routed — the tests
         // that care about the suburb-pinned case set it themselves.
         locationSource: 'geocoded' as const,

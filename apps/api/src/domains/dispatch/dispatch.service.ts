@@ -641,6 +641,8 @@ function toDriverDay(driver: Driver, date: string, runs: Run[]): DriverDay {
       freightItemName: stop.freightItemName,
       itemQuantity: stop.itemQuantity,
       setPriceItem: stop.setPriceItem,
+      expectedWeightKg: stop.expectedWeightKg,
+      chargedPerKg: stop.chargedPerKg,
       atRisk: stop.atRisk,
     })),
   );

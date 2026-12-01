@@ -38,6 +38,15 @@ export const PortalJobsQuerySchema = z
     sort: z.string().trim().max(40).optional(),
     q: z.string().trim().max(120).optional(),
     status: JobStatusSchema.optional(),
+    /*
+     * ⚠️ The Pickups screen's own filters (1 Dec live QA). The screen has
+     * always sent `state`, `suburb` and `urgent`; this schema knew none of
+     * them, so they were dropped as unknown and every choice listed the same
+     * pickups. `state` is the customer's four answers, not the nine statuses.
+     */
+    state: z.enum(['open', 'completed', 'futile', 'cancelled']).optional(),
+    suburb: z.string().trim().min(1).max(80).optional(),
+    urgent: z.enum(['urgent', 'standard']).optional(),
     /** M5.2 — "which of my pickups has nobody confirmed as ready?" */
     readiness: z.enum(['pending', 'certified']).optional(),
     readyWindow: z.enum(['upcoming', 'next-7', 'last-30', 'last-90']).optional(),

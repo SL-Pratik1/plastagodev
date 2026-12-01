@@ -191,12 +191,21 @@ export const vehicleService = {
      *
      * A reading EQUAL to the current one is fine: two invoices from the same
      * visit share it.
+     *
+     * Measured against the readings logged up to the expense's OWN date (1 Dec):
+     * pre-starts move the odometer daily now, and a receipt entered late
+     * honestly carries an older, lower reading. See `readingFloorOn`.
      */
-    if (draft.odometerKm < existing.odometerKm) {
+    const floor = await vehicleRepository.readingFloorOn(
+      id,
+      draft.incurredOn,
+      existing.odometerKm,
+    );
+    if (draft.odometerKm < floor) {
       throw AppError.validation('That odometer reading is lower than the last one', [
         {
           path: 'odometerKm',
-          message: `${existing.rego} is already on ${String(existing.odometerKm)} km — check the reading`,
+          message: `${existing.rego} was already on ${String(floor)} km by then — check the reading`,
         },
       ]);
     }

@@ -177,6 +177,37 @@ describe('clearing a job’s approval bell', () => {
     );
   });
 
+  /*
+   * 1 Dec live QA — marked read only, the centre kept listing "Job #61497 —
+   * invoice waiting for approval… press Approve & send" after it was sent.
+   */
+  it('rewords them as done, read or not, so the centre stops asking', async () => {
+    if (!reachable) return;
+    const { office, ops } = await seedPeople();
+    await NotificationModel.collection.insertMany([
+      { ...bell(office, `invoice-approval:${JOB}:aaa`), jobNumber: 61_497 },
+      { ...bell(ops, `invoice-approval:${JOB}:aaa`), jobNumber: 61_497, readAt: new Date() },
+      { ...bell(office, `invoice-approval:${OTHER_JOB}:ddd`), jobNumber: 61_498 },
+    ]);
+
+    await notificationRepository.markSubjectsRead(`invoice-approval:${JOB}:`, {
+      title: 'invoice sent',
+      body: 'Gone to the customer.',
+    });
+
+    const rows = await NotificationModel.find({}, { subjectKey: 1, title: 1, body: 1, severity: 1, readAt: 1 })
+      .sort({ subjectKey: 1 })
+      .lean<Array<{ subjectKey: string; title: string; body: string; severity: string; readAt: Date | null }>>();
+    const resolved = rows.filter((row) => row.subjectKey.startsWith(`invoice-approval:${JOB}:`));
+    expect(resolved).toHaveLength(2);
+    for (const row of resolved) {
+      expect(row).toMatchObject({ title: 'Job #61497 — invoice sent', body: 'Gone to the customer.', severity: 'info' });
+      expect(row.readAt).not.toBeNull();
+    }
+    // Another job's bell is untouched.
+    expect(rows.find((row) => row.subjectKey.includes(OTHER_JOB))).toMatchObject({ title: 't', readAt: null });
+  });
+
   it('treats the prefix literally — a dot or a plus is not a pattern', async () => {
     if (!reachable) return;
     const { office } = await seedPeople();

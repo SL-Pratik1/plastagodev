@@ -1535,7 +1535,7 @@ function RunSheetCard({ runSheet }: { runSheet: RunSheet }) {
                     <span>
                       {stop.setPriceItem
                         ? formatItemCount(stop)
-                        : `${formatArea(stop.expectedAreaM2, 'Area not on the PO')} expected`}
+                        : `${formatLoad(stop, 'Area not on the PO')} expected`}
                     </span>
                     {stop.bagCount > 0 && <span>{stop.bagCount} bags</span>}
                     {stop.poNumber && <span>Ref {stop.poNumber}</span>}

@@ -1176,7 +1176,13 @@ export function AdminJobCreatePage() {
                       </div>
                     </dl>
 
-                    {preview.data.caveat && (
+                    {/*
+                      Only when a figure is actually missing (1 Dec live QA).
+                      The caveat is always worded — the third wording is a
+                      standing note that the line under this card already
+                      says — so every estimate read "incomplete".
+                    */}
+                    {preview.data.incomplete && preview.data.caveat && (
                       <Alert variant="warning" title="Estimate is incomplete">
                         {preview.data.caveat}
                       </Alert>

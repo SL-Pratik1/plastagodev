@@ -141,6 +141,8 @@ describe('a per-kg weight charge', () => {
     expect(preview.lines.map((line) => line.code)).toEqual(['service-fee']);
     expect(preview.weightPriced).toBe(true);
     expect(preview.caveat).toMatch(/charged per kg/);
+    // A figure is missing — the office form says "Estimate is incomplete" (1 Dec).
+    expect(preview.incomplete).toBe(true);
   });
 
   it('can be one item’s own price — “Own — per kg” in a per-m² zone', async () => {

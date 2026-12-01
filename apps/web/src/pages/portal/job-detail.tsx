@@ -50,6 +50,7 @@ import {
   formatArea,
   formatDate,
   formatDateTime,
+  formatInvoiceNumber,
   formatItemCount,
   formatMoney,
   formatWeight,
@@ -133,6 +134,14 @@ function committedTo(status: PortalJob['status']): { title: string; sentence: st
       };
   }
 }
+
+/** An invoice's state in the Invoices screen's own words. */
+const INVOICE_STATUS_WORDS: Record<NonNullable<PortalJob['invoices']>[number]['status'], string> = {
+  'awaiting-po': 'awaiting your PO',
+  sent: 'outstanding',
+  overdue: 'overdue',
+  paid: 'paid',
+};
 
 function BackLink() {
   return (
@@ -455,6 +464,45 @@ function PickupDetail({
                     : []),
                   ...(canSeePricing && job.totalIncGst !== null
                     ? [{ label: 'Cost inc GST', value: formatMoney(job.totalIncGst) }]
+                    : []),
+                  /*
+                    The way to its invoice (1 Dec live QA: the pickup page had
+                    none). Opens the Invoices screen on that number, where the
+                    PDF is. Sent invoices only — the server leaves drafts out.
+                  */
+                  ...(canSeePricing && (job.invoices ?? []).length > 0
+                    ? [
+                        {
+                          label: (job.invoices ?? []).length === 1 ? 'Invoice' : 'Invoices',
+                          value: (
+                            <span className="flex flex-col gap-1">
+                              {(job.invoices ?? []).map((invoice) => {
+                                const number = formatInvoiceNumber(
+                                  invoice.invoiceNumber,
+                                  invoice.invoiceNumberPrefix,
+                                );
+                                return (
+                                  <span key={invoice.id}>
+                                    <Link
+                                      to={`/portal/invoices?q=${encodeURIComponent(number)}`}
+                                      className="font-mono text-primary underline-offset-4 hover:underline"
+                                    >
+                                      {number}
+                                    </Link>
+                                    <span className="text-xs text-muted-foreground">
+                                      {' '}
+                                      · {INVOICE_STATUS_WORDS[invoice.status]}
+                                      {invoice.kind === 'additional-charges'
+                                        ? ' · additional charges'
+                                        : ''}
+                                    </span>
+                                  </span>
+                                );
+                              })}
+                            </span>
+                          ),
+                        },
+                      ]
                     : []),
                   ...(job.notes
                     ? [{ label: 'Your notes', value: job.notes, wide: true as const }]

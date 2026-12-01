@@ -1265,7 +1265,7 @@ export type DriverListName = z.infer<typeof DriverListNameSchema>;
 export const DRIVER_LIST_LABELS: Record<DriverListName, string> = {
   siteHazards: 'Site risk — hazards',
   riskControls: 'Site risk — controls',
-  cantCollectReasons: 'Can’t collect reasons',
+  cantCollectReasons: 'Driver’s can’t-collect reasons',
   contaminationTypes: 'Contamination types',
 };
 

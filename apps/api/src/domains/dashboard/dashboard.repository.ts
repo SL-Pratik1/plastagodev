@@ -301,8 +301,9 @@ export const dashboardRepository = {
 
       return {
         // The ISO week's own label is not a date the UI can render, so the
-        // earliest completion in the bucket stands in for the week's start.
-        weekStarting: (row as unknown as { weekStart: string }).weekStart,
+        // Monday of the week of its earliest completion stands for it (1 Dec:
+        // the earliest completion itself read "Week of Fri, 6 Nov").
+        weekStarting: mondayOf((row as unknown as { weekStart: string }).weekStart),
         futilePercent: row.total > 0 ? Math.round((row.futile / row.total) * 1000) / 10 : 0,
         contaminationPercent:
           row.total > 0 ? Math.round((contaminated / row.total) * 1000) / 10 : 0,
@@ -428,4 +429,17 @@ function decimalToCents(value: mongoose.Types.Decimal128 | undefined): number {
   const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0').slice(0, 2));
 
   return negative ? -cents : cents;
+}
+
+/**
+ * The Monday of the week a Sydney calendar date falls in — `2026-11-06` (a
+ * Friday) → `2026-11-02`. The buckets are ISO weeks (`%G-W%V`), which start on
+ * a Monday. Plain calendar arithmetic on a date, so UTC is the right frame.
+ */
+export function mondayOf(isoDate: string): string {
+  const day = new Date(`${isoDate}T00:00:00.000Z`);
+  // getUTCDay: Sunday 0 … Saturday 6. Back to Monday: Sunday goes back six.
+  const back = (day.getUTCDay() + 6) % 7;
+  day.setUTCDate(day.getUTCDate() - back);
+  return day.toISOString().slice(0, 10);
 }

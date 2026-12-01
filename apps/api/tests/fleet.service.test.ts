@@ -34,6 +34,13 @@ let stored: Record<string, unknown> | null = null;
 let regoTaken = false;
 let registration: { rego: string; expiresOn: string; periodMonths: number } | null = null;
 let defectMatches = true;
+/**
+ * What `readingFloorOn` answers (1 Dec). Null = the odometer itself, which is
+ * what it is when nothing was logged after the expense's date.
+ */
+let readingFloor: number | null = null;
+/** What the floor was asked for. */
+const floorQueries: Array<{ id: string; date: string; odometerKm: number }> = [];
 
 /** What the pre-start list was asked for (23 Oct). */
 const preStartQueries: Array<{ id: string; page: number; pageSize: number; date?: string }> = [];
@@ -69,6 +76,10 @@ vi.mock('../src/domains/fleet/vehicle.repository.js', () => ({
       return Promise.resolve(true);
     },
     isActiveDriver: (id: string) => Promise.resolve(id === TROY),
+    readingFloorOn: (id: string, date: string, odometerKm: number) => {
+      floorQueries.push({ id, date, odometerKm });
+      return Promise.resolve(readingFloor ?? odometerKm);
+    },
     addExpense: (input: Record<string, unknown>) => {
       expenses.push(input);
       return Promise.resolve();
@@ -199,6 +210,8 @@ beforeEach(() => {
   registration = { rego: 'BQ12AB', expiresOn: '2027-03-31', periodMonths: 12 };
   defectMatches = true;
   renewMatches = true;
+  readingFloor = null;
+  floorQueries.length = 0;
 });
 
 describe('who may see and change the fleet', () => {
@@ -258,6 +271,31 @@ describe('⚠️ protecting the odometer', () => {
     await vehicleService.addExpense(ID, expense({ odometerKm: 190_000 }), OPERATIONS);
 
     expect(expenses[0]).toMatchObject({ odometerKm: 190_000, amountExGst: '1250.00' });
+  });
+
+  /*
+   * 1 Dec — a driver's pre-start moves the odometer every day now, so a fuel
+   * receipt typed in late honestly carries a lower reading than today's. It is
+   * measured against what was logged up to its OWN date instead.
+   */
+  it('accepts a late receipt below today’s odometer, measured on its own date', async () => {
+    readingFloor = 182_000;
+
+    await expect(
+      vehicleService.addExpense(ID, expense({ odometerKm: 183_000 }), OPERATIONS),
+    ).resolves.toBeDefined();
+
+    expect(floorQueries[0]).toMatchObject({ id: ID, date: '2026-09-08', odometerKm: 184_320 });
+    expect(expenses).toHaveLength(1);
+  });
+
+  it('still refuses a reading below what was logged by its date', async () => {
+    readingFloor = 182_000;
+
+    await expect(
+      vehicleService.addExpense(ID, expense({ odometerKm: 18_200 }), OPERATIONS),
+    ).rejects.toMatchObject({ status: 422 });
+    expect(expenses).toHaveLength(0);
   });
 
   it('records who entered it', async () => {

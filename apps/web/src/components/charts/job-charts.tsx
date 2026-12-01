@@ -134,12 +134,14 @@ export function DailyVolumeChart({ data }: { data: readonly DailyVolumePoint[] }
   return (
     <ChartFrame
       title="Jobs per day"
-      description="Ready dates over the last fortnight. Square metres are in the tooltip and the data view."
+      // What it plots (1 Dec live QA): it said "Ready dates over the last
+      // fortnight" over pickups COMPLETED in the last 30 days.
+      description="Pickups completed each day over the last 30 days. Square metres are in the tooltip and the data view."
       tableHead={['Day', 'Jobs', 'm²']}
       tableRows={rows.map((row) => [row.label, row.jobs, row.areaM2.toLocaleString('en-AU')])}
     >
       <ResponsiveContainer width="100%" height="100%">
-        <LineChart data={rows} margin={{ top: 8, right: 12, bottom: 4, left: -18 }}>
+        <LineChart data={rows} margin={{ top: 8, right: 12, bottom: 4, left: 0 }}>
           <CartesianGrid vertical={false} stroke={GRID} />
           <XAxis
             dataKey="label"
@@ -153,7 +155,9 @@ export function DailyVolumeChart({ data }: { data: readonly DailyVolumePoint[] }
             axisLine={false}
             tick={AXIS_STYLE}
             allowDecimals={false}
-            width={44}
+            // Sized to its own labels (1 Dec): a fixed 44px under a negative
+            // margin cut "27%" down to "7%".
+            width="auto"
           />
           <Tooltip
             cursor={{ stroke: GRID, strokeWidth: 1 }}
@@ -205,14 +209,14 @@ export function ExceptionRateChart({ data }: { data: readonly ExceptionRatePoint
       tableRows={rows.map((row) => [row.label, row.futilePercent, row.contaminationPercent])}
     >
       <ResponsiveContainer width="100%" height="100%">
-        <LineChart data={rows} margin={{ top: 8, right: 12, bottom: 4, left: -18 }}>
+        <LineChart data={rows} margin={{ top: 8, right: 12, bottom: 4, left: 0 }}>
           <CartesianGrid vertical={false} stroke={GRID} />
           <XAxis dataKey="label" tickLine={false} axisLine={false} tick={AXIS_STYLE} />
           <YAxis
             tickLine={false}
             axisLine={false}
             tick={AXIS_STYLE}
-            width={44}
+            width="auto"
             unit="%"
             allowDecimals={false}
           />

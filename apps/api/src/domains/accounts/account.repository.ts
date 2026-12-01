@@ -22,6 +22,7 @@ import { withTransaction } from '../../lib/transaction.js';
 import { TermsDocumentModel, TermsSignatureModel } from '../terms/terms.model.js';
 import { PickupReportSettingModel } from '../reports/pickup-report-email.model.js';
 import { xeroRepository } from '../xero/xero.repository.js';
+import { JobModel } from '../jobs/job.model.js';
 import { AccountModel, ContactModel } from './account.model.js';
 
 /**
@@ -196,10 +197,10 @@ export const accountRepository = {
   /**
    * The accounts grid.
    *
-   * `openJobCount` and `lastJobAt` are on the contract but come from the jobs
-   * collection, which does not exist yet. They are returned as 0/null until the
-   * jobs domain lands, at which point this becomes a `$lookup` — see the note
-   * on `toListItem`.
+   * `openJobCount` and `lastJobAt` come from the jobs collection, one
+   * aggregate for the page (`jobStatsFor`). They were placeholders — 0 and
+   * null for every customer — from before the jobs domain existed, and the
+   * grid said "Open jobs 0" for everybody (1 Dec live QA).
    */
   async list(
     query: ListAccountsQuery,
@@ -240,22 +241,31 @@ export const accountRepository = {
 
     const projection = query.q && !sortField ? { score: { $meta: 'textScore' } } : {};
 
-    const [rows, total] = await Promise.all([
-      AccountModel.find(filter, projection)
-        .sort(sort)
-        .skip((query.page - 1) * query.pageSize)
-        .limit(query.pageSize)
-        .lean<RawAccount[]>(),
-      AccountModel.countDocuments(filter),
-    ]);
+    const statSort = JOB_STAT_SORTS.has(sortKey) ? (sortKey as JobStatSort) : null;
+    const [rows, total] = statSort
+      ? await pageByJobStat(filter, statSort, direction, query.page, query.pageSize)
+      : await Promise.all([
+          AccountModel.find(filter, projection)
+            .sort(sort)
+            .skip((query.page - 1) * query.pageSize)
+            .limit(query.pageSize)
+            .lean<RawAccount[]>(),
+          AccountModel.countDocuments(filter),
+        ]);
 
-    const xeroLinks = office
-      ? await xeroRepository.linkStatesFor(rows.map((row) => row._id.toHexString()))
-      : null;
+    const ids = rows.map((row) => row._id);
+    const [xeroLinks, stats] = await Promise.all([
+      office ? xeroRepository.linkStatesFor(ids.map((id) => id.toHexString())) : null,
+      jobStatsFor(ids),
+    ]);
 
     return {
       data: rows.map((row) =>
-        toListItem(row, xeroLinks?.get(row._id.toHexString()) ?? (office ? 'not-linked' : null)),
+        toListItem(
+          row,
+          xeroLinks?.get(row._id.toHexString()) ?? (office ? 'not-linked' : null),
+          stats.get(row._id.toHexString()),
+        ),
       ),
       meta: {
         page: query.page,
@@ -277,14 +287,16 @@ export const accountRepository = {
     if (!account) return null;
 
     const office = scope.accountId === null;
-    const [contacts, terms, xeroLinks] = await Promise.all([
+    const [contacts, terms, xeroLinks, stats] = await Promise.all([
       ContactModel.find({ accountId: account._id }).sort({ role: 1, name: 1 }).lean<RawContact[]>(),
       termsOf(account),
       office ? xeroRepository.linkStatesFor([id]) : Promise.resolve(null),
+      // The customer page's "Open jobs" card reads this too.
+      jobStatsFor([account._id]),
     ]);
 
     return {
-      ...toListItem(account, xeroLinks?.get(id) ?? (office ? 'not-linked' : null)),
+      ...toListItem(account, xeroLinks?.get(id) ?? (office ? 'not-linked' : null), stats.get(id)),
       // M7.5 — null means "follow the brand", resolved when the PDF renders.
       invoiceTemplateId: account.invoiceTemplateId ? String(account.invoiceTemplateId) : null,
       riskAssessmentRequired: account.riskAssessmentRequired,
@@ -705,15 +717,92 @@ function buildFilter(query: ListAccountsQuery, scope: AccountScope): AccountFilt
   return filter;
 }
 
+/* ── Job figures on the accounts grid (1 Dec live QA) ────────────────────── */
+
+/** Still in play — the jobs grid's and the dashboard's "open". */
+const OPEN_JOB_STATUSES: readonly string[] = ['booked', 'assigned', 'in-transit', 'arrived'];
+
+interface JobStats {
+  openJobCount: number;
+  /** When the customer's most recent job was booked. */
+  lastJobAt: Date | null;
+}
+
+type JobStatSort = 'openJobCount' | 'lastJobAt';
+const JOB_STAT_SORTS: ReadonlySet<string> = new Set<JobStatSort>(['openJobCount', 'lastJobAt']);
+
 /**
- * Storage → contract.
- *
- * ⚠️ `openJobCount` and `lastJobAt` are placeholders until the jobs domain
- * exists. They are 0 and null rather than omitted because the contract requires
- * them and the grid renders them — a missing field would blank the column, and
- * an invented number would be worse.
+ * Open jobs and the latest booking, per account, for the ids given — one
+ * aggregate over the `account_recent` index, not one query per row. An
+ * account with no jobs is simply absent: 0 and null.
  */
-function toListItem(account: RawAccount, xeroLink: XeroLinkState | null): AccountListItem {
+async function jobStatsFor(
+  accountIds: readonly mongoose.Types.ObjectId[],
+): Promise<Map<string, JobStats>> {
+  if (accountIds.length === 0) return new Map();
+
+  const rows = await JobModel.aggregate<{
+    _id: mongoose.Types.ObjectId;
+    open: number;
+    last: Date | null;
+  }>([
+    { $match: { accountId: { $in: [...accountIds] } } },
+    {
+      $group: {
+        _id: '$accountId',
+        open: { $sum: { $cond: [{ $in: ['$status', OPEN_JOB_STATUSES] }, 1, 0] } },
+        last: { $max: '$createdAt' },
+      },
+    },
+  ]);
+
+  return new Map(
+    rows.map((row) => [row._id.toHexString(), { openJobCount: row.open, lastJobAt: row.last }]),
+  );
+}
+
+/**
+ * A page of the grid sorted by a job figure. Those live in another collection,
+ * so Mongo cannot sort accounts by them — the column's sort arrow was sent and
+ * silently ignored. The customer list is hundreds of rows, not millions: the
+ * ids are read once, sorted here, and only the page's documents fetched.
+ * Ties fall back to the name, so the order is stable between pages.
+ */
+async function pageByJobStat(
+  filter: AccountFilter,
+  sortKey: JobStatSort,
+  direction: 1 | -1,
+  page: number,
+  pageSize: number,
+): Promise<[RawAccount[], number]> {
+  const all = await AccountModel.find(filter, { _id: 1, name: 1 }).lean<
+    Array<{ _id: mongoose.Types.ObjectId; name: string }>
+  >();
+  const stats = await jobStatsFor(all.map((row) => row._id));
+
+  const valueOf = (id: mongoose.Types.ObjectId): number => {
+    const stat = stats.get(id.toHexString());
+    if (sortKey === 'openJobCount') return stat?.openJobCount ?? 0;
+    return stat?.lastJobAt ? stat.lastJobAt.getTime() : 0;
+  };
+  const ordered = [...all].sort(
+    (a, b) => (valueOf(a._id) - valueOf(b._id)) * direction || a.name.localeCompare(b.name),
+  );
+
+  const pageIds = ordered.slice((page - 1) * pageSize, page * pageSize).map((row) => row._id);
+  const docs = await AccountModel.find({ _id: { $in: pageIds } }).lean<RawAccount[]>();
+  const byId = new Map(docs.map((doc) => [doc._id.toHexString(), doc]));
+  const rows = pageIds.flatMap((id) => byId.get(id.toHexString()) ?? []);
+
+  return [rows, all.length];
+}
+
+/** Storage → contract. */
+function toListItem(
+  account: RawAccount,
+  xeroLink: XeroLinkState | null,
+  stats?: JobStats,
+): AccountListItem {
   return {
     id: account._id.toHexString(),
     code: account.code,
@@ -724,8 +813,8 @@ function toListItem(account: RawAccount, xeroLink: XeroLinkState | null): Accoun
     poPolicy: account.poPolicy,
     captureMode: account.captureMode,
     status: account.status,
-    openJobCount: 0,
-    lastJobAt: null,
+    openJobCount: stats?.openJobCount ?? 0,
+    lastJobAt: stats?.lastJobAt ? stats.lastJobAt.toISOString() : null,
     // Null for a customer-role caller — see `AccountListItemSchema.xeroLink`.
     xeroLink,
   };

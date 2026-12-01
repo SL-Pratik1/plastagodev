@@ -3,13 +3,14 @@ import {
   Avatar,
   Badge,
   ConfirmDialog,
+  Drawer,
   Menu,
   MenuItem,
   MenuSeparator,
   cn,
   useToast,
 } from '@plastago/ui';
-import { ChevronDownIcon, LogOutIcon, PhoneIcon } from 'lucide-react';
+import { ChevronDownIcon, EllipsisIcon, LogOutIcon, PhoneIcon } from 'lucide-react';
 import { useState } from 'react';
 import { Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { BrandMark } from '@/components/brand/brand-mark';
@@ -85,6 +86,18 @@ export function PortalLayout() {
    * rather than imposed — see the prompt on the Account page.
    */
   const tabs = items.filter((item) => item.primary);
+  /*
+   * Everything else, behind a "More" tab on a phone (1 Dec live QA). The bar
+   * holds the four things done on site; Invoices, Reports, Certificates,
+   * supervisors and Account had no way in at all below `md` — the rail that
+   * lists them is hidden there. A site supervisor, whose menu IS the four,
+   * gets no More tab.
+   */
+  const more = items.filter((item) => !item.primary);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const onMoreScreen = more.some(
+    (item) => location.pathname === item.to || location.pathname.startsWith(`${item.to}/`),
+  );
 
   const confirmSignOut = async () => {
     setSigningOut(true);
@@ -301,8 +314,68 @@ export function PortalLayout() {
               </NavLink>
             </li>
           ))}
+          {more.length > 0 && (
+            <li className="flex-1">
+              <button
+                type="button"
+                aria-haspopup="dialog"
+                aria-expanded={moreOpen}
+                onClick={() => {
+                  setMoreOpen(true);
+                }}
+                className={cn(
+                  'focus-ring flex min-h-[3.25rem] w-full flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-medium transition-colors',
+                  onMoreScreen ? 'text-primary' : 'text-muted-foreground',
+                )}
+              >
+                <EllipsisIcon
+                  aria-hidden
+                  className={cn('size-5 shrink-0', onMoreScreen && 'stroke-[2.25]')}
+                />
+                <span className="truncate">More</span>
+              </button>
+            </li>
+          )}
         </ul>
       </nav>
+
+      {/* The rest of the menu on a phone — see `more` above. Never opens at `md`+. */}
+      <Drawer
+        open={moreOpen}
+        onClose={() => {
+          setMoreOpen(false);
+        }}
+        side="right"
+        title="More"
+      >
+        <nav
+          aria-label="More"
+          onClick={() => {
+            // A link tap closes it, or the new page renders behind the panel.
+            setMoreOpen(false);
+          }}
+        >
+          <ul className="space-y-1">
+            {more.map((item) => (
+              <li key={item.to}>
+                <NavLink
+                  to={item.to}
+                  end={item.end ?? false}
+                  className={({ isActive }) =>
+                    cn(
+                      'focus-ring flex min-h-11 items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors',
+                      isActive ? 'bg-muted text-primary' : 'text-foreground hover:bg-muted',
+                    )
+                  }
+                >
+                  <item.icon aria-hidden className="size-4 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </NavLink>
+              </li>
+            ))}
+          </ul>
+        </nav>
+      </Drawer>
 
       <SessionExpiry />
 

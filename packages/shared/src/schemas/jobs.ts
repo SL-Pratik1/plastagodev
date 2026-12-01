@@ -1322,6 +1322,13 @@ export const PricePreviewSchema = z
     /** Set when the estimate is provisional — e.g. rates not yet effective. */
     caveat: z.string().nullable(),
     /**
+     * True only when a figure the price needs is missing — the kg on a per-kg
+     * pickup, or an m² that comes off the purchase order (1 Dec live QA). The
+     * caveat is always worded, so the office form read every estimate as
+     * "Estimate is incomplete". Defaults false for an older API.
+     */
+    incomplete: z.boolean().default(false),
+    /**
      * Whether the area moves this price — true when the weight charge is m² ×
      * rate. False on a fixed weight charge or a hook bin, where the booking
      * forms stop asking for m² (Matt, 21 Oct).

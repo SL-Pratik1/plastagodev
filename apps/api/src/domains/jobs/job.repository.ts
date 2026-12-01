@@ -31,6 +31,8 @@ import { UNKNOWN_ZONE_LABEL, toObjectId, zoneLabels } from '../settings/zone-loo
 import { centsToMoney, fromDecimal128, moneyToCents, toDecimal128 } from '../../lib/money.js';
 import { toJobPhotoViews } from './job-photo.view.js';
 import { kgToBill, weightBillingOf, type WeightFacts } from './billed-weight.js';
+import { chargeTotalsCents } from './charge-totals.js';
+import { isChargedPerKg } from '../driver/weight-readings.js';
 import { InvoiceLineModel, InvoiceModel } from '../invoices/invoice.model.js';
 import { AccountModel } from '../accounts/account.model.js';
 // Read for the run's DATE — the day a truck is booked — and nothing else.
@@ -360,15 +362,19 @@ export const jobRepository = {
      * every row of this grid and no figure on any invoice — which is exactly
      * the split between this join and `appliedRate.zoneLabel`.
      */
-    const [pending, zones, items] = await Promise.all([
+    const [pending, zones, items, totals] = await Promise.all([
       jobIdsWithPendingCharges(rows.map((row) => row._id)),
       zoneLabels(),
       // The freight item names for the page, in one read (6 Nov).
       freightItemRepository.labelsByIds(rows.map((row) => String(row.freightItemId))),
+      // What each job's charges come to — the job card's figure (1 Dec).
+      chargeTotalsCents(rows),
     ]);
 
     return {
-      data: rows.map((row) => toListItem(row, pending.has(row._id.toHexString()), zones, items)),
+      data: rows.map((row) =>
+        toListItem(row, pending.has(row._id.toHexString()), zones, items, totals),
+      ),
       meta: {
         page: query.page,
         pageSize: query.pageSize,
@@ -1146,6 +1152,9 @@ export const jobRepository = {
       freightItemName: items.get(String(row.freightItemId))?.name ?? 'Unknown freight item',
       itemQuantity: row.itemQuantity ?? 1,
       setPriceItem: items.get(String(row.freightItemId))?.setPrice ?? false,
+      // The booked kg on a per-kg pickup — its load, as the driver reads it (1 Dec).
+      expectedWeightKg: row.expectedWeightKg ?? null,
+      chargedPerKg: isChargedPerKg(row),
       bagCount: row.bagCount,
       accessNotes: row.accessNotes,
       craneAvailable: row.craneAvailable,
@@ -1694,8 +1703,15 @@ function toListItem(
   zones: ReadonlyMap<string, string>,
   /** Freight items by id — today's names, like the zones above, and whether counted. */
   items: ReadonlyMap<string, { name: string; setPrice: boolean }>,
+  /**
+   * What each job's charge lines come to, ex GST in cents — see
+   * `chargeTotalsCents`. Absent on the single-job read, which has no grid
+   * column to fill.
+   */
+  totals?: ReadonlyMap<string, number>,
 ): JobListItem {
   const item = items.get(String(row.freightItemId));
+  const chargedCents = totals?.get(row._id.toHexString());
   return {
     id: row._id.toHexString(),
     jobNumber: row.jobNumber,
@@ -1744,7 +1760,13 @@ function toListItem(
     freightItemName: item?.name ?? 'Unknown freight item',
     itemQuantity: row.itemQuantity ?? 1,
     setPriceItem: item?.setPrice ?? false,
-    totalExGst: fromDecimal128(row.totalExGst),
+    /*
+     * The job's charges, added up, as its card shows them (1 Dec live QA) —
+     * the booked quote missed every charge added or changed after booking.
+     * A job with no charge lines at all keeps its booked price.
+     */
+    totalExGst:
+      chargedCents === undefined ? fromDecimal128(row.totalExGst) : centsToMoney(chargedCents),
     invoiceStatus: row.invoiceStatus,
     hasPendingCharges,
     completedAt: row.completedAt ? row.completedAt.toISOString() : null,

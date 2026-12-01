@@ -1198,6 +1198,20 @@ export const driverRepository = {
       { upsert: true, new: true },
     ).lean<{ _id: mongoose.Types.ObjectId }>();
 
+    /*
+     * The reading is the truck's odometer (1 Dec live QA): it stayed at 0 km
+     * after a 20 km pre-start, because only an expense moved it. Only ever
+     * forward, like an expense — a slip of the thumb or an older replay must
+     * not wind the truck back.
+     */
+    await VehicleModel.updateOne(
+      {
+        _id: new mongoose.Types.ObjectId(input.vehicleId),
+        odometerKm: { $lt: input.odometerKm },
+      },
+      { $set: { odometerKm: input.odometerKm } },
+    );
+
     return result._id.toHexString();
   },
 

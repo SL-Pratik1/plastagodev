@@ -8,17 +8,14 @@ import type {
 } from '@plastago/shared';
 import mongoose from 'mongoose';
 import { zoneLabelFor } from '../settings/zone-lookup.js';
-import { centsToMoney, fromDecimal128, moneyToCents } from '../../lib/money.js';
-import {
-  JobChargeModel,
-  JobCommentModel,
-  JobEventModel,
-  JobModel,
-  JobPhotoModel,
-} from '../jobs/job.model.js';
+import { centsToMoney, fromDecimal128 } from '../../lib/money.js';
+import { startOfSydneyMonth } from '../../lib/business-day.js';
+import { JobCommentModel, JobEventModel, JobModel, JobPhotoModel } from '../jobs/job.model.js';
 import { CHARGE_CHANGE_LABELS } from '../jobs/charge-changes.js';
+import { chargeTotalsCents } from '../jobs/charge-totals.js';
 import { toJobPhotoViews } from '../jobs/job-photo.view.js';
 import { InvoiceModel } from '../invoices/invoice.model.js';
+import { invoiceNumberClauses } from '../invoices/invoice-search.js';
 import { RunModel } from '../dispatch/run.model.js';
 import { CertificateModel } from '../reports/certificate.model.js';
 import { freightItemRepository } from '../freight-items/freight-item.repository.js';
@@ -55,9 +52,45 @@ export interface PortalJobsQuery {
   sort?: string | undefined;
   q?: string | undefined;
   status?: JobStatus | undefined;
+  /** The Pickups screen's Status filter — four plain answers (1 Dec). */
+  state?: 'open' | 'completed' | 'futile' | 'cancelled' | undefined;
+  suburb?: string | undefined;
+  urgent?: 'urgent' | 'standard' | undefined;
   /** M5.2 — jobs whose readiness nobody has confirmed yet. */
   readiness?: 'pending' | 'certified' | undefined;
   readyWindow?: string | undefined;
+}
+
+/** The Status filter's answers, as job statuses. */
+const STATE_STATUSES: Record<NonNullable<PortalJobsQuery['state']>, JobStatus[]> = {
+  open: ['booked', 'assigned', 'in-transit', 'arrived'],
+  completed: ['completed', 'admin-complete'],
+  futile: ['futile'],
+  cancelled: ['cancelled'],
+};
+
+/**
+ * The search box: "number, site, suburb or your reference" (1 Dec live QA).
+ *
+ * It was a `$text` search, which cannot match a number at all — the job
+ * number is numeric — so "61497" and "#61497" found nothing. Digits now match
+ * the pickup number exactly, or a reference containing them. Words match the
+ * site, address, suburb or reference anywhere, case-insensitive: one
+ * customer's pickups are a small set already narrowed by the account index,
+ * and a partial word ("Church") should find something.
+ */
+function searchClause(q: string): Record<string, unknown> {
+  const term = q.trim().replace(/^#/, '');
+  const like = { $regex: escapeRegex(term), $options: 'i' };
+  return {
+    $or: [
+      ...(/^\d+$/.test(term) ? [{ jobNumber: Number(term) }] : []),
+      { poNumber: like },
+      { siteName: like },
+      { addressLine: like },
+      { suburb: like },
+    ],
+  };
 }
 
 /** Statuses where "is it ready?" is still a live question (M5.2). */
@@ -127,6 +160,8 @@ interface RawJob {
   freightItemId: mongoose.Types.ObjectId;
   itemQuantity?: number;
   totalIncGst: mongoose.Types.Decimal128;
+  /** Whether any of it has been billed — a cancelled pickup that was shows its cost. */
+  invoiceStatus?: string;
   completedAt: Date | null;
   arrivedAt: Date | null;
   driverName: string | null;
@@ -147,6 +182,9 @@ const SORTABLE: Record<string, string> = {
   readyDate: 'readyDate',
   targetDate: 'targetDate',
   createdAt: 'createdAt',
+  // The Pickups grid's "Booked by" and "Size" headers sort on these (1 Dec).
+  bookedByName: 'bookedByName',
+  expectedAreaM2: 'expectedAreaM2',
 };
 
 /**
@@ -181,13 +219,20 @@ export const portalRepository = {
     canSeePricing: boolean,
   ): Promise<{ data: PortalJobListItem[]; meta: PageMeta }> {
     const filter = scoped(scope);
+    // Each filter is its own clause, so two that touch the same field (Status
+    // and Ready confirmed both narrow the status) narrow together rather than
+    // the second overwriting the first.
+    const all: Array<Record<string, unknown>> = [];
 
-    if (query.status) filter.status = query.status;
-    if (query.q) filter.$text = { $search: query.q };
+    if (query.status) all.push({ status: query.status });
+    if (query.state) all.push({ status: { $in: STATE_STATUSES[query.state] } });
+    if (query.suburb) all.push({ suburb: query.suburb });
+    if (query.urgent) all.push({ serviceLevel: query.urgent });
+    if (query.q?.trim()) all.push(searchClause(query.q));
 
     if (query.readyWindow) {
       const window = resolveWindow(query.readyWindow);
-      if (window) filter.readyDate = window;
+      if (window) all.push({ readyDate: window });
     }
 
     /*
@@ -198,10 +243,13 @@ export const portalRepository = {
      */
     if (query.readiness) {
       const certifiedJobIds = await certifiedIds(scope);
-      filter.status = { $in: PENDING_READINESS_STATUSES };
-      filter._id =
-        query.readiness === 'certified' ? { $in: certifiedJobIds } : { $nin: certifiedJobIds };
+      all.push({
+        status: { $in: PENDING_READINESS_STATUSES },
+        _id: query.readiness === 'certified' ? { $in: certifiedJobIds } : { $nin: certifiedJobIds },
+      });
     }
+
+    if (all.length > 0) filter.$and = all;
 
     const sortKey = query.sort?.replace(/^-/, '') ?? '';
     const direction: 1 | -1 = query.sort?.startsWith('-') ? -1 : 1;
@@ -336,6 +384,8 @@ export const portalRepository = {
       // Issued by the reporting domain (M9.5); null until then.
       certificateReference: certificate?.reference ?? null,
       openChangeRequestAt: openRequest ? openRequest.requestedAt.toISOString() : null,
+      // The way to its invoice (1 Dec). Money, so never to a site supervisor.
+      invoices: canSeePricing ? await invoicesOfJob(row._id, scope.accountId) : [],
     };
   },
 
@@ -351,7 +401,12 @@ export const portalRepository = {
   }> {
     const base = scoped(scope);
     const today = todayIso();
-    const monthStart = `${today.slice(0, 7)}-01`;
+    /*
+     * ⚠️ The instant Sydney's month began, not UTC midnight on the 1st — that
+     * is 10 or 11am in Sydney, so work finished on the morning of the 1st fell
+     * out of "This month" (1 Dec live QA). See `lib/business-day.ts`.
+     */
+    const monthStart = startOfSydneyMonth(today.slice(0, 7));
 
     const openFilter = { ...base, status: { $in: OPEN_STATUSES } };
     const certifiedJobIds = await certifiedIds(scope);
@@ -365,7 +420,7 @@ export const portalRepository = {
           $match: {
             ...base,
             status: { $in: COMPLETED_STATUSES },
-            completedAt: { $gte: new Date(`${monthStart}T00:00:00.000Z`) },
+            completedAt: { $gte: monthStart },
           },
         },
         {
@@ -433,6 +488,11 @@ export const portalRepository = {
     status: JobStatus;
     editable: boolean;
     runId: string | null;
+    /** What an edit may change — so the timeline can say what it did (1 Dec). */
+    readyDate: string;
+    serviceLevel: 'standard' | 'urgent';
+    poNumber: string | null;
+    notes: string;
   } | null> {
     if (!mongoose.isValidObjectId(id)) return null;
 
@@ -445,11 +505,19 @@ export const portalRepository = {
       jobNumber: 1,
       status: 1,
       runId: 1,
+      readyDate: 1,
+      serviceLevel: 1,
+      poNumber: 1,
+      notes: 1,
     }).lean<{
       _id: mongoose.Types.ObjectId;
       jobNumber: number;
       status: JobStatus;
       runId: mongoose.Types.ObjectId | null;
+      readyDate: string;
+      serviceLevel: 'standard' | 'urgent';
+      poNumber?: string | null;
+      notes?: string | null;
     }>();
 
     if (!row) return null;
@@ -460,6 +528,10 @@ export const portalRepository = {
       status: row.status,
       editable: isEditable(row.status, row.runId),
       runId: row.runId ? row.runId.toHexString() : null,
+      readyDate: row.readyDate,
+      serviceLevel: row.serviceLevel,
+      poNumber: row.poNumber ?? null,
+      notes: row.notes ?? '',
     };
   },
 
@@ -478,6 +550,8 @@ export const portalRepository = {
       readyDate: string;
       targetDate: string;
       expectedAreaM2: number | null;
+      /** The kg a per-kg pickup is charged on (1 Dec) — set only when the form sent it. */
+      expectedWeightKg?: number | null;
       bagCount: number;
       /** Cast to the ObjectId reference by the schema on the way in. */
       freightItemId: string;
@@ -650,9 +724,7 @@ function toListItem(
      * sits in the network tab and in any cached response. What a supervisor
      * must not see, they must not receive.
      */
-    totalIncGst: canSeePricing
-      ? (totals.get(row._id.toHexString()) ?? fromDecimal128(row.totalIncGst))
-      : null,
+    totalIncGst: canSeePricing ? costOf(row, totals) : null,
     completedAt: row.completedAt ? row.completedAt.toISOString() : null,
     photoCount: photoCounts.get(row._id.toHexString()) ?? 0,
     editable: isEditable(row.status, row.runId),
@@ -670,44 +742,35 @@ function toListItem(
  * out-of-area charge, a fuel levy — and every correction the office makes on
  * the job card. A job with no charge lines at all (priced before itemised
  * charges) is left out, and keeps its booked price.
+ *
+ * The sum itself is the jobs domain's (`chargeTotalsCents`), shared with the
+ * office jobs grid since 1 Dec so the two can never disagree.
  */
 async function chargeTotals(
   rows: ReadonlyArray<Pick<RawJob, '_id' | 'status'>>,
 ): Promise<Map<string, string>> {
-  if (rows.length === 0) return new Map();
-
-  const groups = await JobChargeModel.aggregate<{
-    _id: { jobId: mongoose.Types.ObjectId; code: string; billable: boolean };
-    amount: mongoose.Types.Decimal128;
-  }>([
-    { $match: { jobId: { $in: rows.map((row) => row._id) } } },
-    {
-      $group: {
-        _id: {
-          jobId: '$jobId',
-          code: '$code',
-          billable: { $in: ['$approvalState', ['approved', 'not-required']] },
-        },
-        amount: { $sum: '$amount' },
-      },
-    },
-  ]);
-
-  const futile = new Set(
-    rows.filter((row) => row.status === 'futile').map((row) => row._id.toHexString()),
-  );
-  const cents = new Map<string, number>();
-  for (const group of groups) {
-    const jobId = group._id.jobId.toHexString();
-    const sum = cents.get(jobId) ?? 0;
-    const counted =
-      group._id.billable && (!futile.has(jobId) || group._id.code === 'futile-pickup');
-    cents.set(jobId, counted ? sum + moneyToCents(fromDecimal128(group.amount)) : sum);
-  }
-
+  const cents = await chargeTotalsCents(rows);
   return new Map(
     [...cents].map(([jobId, exGst]) => [jobId, centsToMoney(exGst + Math.round(exGst / 10))]),
   );
+}
+
+/**
+ * What a pickup cost the customer, inc GST — or null for nothing to show.
+ *
+ * ⚠️ A cancelled pickup costs nothing unless it was billed (1 Dec live QA:
+ * #61501, cancelled before a truck went, read "Cost inc GST $394.35" — its
+ * booked charges, never invoiced). Cancelling bills nothing; a futile visit is
+ * the job that carries a fee, and it is `futile`, not `cancelled`, so its fee
+ * still shows. Should a cancelled job ever be invoiced, its charges show.
+ */
+function costOf(
+  row: Pick<RawJob, '_id' | 'status' | 'totalIncGst' | 'invoiceStatus'>,
+  totals: ReadonlyMap<string, string>,
+): string | null {
+  const billed = row.invoiceStatus !== undefined && row.invoiceStatus !== 'not-invoiced';
+  if (row.status === 'cancelled' && !billed) return null;
+  return totals.get(row._id.toHexString()) ?? fromDecimal128(row.totalIncGst);
 }
 
 /* ── Shared reads ────────────────────────────────────────────────────────── */
@@ -775,6 +838,48 @@ function todayIso(): string {
  * The status a customer sees (30 Nov): a sent invoice due before today
  * (Sydney) reads as overdue — the rule `listInvoices` filters by.
  */
+/**
+ * A pickup's invoices, as the Invoices screen shows them (1 Dec live QA) —
+ * only those the customer can see there, so the link never leads to nothing.
+ * Scoped by account as well as job: the job is already the caller's, and this
+ * keeps it true of the invoice too.
+ */
+async function invoicesOfJob(
+  jobId: mongoose.Types.ObjectId,
+  accountId: string,
+): Promise<NonNullable<PortalJob['invoices']>> {
+  const rows = await InvoiceModel.find(
+    {
+      jobId,
+      accountId: new mongoose.Types.ObjectId(accountId),
+      status: { $in: VISIBLE_INVOICE_STATUSES },
+    },
+    { invoiceNumber: 1, brandId: 1, kind: 1, status: 1, dueOn: 1 },
+  )
+    .sort({ invoiceNumber: 1 })
+    .lean<
+      Array<{
+        _id: mongoose.Types.ObjectId;
+        invoiceNumber: number;
+        brandId: mongoose.Types.ObjectId;
+        kind: 'base' | 'additional-charges';
+        status: string;
+        dueOn: string | null;
+      }>
+    >();
+  if (rows.length === 0) return [];
+
+  const letterheads = await brandRepository.findLetterheads(rows.map((row) => String(row.brandId)));
+  const today = todayIso();
+  return rows.map((row) => ({
+    id: row._id.toHexString(),
+    invoiceNumber: row.invoiceNumber,
+    invoiceNumberPrefix: letterheads.get(String(row.brandId))?.invoicePrefix.trim() ?? '',
+    kind: row.kind,
+    status: portalInvoiceStatus(row.status, row.dueOn, today),
+  }));
+}
+
 function portalInvoiceStatus(
   status: string,
   dueOn: string | null,
@@ -867,7 +972,6 @@ export async function listInvoices(
   if (query.q) {
     const term = escapeRegex(query.q);
     const like = { $regex: term, $options: 'i' };
-    const digits = Number(query.q.replace(/\D/g, ''));
 
     const matchingJobs = await JobModel.find({ siteName: like }, { _id: 1 }).lean<
       Array<{ _id: mongoose.Types.ObjectId }>
@@ -876,7 +980,8 @@ export async function listInvoices(
     conditions.push({
       $or: [
         { poNumber: like },
-        ...(Number.isFinite(digits) && digits > 0 ? [{ invoiceNumber: digits }] : []),
+        // Part of the number finds it, like the office's search (1 Dec).
+        ...invoiceNumberClauses(query.q),
         ...(matchingJobs.length > 0
           ? [{ jobId: { $in: matchingJobs.map((job) => job._id) } }]
           : []),

@@ -99,10 +99,11 @@ export const invoiceRenderService = {
       );
     }
 
-    const [branding, jobContext, photoLink] = await Promise.all([
+    const [branding, jobContext, photoLink, driverLines] = await Promise.all([
       brandingIn(context, invoice.brandId),
       loadJobContext(invoice.jobId),
       loadPhotoLink(invoice),
+      invoiceRepository.driverRaisedLineIds(invoice.id),
     ]);
 
     if (!branding) {
@@ -113,7 +114,16 @@ export const invoiceRenderService = {
     }
 
     const pdf = await renderInvoicePdf({
-      invoice,
+      /*
+       * "Raised by" prints for a driver's charge only (1 Dec) — the evidence
+       * behind it. The office's own lines keep the name in the admin view.
+       */
+      invoice: {
+        ...invoice,
+        lines: invoice.lines.map((line) =>
+          driverLines.has(line.id) ? line : { ...line, raisedBy: null },
+        ),
+      },
       template,
       branding: branding.letterhead,
       invoiceNumberPrefix: branding.invoiceNumberPrefix,

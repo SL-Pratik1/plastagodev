@@ -15,6 +15,7 @@ import { freightItemRepository } from '../freight-items/freight-item.repository.
 import { getStorage } from '../../integrations/storage.js';
 import { VehicleChoiceModel, VehicleModel } from '../fleet/vehicle.model.js';
 import { RunModel, RunTipOffModel } from './run.model.js';
+import { isChargedPerKg } from '../driver/weight-readings.js';
 
 /**
  * Repository layer — the ONLY file in this domain that touches Mongoose
@@ -74,18 +75,27 @@ interface RawStop {
   freightItemId: mongoose.Types.ObjectId;
   /** Absent on a job boot has not reached yet — read as 1. */
   itemQuantity?: number;
+  /** The kg a per-kg pickup was booked at (16 Nov). */
+  expectedWeightKg?: number | null;
+  /** How it was priced — `per-kg` makes it a kg job (16 Nov). */
+  appliedRate?: { weightChargeKind?: string | null } | null;
 }
 
 /** Freight items by id: today's name, and whether counted (6 Nov). */
 type ItemLabels = ReadonlyMap<string, { name: string; setPrice: boolean }>;
 
-/** "2 × Hook bin" or plasterboard by m² — the same three fields on every stop shape. */
+/**
+ * "2 × Hook bin", plasterboard by m², or by kg — the same load fields on every
+ * stop shape. The kg since 1 Dec, as the driver's card shows it.
+ */
 function loadOf(row: RawStop, items: ItemLabels) {
   const item = items.get(String(row.freightItemId));
   return {
     freightItemName: item?.name ?? 'Unknown freight item',
     itemQuantity: row.itemQuantity ?? 1,
     setPriceItem: item?.setPrice ?? false,
+    expectedWeightKg: row.expectedWeightKg ?? null,
+    chargedPerKg: isChargedPerKg(row),
   };
 }
 

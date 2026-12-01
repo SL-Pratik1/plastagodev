@@ -58,6 +58,7 @@ import { useBrandLookup } from '@/features/brands/queries';
 import { SetWeightDialog } from '@/features/jobs/components/set-weight-dialog';
 import { sendWarning, weightBillingSentence } from '@/features/jobs/weight-billing';
 import { useXeroContactLink } from '@/features/xero/queries';
+import { useAuth } from '@/features/auth/auth-context';
 import { describeError } from '@/lib/error-message';
 import {
   formatDate,
@@ -176,6 +177,13 @@ export function AdminInvoiceDetailPage() {
   // 30 Nov — Xero's own connection, from the same read. Null while unknown
   // (still loading, or a role that may not read it): then the push state alone.
   const xeroConnection = xeroLink.data?.xero.state ?? null;
+  // Whether a push could work at all — Retry and "Last sync" mean nothing
+  // while Xero itself is not connected (1 Dec live QA). Unknown counts as yes.
+  const xeroUsable =
+    xeroConnection !== 'not-configured' &&
+    xeroConnection !== 'not-connected' &&
+    xeroConnection !== 'needs-reconnect';
+  const { can } = useAuth();
   const resendInvoice = useResendInvoice();
   const resending = useRef(false);
   const requestPdf = useRequestInvoicePdf();
@@ -527,15 +535,28 @@ export function AdminInvoiceDetailPage() {
                 Open {invoice.accountName}
               </Link>
             )}
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void retry()}
-              disabled={retryXero.isPending}
-            >
-              <RefreshCwIcon aria-hidden />
-              Retry Xero push
-            </Button>
+            {/*
+              No retry while Xero itself is not connected (1 Dec live QA): it
+              can only fail the same way. The way forward is connecting it,
+              offered to whoever may.
+            */}
+            {xeroUsable ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void retry()}
+                disabled={retryXero.isPending}
+              >
+                <RefreshCwIcon aria-hidden />
+                Retry Xero push
+              </Button>
+            ) : (
+              can('integrations:manage') && (
+                <Link to="/admin/xero" className={buttonVariants({ size: 'sm', variant: 'outline' })}>
+                  {standing === 'needs-reconnect' ? 'Reconnect Xero' : 'Connect Xero'}
+                </Link>
+              )
+            )}
           </div>
         </Alert>
       )}
@@ -854,21 +875,32 @@ export function AdminInvoiceDetailPage() {
                       </Badge>
                     ),
                   },
-                  {
-                    // Draft or Approved, as it went last time (25 Nov).
-                    label: 'Sent to Xero as',
-                    value:
-                      invoice.xeroSentAs === null ? (
-                        'Not yet'
-                      ) : (
-                        <Badge
-                          variant={invoice.xeroSentAs === 'AUTHORISED' ? 'success' : 'outline'}
-                        >
-                          {XERO_INVOICE_STATUS_LABELS[invoice.xeroSentAs]}
-                        </Badge>
-                      ),
-                  },
-                  { label: 'Last sync', value: formatRelative(invoice.xeroLastSyncAt) },
+                  /*
+                    Only where Xero is connected, or this invoice did reach it
+                    once (1 Dec live QA): with Xero not connected, "Last sync —"
+                    and "Sent to Xero as Not yet" read as a sync that is due.
+                  */
+                  ...(xeroUsable || invoice.xeroLastSyncAt !== null
+                    ? [
+                        {
+                          // Draft or Approved, as it went last time (25 Nov).
+                          label: 'Sent to Xero as',
+                          value:
+                            invoice.xeroSentAs === null ? (
+                              'Not yet'
+                            ) : (
+                              <Badge
+                                variant={
+                                  invoice.xeroSentAs === 'AUTHORISED' ? 'success' : 'outline'
+                                }
+                              >
+                                {XERO_INVOICE_STATUS_LABELS[invoice.xeroSentAs]}
+                              </Badge>
+                            ),
+                        },
+                        { label: 'Last sync', value: formatRelative(invoice.xeroLastSyncAt) },
+                      ]
+                    : []),
                 ]}
               />
 

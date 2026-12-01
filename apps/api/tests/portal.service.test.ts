@@ -44,9 +44,14 @@ let createOptions: unknown[] = [];
 let repriced: Array<{ jobId: string; rateCardId: string }> = [];
 /** Whether the pricing engine says this pickup is charged per m². */
 let quoteAreaPriced = true;
+/** Whether it is charged per kg (16 Nov) — the edit then needs a kg (1 Dec). */
+let quoteWeightPriced = false;
+/** What reached the job's timeline (1 Dec). */
+let timeline: Array<{ jobId: string; label: string; actor: string; detail?: string | null }> = [];
 /** The job as it stood before an edit — what decides whether to re-price. */
 let pricedBefore = {
   expectedAreaM2: 900 as number | null,
+  expectedWeightKg: null as number | null,
   bagCount: 2,
   freightItemId: FREIGHT.bagged as string,
 };
@@ -132,7 +137,19 @@ vi.mock('../src/domains/portal/portal.repository.js', () => ({
     findJobForEdit: (_id: string, scope: { accountId: string; bookedByUserId: string | null }) => {
       forEditScopes.push(scope);
       return Promise.resolve(
-        jobFound ? { id: 'job1', status: jobStatus, editable: jobEditable, runId: null } : null,
+        jobFound
+          ? {
+              id: 'job1',
+              jobNumber: 61_400,
+              status: jobStatus,
+              editable: jobEditable,
+              runId: null,
+              readyDate: '2026-10-12',
+              serviceLevel: 'standard',
+              poNumber: 'PO-88213',
+              notes: '',
+            }
+          : null,
       );
     },
     editJob: (_id: string, _scope: unknown, input: Record<string, unknown>) => {
@@ -159,6 +176,17 @@ vi.mock('../src/domains/accounts/account.repository.js', () => ({
 
 /* An edit reads the job's priced inputs, and asks the pricing engine whether it is per m². */
 vi.mock('../src/domains/jobs/job.repository.js', () => ({
+  jobRepository: {
+    appendEvent: (event: {
+      jobId: string;
+      label: string;
+      actor: string;
+      detail?: string | null;
+    }) => {
+      timeline.push(event);
+      return Promise.resolve();
+    },
+  },
   pricingInputsFor: (id: string) =>
     Promise.resolve({
       id,
@@ -172,7 +200,7 @@ vi.mock('../src/domains/jobs/job.repository.js', () => ({
 
 vi.mock('../src/domains/settings/pricing.service.js', () => ({
   pricingService: {
-    quote: () => Promise.resolve({ areaPriced: quoteAreaPriced }),
+    quote: () => Promise.resolve({ areaPriced: quoteAreaPriced, weightPriced: quoteWeightPriced }),
   },
 }));
 
@@ -317,7 +345,14 @@ beforeEach(() => {
   createOptions = [];
   repriced = [];
   quoteAreaPriced = true;
-  pricedBefore = { expectedAreaM2: 900, bagCount: 2, freightItemId: FREIGHT.bagged };
+  quoteWeightPriced = false;
+  timeline = [];
+  pricedBefore = {
+    expectedAreaM2: 900,
+    expectedWeightKg: null,
+    bagCount: 2,
+    freightItemId: FREIGHT.bagged,
+  };
 });
 
 describe('a customer sees their own account and nothing else', () => {
@@ -933,5 +968,87 @@ describe('the scope call', () => {
     const scope = await portalService.scope(SUPERVISOR);
 
     expect(scope.fixedPriceZoneIds).toEqual(['000000000000000000000002']);
+  });
+});
+
+/*
+ * 1 Dec live QA — editing a per-kg pickup had no kg box, and nothing a
+ * customer changed reached the job's timeline.
+ */
+describe('editing the kg, and the edit on the timeline (1 Dec)', () => {
+  const edit = (overrides: Record<string, unknown> = {}) => ({
+    readyDate: '2026-10-12',
+    expectedAreaM2: 900 as number | null,
+    bagCount: 2,
+    serviceLevel: 'standard' as const,
+    poNumber: 'PO-88213',
+    notes: '',
+    ...overrides,
+  });
+
+  it('saves the kg on a per-kg pickup and re-prices it', async () => {
+    quoteAreaPriced = false;
+    quoteWeightPriced = true;
+    pricedBefore = { ...pricedBefore, expectedAreaM2: null, expectedWeightKg: 250 };
+
+    await portalService.editJob(
+      'job1',
+      edit({ expectedAreaM2: null, expectedWeightKg: 300 }),
+      ADMIN,
+    );
+
+    expect(edits[0]).toMatchObject({ expectedWeightKg: 300 });
+    expect(repriced).toHaveLength(1);
+  });
+
+  it('refuses a per-kg edit with the kg taken out, naming the field', async () => {
+    quoteAreaPriced = false;
+    quoteWeightPriced = true;
+    pricedBefore = { ...pricedBefore, expectedAreaM2: null, expectedWeightKg: 250 };
+
+    await expect(
+      portalService.editJob('job1', edit({ expectedAreaM2: null, expectedWeightKg: null }), ADMIN),
+    ).rejects.toMatchObject({ status: 422, issues: [{ path: 'expectedWeightKg' }] });
+    expect(edits).toHaveLength(0);
+  });
+
+  it('keeps the stored kg when an older screen sends none', async () => {
+    quoteAreaPriced = false;
+    quoteWeightPriced = true;
+    pricedBefore = { ...pricedBefore, expectedAreaM2: null, expectedWeightKg: 250 };
+
+    await portalService.editJob('job1', edit({ expectedAreaM2: null }), ADMIN);
+
+    expect(edits[0]).not.toHaveProperty('expectedWeightKg');
+    expect(repriced).toHaveLength(0);
+  });
+
+  it('says on the timeline who changed what', async () => {
+    await portalService.editJob(
+      'job1',
+      edit({ readyDate: '2026-10-14', bagCount: 3, notes: 'Gate code 2291' }),
+      ADMIN,
+    );
+
+    expect(timeline).toEqual([
+      expect.objectContaining({
+        jobId: 'job1',
+        label: 'Changed in the portal',
+        actor: ADMIN.name,
+        detail: 'Ready date 12 Oct 2026 → 14 Oct 2026 · Bags 2 → 3 · Notes changed',
+      }),
+    ]);
+  });
+
+  it('writes nothing when nothing changed', async () => {
+    await portalService.editJob('job1', edit(), ADMIN);
+
+    expect(timeline).toHaveLength(0);
+  });
+
+  it('puts marking urgent on the timeline too', async () => {
+    await portalService.setUrgency('job1', true, ADMIN);
+
+    expect(timeline[0]).toMatchObject({ label: 'Changed in the portal', detail: 'Marked urgent' });
   });
 });

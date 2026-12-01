@@ -103,10 +103,15 @@ export type CreatedCertificate = { id: string } | { taken: 'reference' | 'job' }
 function matchStage(filters: ReportFilters): Record<string, unknown> {
   const match: Record<string, unknown> = {
     status: { $in: COMPLETED },
+    /*
+     * ⚠️ SYDNEY days (1 Dec live QA), as the certificate read below already
+     * does. UTC midnight is 10 or 11am in Sydney, so a report "from the 1st"
+     * left out that morning's pickups and took in the next morning's after
+     * `to`. The upper bound is the start of the day after, exclusive.
+     */
     completedAt: {
-      $gte: new Date(`${filters.from}T00:00:00.000Z`),
-      // End of the day, so a job completed at 4pm on the `to` date is included.
-      $lte: new Date(`${filters.to}T23:59:59.999Z`),
+      $gte: startOfSydneyDay(filters.from),
+      $lt: startOfSydneyDay(dayAfter(filters.to)),
     },
   };
 

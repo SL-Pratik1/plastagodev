@@ -305,7 +305,11 @@ export const notificationRepository = {
    * Through the office's user ids so the `(userId, subjectKey)` index bounds
    * the scan; a prefix match on `subjectKey` alone would read every row.
    */
-  async markSubjectsRead(prefix: string): Promise<number> {
+  async markSubjectsRead(
+    prefix: string,
+    /** Rewords them as done — see below. The title follows "Job #61497 — ". */
+    resolution?: { title: string; body: string },
+  ): Promise<number> {
     if (prefix.trim() === '') return 0;
 
     const userIds = (
@@ -320,6 +324,44 @@ export const notificationRepository = {
       { userId: { $in: userIds }, subjectKey: { $regex: `^${escaped}` }, readAt: null },
       { $set: { readAt: new Date() } },
     );
+
+    /*
+     * Reworded as done, read or not (1 Dec live QA). Marked read only, the
+     * notification centre went on listing "Job #61497 — invoice waiting for
+     * approval… press Approve & send" after it had been sent — a to-do that
+     * was not one. The title keeps the job's number; the link still opens
+     * the invoice.
+     */
+    if (resolution) {
+      await NotificationModel.updateMany(
+        { userId: { $in: userIds }, subjectKey: { $regex: `^${escaped}` } },
+        [
+          {
+            $set: {
+              title: {
+                $cond: [
+                  { $eq: [{ $type: '$jobNumber' }, 'missing'] },
+                  resolution.title,
+                  {
+                    $cond: [
+                      { $eq: ['$jobNumber', null] },
+                      resolution.title,
+                      {
+                        $concat: ['Job #', { $toString: '$jobNumber' }, ' — ', resolution.title],
+                      },
+                    ],
+                  },
+                ],
+              },
+              body: resolution.body,
+              severity: 'info',
+            },
+          },
+        ],
+        { updatePipeline: true },
+      );
+    }
+
     return result.modifiedCount;
   },
 

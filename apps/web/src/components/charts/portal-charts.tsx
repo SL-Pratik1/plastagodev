@@ -46,12 +46,14 @@ export function MonthlyVolumeChart({ data }: { data: readonly MonthlyVolumePoint
   return (
     <ChartFrame
       title="Plasterboard collected by month"
-      description="Completed pickups only. Square metres are in the tooltip and the data view."
+      // The bars ARE the square metres (1 Dec live QA) — it said they were in
+      // the tooltip, as though the bars were something else.
+      description="Square metres collected each month, completed pickups only. The number of pickups is in the tooltip and the data view."
       tableHead={['Month', 'Pickups', 'm²']}
       tableRows={rows.map((row) => [row.label, row.jobs, row.areaM2.toLocaleString('en-AU')])}
     >
       <ResponsiveContainer width="100%" height="100%">
-        <BarChart data={rows} margin={{ top: 8, right: 12, bottom: 4, left: -18 }}>
+        <BarChart data={rows} margin={{ top: 8, right: 12, bottom: 4, left: 0 }}>
           <CartesianGrid vertical={false} stroke={GRID} />
           <XAxis
             dataKey="label"
@@ -65,7 +67,8 @@ export function MonthlyVolumeChart({ data }: { data: readonly MonthlyVolumePoint
             axisLine={false}
             tick={AXIS_STYLE}
             allowDecimals={false}
-            width={52}
+            // Sized to its own labels — a fixed width under a negative margin clipped them.
+            width="auto"
           />
           <Tooltip
             cursor={{ fill: 'var(--color-muted)', opacity: 0.5 }}

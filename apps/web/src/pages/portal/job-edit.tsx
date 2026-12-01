@@ -65,6 +65,16 @@ const FormSchema = z.object({
     .max(100000, 'That is larger than any job on record — check the figure')
     .refine(hasAtMostTwoDecimals, 'At most two decimal places, e.g. 972.62')
     .nullable(),
+  /**
+   * The booking form's kg (1 Dec live QA): asked only where the pickup is
+   * charged per kg — see `kgPriced`. The edit had no box for it.
+   */
+  expectedWeightKg: z.coerce
+    .number()
+    .positive('Enter the kg')
+    .max(1_000_000, 'That looks too large — check the figure')
+    .refine(hasAtMostTwoDecimals, 'At most two decimal places')
+    .nullable(),
   bagCount: z.coerce
     .number()
     .int('Whole bags only')
@@ -143,6 +153,7 @@ function EditForm({ job }: { job: PortalJob }) {
     defaultValues: {
       readyDate: job.readyDate,
       expectedAreaM2: job.expectedAreaM2,
+      expectedWeightKg: job.expectedWeightKg,
       bagCount: job.bagCount,
       serviceLevel: job.serviceLevel,
 
@@ -197,6 +208,10 @@ function EditForm({ job }: { job: PortalJob }) {
       setError('expectedAreaM2', { message: 'Enter the exact square metres, e.g. 972.62' });
       return;
     }
+    if (kgPriced && !job.setPriceItem && !values.expectedWeightKg) {
+      setError('expectedWeightKg', { message: 'Enter the kg — this pickup is charged per kg' });
+      return;
+    }
 
     try {
       await edit.mutateAsync({
@@ -204,6 +219,13 @@ function EditForm({ job }: { job: PortalJob }) {
         input: {
           readyDate: values.readyDate,
           expectedAreaM2: Number(values.expectedAreaM2) > 0 ? Number(values.expectedAreaM2) : null,
+          // Sent only where it prices the pickup; otherwise the stored kg stands.
+          ...(kgPriced && !job.setPriceItem
+            ? {
+                expectedWeightKg:
+                  Number(values.expectedWeightKg) > 0 ? Number(values.expectedWeightKg) : null,
+              }
+            : {}),
           bagCount: Number(values.bagCount),
           serviceLevel: values.serviceLevel,
 
@@ -279,31 +301,59 @@ function EditForm({ job }: { job: PortalJob }) {
                   </p>
                 </div>
               ) : (
-                <Field
-                  id="edit-area"
-                  label="Plasterboard (m²)"
-                  required={areaRequired}
-                  error={errors.expectedAreaM2?.message}
-                  hint={
-                    areaRequired
-                      ? 'The exact figure, e.g. 972.62 — it is what you are invoiced on.'
-                      : 'Optional — your price here is fixed, so this is for the record only.'
-                  }
-                >
-                  {(control) => (
-                    <Input
-                      {...control}
-                      type="number"
-                      inputMode="decimal"
-                      min={0.01}
-                      step={0.01}
-                      // A blank box is "not given", not 0 — it is optional on a fixed price.
-                      {...register('expectedAreaM2', {
-                        setValueAs: (value: unknown) => (value === '' ? null : value),
-                      })}
-                    />
+                <>
+                  {/* Charged per kg here: the kg, required — as on the booking form (1 Dec). */}
+                  {kgPriced && (
+                    <Field
+                      id="edit-kg"
+                      label="Weight (kg)"
+                      required
+                      error={errors.expectedWeightKg?.message}
+                      hint="This pickup is charged per kg — it is what you are invoiced on."
+                    >
+                      {(control) => (
+                        <Input
+                          {...control}
+                          type="number"
+                          inputMode="decimal"
+                          min={0.01}
+                          step={0.01}
+                          placeholder="e.g. 1840"
+                          {...register('expectedWeightKg', {
+                            setValueAs: (value: unknown) => (value === '' ? null : value),
+                          })}
+                        />
+                      )}
+                    </Field>
                   )}
-                </Field>
+                  <Field
+                    id="edit-area"
+                    label="Plasterboard (m²)"
+                    required={areaRequired}
+                    error={errors.expectedAreaM2?.message}
+                    hint={
+                      areaRequired
+                        ? 'The exact figure, e.g. 972.62 — it is what you are invoiced on.'
+                        : kgPriced
+                          ? 'Optional — this pickup is charged per kg, so this is for the record only.'
+                          : 'Optional — your price here is fixed, so this is for the record only.'
+                    }
+                  >
+                    {(control) => (
+                      <Input
+                        {...control}
+                        type="number"
+                        inputMode="decimal"
+                        min={0.01}
+                        step={0.01}
+                        // A blank box is "not given", not 0 — it is optional on a fixed price.
+                        {...register('expectedAreaM2', {
+                          setValueAs: (value: unknown) => (value === '' ? null : value),
+                        })}
+                      />
+                    )}
+                  </Field>
+                </>
               )}
 
               <Field id="edit-bags" label="Recycling bags" error={errors.bagCount?.message}>
