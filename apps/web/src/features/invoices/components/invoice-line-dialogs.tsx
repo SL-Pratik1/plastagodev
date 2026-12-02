@@ -407,8 +407,15 @@ export function AddInvoiceChargeDialog({
   );
 }
 
-/* ── Take a hand-added charge off ────────────────────────────────────────── */
+/* ── Take a charge off ───────────────────────────────────────────────────── */
 
+/*
+ * Any charge the job card could remove — a driver's approved charge, one the
+ * office added — not only one added here (Matthew, 1 Dec: "I can't delete
+ * charges… Probably just needs a little bin icon next to it"). The bin only
+ * shows where the server allows it (`line.removable`). It is the charge that
+ * goes, so the job loses it too.
+ */
 export function RemoveLineDialog({
   invoice,
   line,
@@ -448,7 +455,9 @@ export function RemoveLineDialog({
       open={open}
       onClose={onClose}
       title={`Take “${line.description}” off?`}
-      description={`${figures(line)}. It was added on this invoice, so it comes off the job too.`}
+      description={`${figures(line)} comes off this invoice and off ${
+        invoice.jobNumber === null ? 'its job' : `job #${String(invoice.jobNumber)}`
+      }.`}
       footer={
         <>
           <Button variant="outline" onClick={onClose} className="w-full sm:w-auto">
@@ -468,7 +477,12 @@ export function RemoveLineDialog({
     >
       <div className="space-y-4 py-2">
         {error && <Alert variant="destructive" title={error} />}
-        <Field id="remove-line-reason" label="Why" required>
+        <Field
+          id="remove-line-reason"
+          label="Why"
+          required
+          hint="Kept with the change, and on the job's timeline."
+        >
           {(aria) => (
             <Textarea
               {...aria}

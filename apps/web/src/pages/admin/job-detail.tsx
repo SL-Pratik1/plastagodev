@@ -4,6 +4,7 @@ import {
   EXCEPTION_REASON_LABELS,
   EXCEPTION_REASONS,
   FUTILE_DECIDED_EVENT_LABELS,
+  JOB_DOCUMENT_KIND_LABELS,
   OPEN_JOB_STATUSES,
   WEIGHT_BASIS_HINTS,
   WEIGHT_BASIS_LABELS,
@@ -32,11 +33,13 @@ import {
   TabsPanel,
   TabsTrigger,
   Textarea,
+  buttonVariants,
   useToast,
 } from '@plastago/ui';
 import {
   BanIcon,
   CalendarIcon,
+  ExternalLinkIcon,
   FileIcon,
   RotateCcwIcon,
   ImageIcon,
@@ -51,12 +54,7 @@ import { Link, useParams, useSearchParams } from 'react-router';
 import { countComplianceGaps } from '@/components/jobs/compliance-gaps';
 import { ComplianceTab } from '@/components/jobs/compliance-tab';
 import { DetailList } from '@/components/detail-list';
-import {
-  AtRiskBadge,
-  JobInvoiceBadge,
-  JobStatusBadge,
-  UrgentBadge,
-} from '@/components/domain-badges';
+import { AtRiskBadge, JobStatusBadge, UrgentBadge } from '@/components/domain-badges';
 import { PageHeader } from '@/components/page-header';
 import { EvidenceGrid } from '@/components/queues/evidence-grid';
 import { useAuth } from '@/features/auth/auth-context';
@@ -68,6 +66,7 @@ import {
   RemoveChargeDialog,
 } from '@/features/jobs/components/change-charge-dialogs';
 import { JobCommentThreads } from '@/features/jobs/components/comment-thread';
+import { JobInvoiceList } from '@/features/jobs/components/job-invoice-list';
 import { PublicJobLinkRow } from '@/features/jobs/components/public-job-link';
 import { ResendChargeEmailButton } from '@/features/jobs/components/resend-charge-email';
 import { EMAILED_CHARGES } from '@/features/jobs/emailed-charges';
@@ -1337,21 +1336,46 @@ export function AdminJobDetailPage() {
                 <EmptyState
                   icon={FileIcon}
                   title="No documents attached"
-                  description="Purchase orders, SWMS packs and weighbridge dockets appear here."
+                  description="Purchase orders, call-ups, SWMS packs and weighbridge dockets appear here."
                 />
               ) : (
                 <ul className="divide-y divide-border">
+                  {/*
+                    The purchase order and call-up files arrive by email
+                    (Matthew, 1 Dec) and open from here. The link is signed
+                    for this page load, so it is followed now, not saved.
+                  */}
                   {job.documents.map((document) => (
-                    <li key={document.id} className="flex items-center gap-3 py-3">
+                    <li key={document.id} className="flex flex-wrap items-center gap-3 py-3">
                       <FileIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-                      <div className="min-w-0 flex-1">
+                      {/* `basis-48`: on a phone the badge and Open wrap under the name, not over it. */}
+                      <div className="min-w-0 flex-1 basis-48">
                         <p className="truncate text-sm font-medium">{document.name}</p>
                         <p className="text-xs text-muted-foreground">
-                          {formatDateTime(document.uploadedAt)} · {document.uploadedBy} ·{' '}
-                          {document.sizeKb} KB
+                          {[
+                            formatDateTime(document.uploadedAt),
+                            document.uploadedBy,
+                            document.sizeKb === null ? '' : `${String(document.sizeKb)} KB`,
+                          ]
+                            .filter((part) => part !== '')
+                            .join(' · ')}
                         </p>
                       </div>
-                      <Badge variant="outline">{document.kind.replace(/-/g, ' ')}</Badge>
+                      <span className="ml-auto flex items-center gap-2">
+                        <Badge variant="outline">{JOB_DOCUMENT_KIND_LABELS[document.kind]}</Badge>
+                        {document.url !== null && (
+                          <a
+                            href={document.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label={`Open ${document.name}`}
+                            className={buttonVariants({ size: 'sm', variant: 'ghost' })}
+                          >
+                            <ExternalLinkIcon aria-hidden />
+                            Open
+                          </a>
+                        )}
+                      </span>
                     </li>
                   ))}
                 </ul>
@@ -1372,22 +1396,21 @@ export function AdminJobDetailPage() {
               <CardTitle>Invoicing</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
+              {/*
+                Every invoice of the job, each with its own number, status and
+                dates (Matthew, 1 Dec). It replaced one "Invoice number" row —
+                the base invoice's — beside a state that summed up all of them,
+                which read "#104234 · Waiting for approval" when #104234 was
+                sent and a second invoice was the one waiting.
+              */}
+              <JobInvoiceList invoices={job.invoices ?? []} />
               <DetailList
                 columns={2}
                 items={[
-                  { label: 'State', value: <JobInvoiceBadge status={job.invoiceStatus} /> },
-                  {
-                    label: 'Invoice number',
-                    value:
-                      job.invoiceNumber === null
-                        ? 'Not issued'
-                        : formatInvoiceNumber(job.invoiceNumber, invoicePrefix),
-                  },
-                  // When it was raised — under Hold (27 Nov) that is not when it was sent.
-                  { label: 'Raised', value: formatDateTime(job.invoicedAt) },
                   { label: 'Purchase order', value: job.poNumber ?? 'Not supplied' },
-                  { label: 'Total ex GST', value: formatMoney(valueExGst) },
-                  { label: 'Total inc GST', value: formatMoney(valueIncGst) },
+                  // The job's charges, added up — not any one invoice's total.
+                  { label: 'Job charges ex GST', value: formatMoney(valueExGst) },
+                  { label: 'Job charges inc GST', value: formatMoney(valueIncGst) },
                 ]}
               />
 

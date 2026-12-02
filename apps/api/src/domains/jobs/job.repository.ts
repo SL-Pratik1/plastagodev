@@ -14,6 +14,7 @@ import type {
   JobComment,
   JobDocument,
   JobEvent,
+  JobInvoice,
   JobListItem,
   JobStatus,
   InvoiceKind,
@@ -482,6 +483,12 @@ export const jobRepository = {
         uploadedAt: document.uploadedAt.toISOString(),
         uploadedBy: document.uploadedBy ?? '',
         sizeKb: document.sizeKb,
+        /*
+         * Nothing to open: only the demo seed files these rows, without a
+         * stored copy. The emailed files the job card opens (1 Dec) are added
+         * by `jobService.get`, signed for the caller.
+         */
+        url: null,
       })),
       comments: comments.map(toComment),
       invoiceNumber: row.invoiceNumber,
@@ -523,6 +530,72 @@ export const jobRepository = {
           : null,
       },
     };
+  },
+
+  /**
+   * Every invoice raised for one job, oldest first — the job card's Invoice
+   * tab (Matthew, 1 Dec: *"All invoices should show in the job card … when a
+   * customer calls about their job I can see all related invoices"*).
+   *
+   * ⚠️ Every status, drafts and awaiting-PO included. The portal's own list
+   * hides what the customer has not been sent; the office is exactly who
+   * needs to see an invoice still waiting on them.
+   */
+  async invoicesOf(jobId: string): Promise<JobInvoice[]> {
+    if (!mongoose.isValidObjectId(jobId)) return [];
+
+    const rows = await InvoiceModel.find(
+      { jobId: new mongoose.Types.ObjectId(jobId) },
+      {
+        invoiceNumber: 1,
+        brandId: 1,
+        kind: 1,
+        status: 1,
+        totalIncGst: 1,
+        issuedOn: 1,
+        sentAt: 1,
+        createdAt: 1,
+      },
+    )
+      // Raised order; the number breaks a tie, as it is handed out in sequence.
+      .sort({ createdAt: 1, invoiceNumber: 1 })
+      .lean<
+        Array<{
+          _id: mongoose.Types.ObjectId;
+          invoiceNumber: number;
+          brandId: mongoose.Types.ObjectId;
+          kind: InvoiceKind;
+          status: InvoiceStatus;
+          totalIncGst: mongoose.Types.Decimal128;
+          issuedOn?: string | null;
+          sentAt?: Date | null;
+        }>
+      >();
+
+    return rows.map((row) => ({
+      id: row._id.toHexString(),
+      invoiceNumber: row.invoiceNumber,
+      brandId: row.brandId.toHexString(),
+      kind: row.kind,
+      status: row.status,
+      totalIncGst: fromDecimal128(row.totalIncGst),
+      issuedOn: row.issuedOn ?? null,
+      sentAt: row.sentAt ? row.sentAt.toISOString() : null,
+    }));
+  },
+
+  /**
+   * REFERENCE → `purchaseorders._id` — the confirmed order the job was booked
+   * against, or null. Read on its own because the job contract does not carry
+   * it; the job card needs it only to find that order's file (1 Dec).
+   */
+  async purchaseOrderIdOf(jobId: string): Promise<string | null> {
+    if (!mongoose.isValidObjectId(jobId)) return null;
+
+    const row = await JobModel.findById(jobId, { purchaseOrderId: 1 }).lean<{
+      purchaseOrderId?: mongoose.Types.ObjectId | null;
+    }>();
+    return row?.purchaseOrderId ? row.purchaseOrderId.toHexString() : null;
   },
 
   /** The status and driver of one job, without loading its whole history. */
@@ -1289,16 +1362,6 @@ export const jobRepository = {
           amount: fromDecimal128(before.amount),
         }
       : null;
-  },
-
-  /** Whether this charge was added by hand on an invoice — the only kind an invoice may drop. */
-  async isAddedOnInvoice(chargeId: string): Promise<boolean> {
-    if (!mongoose.isValidObjectId(chargeId)) return false;
-    const found = await JobChargeModel.exists({
-      _id: new mongoose.Types.ObjectId(chargeId),
-      addedOnInvoiceKind: { $type: 'string' },
-    });
-    return found !== null;
   },
 
   /**

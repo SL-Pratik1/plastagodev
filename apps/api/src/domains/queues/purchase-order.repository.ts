@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import { fromDecimal128 } from '../../lib/money.js';
 import { AccountModel } from '../accounts/account.model.js';
-import { PurchaseOrderModel } from './purchase-order.model.js';
+import { PoExtractionModel, PurchaseOrderModel } from './purchase-order.model.js';
 
 /**
  * Reading confirmed purchase orders (M2.12).
@@ -16,6 +16,17 @@ import { PurchaseOrderModel } from './purchase-order.model.js';
  * Repository layer, so the ONLY file here that touches Mongoose for this
  * collection (§6A.3 #5).
  */
+
+/** An order's stored file — see `storedOriginal`. */
+export interface StoredPurchaseOrderOriginal {
+  /** The order's id. */
+  id: string;
+  poNumber: string;
+  storageKey: string;
+  /** The email attachment's name, or null where the order cannot say. */
+  attachmentName: string | null;
+  receivedAt: Date;
+}
 
 /**
  * A confirmed order, as the booking form needs it.
@@ -142,6 +153,47 @@ export const purchaseOrderRepository = {
       name: account.name,
       code: account.code,
     }));
+  },
+
+  /**
+   * The order's own file, for the Documents tab of the job booked against it
+   * (Matthew, 1 Dec: *"I want to confirm that purchase orders … will make it
+   * into the Documents tab of the job card"*). Null when the order was keyed
+   * in, or its file could not be kept when it arrived.
+   *
+   * Read when the job is, not copied onto it, so an order confirmed before 1
+   * Dec shows too. Its name comes off the extraction: the order kept the key
+   * and nothing else about the file.
+   */
+  async storedOriginal(id: string): Promise<StoredPurchaseOrderOriginal | null> {
+    if (!mongoose.isValidObjectId(id)) return null;
+
+    const row = await PurchaseOrderModel.findOne(
+      { _id: new mongoose.Types.ObjectId(id), storageKey: { $type: 'string' } },
+      { poNumber: 1, storageKey: 1, receivedAt: 1, createdAt: 1, extractionId: 1 },
+    ).lean<{
+      _id: mongoose.Types.ObjectId;
+      poNumber: string;
+      storageKey: string;
+      receivedAt?: Date | null;
+      createdAt: Date;
+      extractionId?: mongoose.Types.ObjectId | null;
+    }>();
+    if (!row) return null;
+
+    const extraction = row.extractionId
+      ? await PoExtractionModel.findById(row.extractionId, { attachmentName: 1 }).lean<{
+          attachmentName?: string | null;
+        }>()
+      : null;
+
+    return {
+      id: row._id.toHexString(),
+      poNumber: row.poNumber,
+      storageKey: row.storageKey,
+      attachmentName: extraction?.attachmentName?.trim() || null,
+      receivedAt: row.receivedAt ?? row.createdAt,
+    };
   },
 
   /**

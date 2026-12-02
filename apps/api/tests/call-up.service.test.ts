@@ -616,6 +616,10 @@ describe('what it will not guess', () => {
 
     expect(outcome.reason).toBe('already-booked');
     expect(created).toHaveLength(0);
+    // Kept against that job, so its email file shows on the job (Matthew, 1 Dec).
+    expect(outcome.state).toBe('needs-review');
+    expect(outcome.jobId).toBe('job1');
+    expect(outcome.jobNumber).toBe(61501);
   });
 
   /* Work that was called off can be called up again. */

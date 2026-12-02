@@ -125,6 +125,12 @@ export interface RecordCallUpInput {
   /** Set when raised against one known order — a portal or office call-up. */
   purchaseOrderId?: string | null;
   raisedBy?: string | null;
+  /**
+   * The email's own file in our storage, and its name (Matthew, 1 Dec) — what
+   * the job's Documents tab lists. Absent on a call-up raised by hand.
+   */
+  storageKey?: string | null;
+  attachmentName?: string | null;
 }
 
 /*
@@ -170,6 +176,8 @@ export const callUpService = {
       note: input.note,
       externalId: input.externalId,
       raisedBy: input.raisedBy ?? null,
+      storageKey: input.storageKey ?? null,
+      attachmentName: input.attachmentName ?? null,
     });
 
     /*
@@ -330,7 +338,27 @@ export const callUpService = {
      * off, which is why `listAwaiting` ignores cancelled jobs too.
      */
     if (order.jobId !== null && order.jobStatus !== 'cancelled') {
-      return review('already-booked');
+      /*
+       * Kept against the job it is about, as `change()` keeps its reviews —
+       * so the email's file reaches that job's Documents tab (Matthew, 1 Dec:
+       * "call-up documents will make it into the Documents tab"), and the
+       * office can open the job from the review list. The usual case: the job
+       * was booked by hand from the PO, then the builder's call-up arrived.
+       */
+      await callUpRepository.setOutcome(callUpId, {
+        state: 'needs-review',
+        reason: 'already-booked',
+        jobId: order.jobId,
+        jobNumber: order.jobNumber,
+        resolvedBy: null,
+      });
+      return {
+        id: callUpId,
+        state: 'needs-review',
+        reason: 'already-booked',
+        jobId: order.jobId,
+        jobNumber: order.jobNumber,
+      };
     }
 
     // Said as what it is. This read "No job booked against that order yet",

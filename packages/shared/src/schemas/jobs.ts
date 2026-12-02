@@ -473,14 +473,59 @@ export const JobPhotoSchema = z
   })
   .meta({ id: 'JobPhoto' });
 
+/**
+ * What a file on the job's Documents tab is.
+ *
+ * `call-up` (Matthew, 1 Dec: *"I want to confirm that purchase orders and
+ * call-up documents will make it into the Documents tab of the job card"*) is
+ * the builder's call-up notice — the email that scheduled or moved the pickup.
+ * Read off the call-up itself, never stored as a job document row.
+ */
+export const JOB_DOCUMENT_KINDS = [
+  'purchase-order',
+  'call-up',
+  'swms',
+  'risk-assessment',
+  'weighbridge-docket',
+  'other',
+] as const;
+export const JobDocumentKindSchema = z.enum(JOB_DOCUMENT_KINDS).meta({ id: 'JobDocumentKind' });
+export type JobDocumentKind = z.infer<typeof JobDocumentKindSchema>;
+
+export const JOB_DOCUMENT_KIND_LABELS: Record<JobDocumentKind, string> = {
+  'purchase-order': 'Purchase order',
+  'call-up': 'Call-up',
+  swms: 'SWMS',
+  'risk-assessment': 'Risk assessment',
+  'weighbridge-docket': 'Weighbridge docket',
+  other: 'Other',
+};
+
 export const JobDocumentSchema = z
   .object({
     id: ObjectIdSchema,
     name: NonEmptyStringSchema,
-    kind: z.enum(['purchase-order', 'swms', 'risk-assessment', 'weighbridge-docket', 'other']),
+    kind: JobDocumentKindSchema,
     uploadedAt: IsoDateTimeSchema,
     uploadedBy: z.string(),
-    sizeKb: z.number().int().positive(),
+    /**
+     * Null when the size is not known — the purchase order and call-up files
+     * the extractor copied into storage (1 Dec) were never measured.
+     */
+    sizeKb: z.number().int().positive().nullable(),
+    /**
+     * A short-lived link for opening the file, or null when there is nothing
+     * to open. Signed per read, like `JobPhoto.url`, because the bucket is
+     * private and a stored link would be dead by the time anyone used it.
+     *
+     * Null on a document filed without a stored copy, when the stored copy is
+     * gone, or when signing failed — a link to a missing object opens onto an
+     * error page, which reads as "the file is lost" rather than "unavailable".
+     *
+     * Defaults to null when absent, so the console still parses an API that
+     * has not been released with it yet.
+     */
+    url: z.string().nullable().default(null),
   })
   .meta({ id: 'JobDocument' });
 
@@ -972,6 +1017,39 @@ export const JobListItemSchema = z
   })
   .meta({ id: 'JobListItem' });
 
+/**
+ * One of a job's invoices, as the job card lists them (Matthew, 1 Dec: *"All
+ * invoices should show in the job card … when a customer calls about their
+ * job I can see all related invoices"*). The card named only the base
+ * invoice, so an additional-charges invoice appeared nowhere on it.
+ *
+ * ⚠️ Kind and status are spelled out rather than imported from
+ * `invoices.ts`: that file imports this one (`WeightBillingSchema`), and an
+ * import back would be a cycle that leaves one side undefined at load. They
+ * are the same values as `INVOICE_KINDS` and `INVOICE_STATUSES`, so the
+ * console's shared labels and badges take them as they are.
+ */
+export const JobInvoiceSchema = z
+  .object({
+    id: ObjectIdSchema,
+    invoiceNumber: z.number().int().positive(),
+    /** The invoice's OWN brand, whose prefix it prints — "PGE-104234". */
+    brandId: BrandIdSchema,
+    kind: z.enum(['base', 'additional-charges']),
+    /**
+     * As stored, the way the Invoices screen shows it — so a draft reads
+     * "Waiting for approval" here and there alike.
+     */
+    status: z.enum(['draft', 'awaiting-po', 'sent', 'paid', 'overdue', 'unknown']),
+    totalIncGst: MoneySchema,
+    /** The day it was raised. Null only on an imported invoice never dated. */
+    issuedOn: IsoDateSchema.nullable(),
+    /** When it went to the customer. Null while it waits. */
+    sentAt: IsoDateTimeSchema.nullable(),
+  })
+  .meta({ id: 'JobInvoice' });
+export type JobInvoice = z.infer<typeof JobInvoiceSchema>;
+
 export const JobSchema = JobListItemSchema.extend({
   /** What is being collected — a reference into the freight items (Matt, 2 Nov). */
   freightItemId: FreightItemIdSchema,
@@ -1006,10 +1084,25 @@ export const JobSchema = JobListItemSchema.extend({
   charges: z.array(JobChargeSchema),
   events: z.array(JobEventSchema),
   photos: z.array(JobPhotoSchema),
+  /**
+   * Filed documents, then the files the job's purchase order and call-up
+   * emails carried (Matthew, 1 Dec), oldest first. The purchase order's file
+   * reaches only a caller who may see money — it states the order's value.
+   */
   documents: z.array(JobDocumentSchema),
   comments: z.array(JobCommentSchema),
+  /**
+   * The BASE invoice's number and when it was raised. Every invoice of the
+   * job is in `invoices` below — the job card lists those.
+   */
   invoiceNumber: z.number().int().positive().nullable(),
   invoicedAt: IsoDateTimeSchema.nullable(),
+  /**
+   * Every invoice raised for the job, oldest first — waiting for approval and
+   * awaiting PO included (Matthew, 1 Dec). Empty for a caller who may not see
+   * money. Optional for a client built before it existed.
+   */
+  invoices: z.array(JobInvoiceSchema).optional(),
   /** Null for a caller who may not see money — see `totalExGst` above. */
   gst: MoneySchema.nullable(),
   totalIncGst: MoneySchema.nullable(),

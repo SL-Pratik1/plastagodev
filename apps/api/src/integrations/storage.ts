@@ -161,6 +161,8 @@ export function buildKey(input: {
     | 'certificates'
     | 'leads'
     | 'purchase-orders'
+    // A call-up email's own file, kept like a purchase order's (Matthew, 1 Dec).
+    | 'call-ups'
     | 'settings'
     // A customer's signed terms and drawn signatures (21 Oct).
     | 'accounts'

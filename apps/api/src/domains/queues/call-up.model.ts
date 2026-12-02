@@ -95,6 +95,22 @@ const callUpSchema = new Schema(
     resolvedBy: { type: String, default: null, trim: true },
     /** Who raised it, for a portal or phone call-up. */
     raisedBy: { type: String, default: null, trim: true },
+
+    /**
+     * REFERENCE → the email's own file in object storage, kept since 1 Dec
+     * (Matthew: *"I want to confirm that purchase orders and call-up documents
+     * will make it into the Documents tab of the job card"*).
+     *
+     * Null on a call-up raised by hand, on one received before files were
+     * kept, and when copying it failed — none of which stops it booking.
+     *
+     * ⚠️ Declared, and must stay so: the job card finds these with a filter on
+     * this field, and `strictQuery` drops an undeclared filter key silently —
+     * see `externalId` above.
+     */
+    storageKey: { type: String, default: null },
+    /** The file's name as it arrived — what the job's Documents tab calls it. */
+    attachmentName: { type: String, default: null, trim: true },
   },
   { collection: CALL_UPS_COLLECTION, timestamps: true, versionKey: false },
 );
@@ -135,5 +151,8 @@ callUpSchema.index({ state: 1, receivedAt: 1 }, { name: 'call_up_queue' });
 
 /** Everything that has happened to one order, in order. */
 callUpSchema.index({ purchaseOrderId: 1, receivedAt: -1 }, { name: 'call_up_history' });
+
+/** The call-ups that booked or moved one job — its Documents tab (1 Dec). */
+callUpSchema.index({ jobId: 1, receivedAt: 1 }, { name: 'call_up_job' });
 
 export const CallUpModel = model('CallUp', callUpSchema);

@@ -1,7 +1,9 @@
 import type { CallUpKind } from '@plastago/shared';
 import type { ExtractorExtraction } from '../../integrations/extractor.js';
 import { logger } from '../../lib/logger.js';
+import { callUpRepository } from './call-up.repository.js';
 import type { RecordCallUpInput } from './call-up.service.js';
+import { storeOriginal } from './stored-original.js';
 
 const log = logger.child({ module: 'call-up-ingest' });
 
@@ -135,6 +137,37 @@ export function adaptCallUp(
     },
     missing,
   };
+}
+
+/* ── The email's own file ────────────────────────────────────────────────── */
+
+/**
+ * Copies the call-up email's file into our own storage, as a purchase order's
+ * is, so it reaches the job's Documents tab (Matthew, 1 Dec: *"I want to
+ * confirm that purchase orders and call-up documents will make it into the
+ * Documents tab of the job card"*). Until then only its name survived, inside
+ * the note.
+ *
+ * The name is kept whatever happens — it is what the tab calls the file. The
+ * key only when the copy succeeded: a failure is logged and the call-up still
+ * books (see `storeOriginal`).
+ *
+ * ⚠️ Not copied again for an email already on file. The vendor retries its
+ * webhook, and `callUpService.record` answers a repeat with the row it already
+ * has — after a second copy, which nothing would ever point at, had been made.
+ */
+export async function storeCallUpOriginal(
+  extraction: ExtractorExtraction,
+): Promise<Pick<RecordCallUpInput, 'storageKey' | 'attachmentName'>> {
+  const attachmentName = extraction.fileName.trim().slice(0, 200) || null;
+  if (!extraction.fileUrl) return { storageKey: null, attachmentName };
+
+  if (await callUpRepository.hasEmail(extraction.id)) {
+    return { storageKey: null, attachmentName };
+  }
+
+  const { key } = await storeOriginal(extraction, 'call-ups');
+  return { storageKey: key, attachmentName };
 }
 
 /* ── Reading the vendor's values ─────────────────────────────────────────── */

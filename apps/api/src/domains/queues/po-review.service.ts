@@ -10,14 +10,14 @@ import { env } from '../../config/env.js';
 import { AppError } from '../../lib/app-error.js';
 import { logger } from '../../lib/logger.js';
 import { extractorClient, TERMINAL_FAILURES } from '../../integrations/extractor.js';
-import { getStorage } from '../../integrations/storage.js';
 import { accountRepository } from '../accounts/account.repository.js';
 import { jobService } from '../jobs/job.service.js';
 import { supervisorProvisioning } from '../portal/supervisor-provisioning.service.js';
-import { adaptCallUp } from './call-up-ingest.adapter.js';
+import { adaptCallUp, storeCallUpOriginal } from './call-up-ingest.adapter.js';
 import { callUpService } from './call-up.service.js';
 import { adaptExtraction } from './po-ingest.adapter.js';
 import { purchaseOrderRepository } from './purchase-order.repository.js';
+import { presignStoredOriginal } from './stored-original.js';
 import {
   poExtractionRepository,
   type IngestExtractionInput,
@@ -73,12 +73,16 @@ export const poReviewService = {
      * The reviewer reads figures off the ORIGINAL, not off the extraction. That
      * is the point of review: comparing what was pulled out against what the
      * page actually says.
+     *
+     * `documentUrl: null` — the file is gone, or storage is down — is handled
+     * on the screen, and says the honest thing: the text is all we have, check
+     * the source email.
      */
     const stored = await poExtractionRepository.findStorageKey(id);
 
     return {
       ...extraction,
-      documentUrl: await presignIfPresent(stored),
+      documentUrl: await presignStoredOriginal(stored),
     };
   },
 
@@ -214,7 +218,14 @@ export const poReviewService = {
       // No PO number at all: nothing to match now or by hand later.
       if (!adapted) return null;
 
-      const outcome = await callUpService.record(adapted.input);
+      /*
+       * The email's own file, kept like a purchase order's so it reaches the
+       * job's Documents tab (Matthew, 1 Dec). Never in the way: a file that
+       * cannot be kept leaves the call-up to book all the same.
+       */
+      const original = await storeCallUpOriginal(extraction);
+
+      const outcome = await callUpService.record({ ...adapted.input, ...original });
       return { id: outcome.id };
     }
 
@@ -501,41 +512,6 @@ export const poReviewService = {
 };
 
 /* ── Helpers ─────────────────────────────────────────────────────────────── */
-
-/**
- * A download URL for the stored original — but only if the bytes are still there.
- *
- * ── Why the existence check is worth the round trip ───────────────────────
- * Presigning is arithmetic: it signs a key whether or not anything lives at it,
- * and a URL over a missing object is indistinguishable from a working one until
- * the browser asks for it. The review screen then renders an embed that fails
- * silently — a grey panel, or "this browser will not display the PDF inline",
- * both of which read as a broken app rather than a missing file.
- *
- * `documentUrl: null` is already handled on the screen, and says the honest
- * thing: the text is all we have, check the source email. So the check converts
- * a confusing failure into an explained one.
- *
- * A storage outage returns null too. That is the right way round — telling a
- * reviewer the document is unavailable is better than handing them a link that
- * will not open.
- */
-async function presignIfPresent(key: string | null): Promise<string | null> {
-  if (!key) return null;
-
-  try {
-    const storage = getStorage();
-    if (!(await storage.exists(key))) {
-      log.warn({ key }, 'the stored purchase order is gone — showing the extracted text only');
-      return null;
-    }
-
-    return await storage.presignDownload(key);
-  } catch (error) {
-    log.warn({ key, error: (error as Error).message }, 'could not presign the stored document');
-    return null;
-  }
-}
 
 /**
  * Why this extraction needs a human, decided server-side.

@@ -1,14 +1,11 @@
 import { isValidAbn, type ExtractedField, type MatchCandidate } from '@plastago/shared';
 import { PDFDocument } from 'pdf-lib';
-import { buildKey, getStorage } from '../../integrations/storage.js';
-import { extractorClient, type ExtractorExtraction } from '../../integrations/extractor.js';
-import { logger } from '../../lib/logger.js';
+import type { ExtractorExtraction } from '../../integrations/extractor.js';
 import { accountRepository } from '../accounts/account.repository.js';
 import { placeRepository } from '../places/place.repository.js';
 import type { IngestExtractionInput } from './po-extraction.repository.js';
 import { purchaseOrderRepository } from './purchase-order.repository.js';
-
-const log = logger.child({ module: 'po-ingest' });
+import { storeOriginal } from './stored-original.js';
 
 /**
  * Turning one extractor result into one review-queue row (M2.12 · I6).
@@ -161,7 +158,9 @@ export async function adaptExtraction(
 
   /* ── The original, copied into our own storage ─────────────────────────── */
 
-  const { key: storageKey, pageCount } = await storeOriginal(extraction);
+  const { key: storageKey, file } = await storeOriginal(extraction, 'purchase-orders');
+  // Counted whenever the bytes arrived, even if keeping them failed.
+  const pageCount = file ? await countPages(file.body, file.contentType) : null;
 
   /*
    * The per-field breakdown the review screen renders beside the document.
@@ -624,54 +623,12 @@ function pick(place: { id: string; label: string; zoneId: string; zoneLabel: str
 
 /* ── The original document ───────────────────────────────────────────────── */
 
-/**
- * Copies the vendor's file into our own storage.
- *
- * ── Why it is copied rather than linked ───────────────────────────────────
- * The review screen shows the document beside the extracted fields, because
- * that comparison IS the review. A vendor URL would make that screen depend on
- * a third party's retention policy, and the confirmation is an audit record that
- * has to be re-readable years later.
- *
- * A failure here is logged and swallowed. An extraction with no attached PDF is
- * still worth reviewing — the fields are all there, and the reviewer can open
- * the original email. Dropping the row instead would lose a real purchase order
- * because a download timed out.
+/*
+ * Copying the vendor's file into our own storage lives in `stored-original.ts`
+ * since 1 Dec, shared with the call-up path. A failure there is still logged
+ * and swallowed: an extraction with no attached PDF is worth reviewing all the
+ * same.
  */
-async function storeOriginal(
-  extraction: ExtractorExtraction,
-): Promise<{ key: string | null; pageCount: number | null }> {
-  if (!extraction.fileUrl) return { key: null, pageCount: null };
-
-  let pageCount: number | null = null;
-
-  try {
-    const file = await extractorClient.downloadFile(extraction.fileUrl);
-
-    pageCount = await countPages(file.body, file.contentType);
-
-    /*
-     * `buildKey` demands a 24-character hex owner id, and the vendor's
-     * extraction id is exactly that shape — it is a Mongo ObjectId. Using it
-     * keeps the object traceable back to the extraction it came from.
-     */
-    const key = buildKey({
-      scope: 'purchase-orders',
-      ownerId: extraction.id,
-      kind: 'originals',
-      contentType: file.contentType.startsWith('image/') ? file.contentType : 'application/pdf',
-    });
-
-    await getStorage().put(key, file.body, file.contentType);
-    return { key, pageCount };
-  } catch (error) {
-    log.warn(
-      { extractionId: extraction.id, error: (error as Error).message },
-      'could not copy the extracted document into storage — the row is still queued',
-    );
-    return { key: null, pageCount };
-  }
-}
 
 /** An Australian postcode is four digits; anything else read off the page is noise. */
 function fourDigitPostcode(text: string | null): string | null {

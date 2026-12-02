@@ -47,22 +47,28 @@ export function useInvoice(id: string | undefined) {
  * only `invoices` left the row sitting there with a PO printed beside it, which
  * is exactly how a queue stops being trusted.
  */
-function useInvoiceMutation<TInput, TResult>(mutationFn: (input: TInput) => Promise<TResult>) {
+function useInvoiceMutation<TInput, TResult>(
+  mutationFn: (input: TInput) => Promise<TResult>,
+  options: { refreshOnRefusal?: boolean } = {},
+) {
   const queryClient = useQueryClient();
+  const refresh = () => {
+    for (const queryKey of [
+      queryKeys.invoices.all,
+      queryKeys.queues.all,
+      queryKeys.jobs.all,
+      queryKeys.dashboard.all,
+      queryKeys.notifications.all,
+    ]) {
+      void queryClient.invalidateQueries({ queryKey });
+    }
+  };
 
   return useMutation({
     mutationFn,
-    onSuccess: () => {
-      for (const queryKey of [
-        queryKeys.invoices.all,
-        queryKeys.queues.all,
-        queryKeys.jobs.all,
-        queryKeys.dashboard.all,
-        queryKeys.notifications.all,
-      ]) {
-        void queryClient.invalidateQueries({ queryKey });
-      }
-    },
+    onSuccess: refresh,
+    // A refusal like "somebody changed this charge a moment ago" means the page is stale.
+    onError: options.refreshOnRefusal ? refresh : undefined,
   });
 }
 
@@ -125,11 +131,18 @@ export function useAddInvoiceCharge() {
   );
 }
 
+/**
+ * Takes the charge off the job as well (Matthew, 1 Dec) — the job page's
+ * charges and totals refresh with the invoice, as they do from the job card.
+ * Refreshed on a refusal too, like the job card's: the charge may have been
+ * changed or removed by somebody else meanwhile.
+ */
 export function useRemoveInvoiceLine() {
   const { invoices } = useServices();
   return useInvoiceMutation(
     ({ id, lineId, input }: { id: string; lineId: string; input: InvoiceLineRemove }) =>
       invoices.removeLine(id, lineId, input),
+    { refreshOnRefusal: true },
   );
 }
 

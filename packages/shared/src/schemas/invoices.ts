@@ -139,9 +139,11 @@ export const InvoiceLineSchema = z
     /** Set on the additional-charges invoice, so the driver's evidence is traceable. */
     raisedBy: z.string().nullable(),
     /**
-     * A charge added on this invoice by hand (Matt, 16 Nov), which may be taken
-     * off again. Every other line came from the job, and is only re-priced —
-     * removing one would leave its charge looking unbilled.
+     * Whether the bin is offered on this line: exactly where the job card may
+     * remove its charge (Matthew, 1 Dec — the same rule, `charge-changes.ts`),
+     * and taking it off removes the charge from the job too. Never a line typed
+     * in by hand, a rate-card line, the only line, or on a sent invoice; never
+     * for a customer.
      */
     removable: z.boolean().default(false),
   })

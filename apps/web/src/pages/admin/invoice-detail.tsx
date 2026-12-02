@@ -622,10 +622,10 @@ export function AdminInvoiceDetailPage() {
             <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
               <span>
                 <CardTitle>Lines</CardTitle>
-                {/* Matt, 16 Nov: "manually edit invoice pricing or add charges". */}
+                {/* Matt, 16 Nov: "manually edit invoice pricing or add charges"; 1 Dec: "…delete charges". */}
                 <span className="block text-xs text-muted-foreground">
                   {invoice.editable
-                    ? 'Not sent yet — prices can be changed and charges added. Each change needs a reason.'
+                    ? 'Not sent yet — prices can be changed, and charges added or taken off. Each change needs a reason.'
                     : SENT_CAPTIONS[standing]}
                 </span>
               </span>

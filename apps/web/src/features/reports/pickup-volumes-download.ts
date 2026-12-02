@@ -7,10 +7,27 @@ import {
   workbookFileName,
   type WorkbookPictures,
 } from '@plastago/shared/pickup-volumes-workbook';
+/*
+ * The wordmark INSIDE this module, as a data URL (`?inline`), never fetched.
+ *
+ * Matthew, 1 Dec: "The logo is not coming through… this picture can't be
+ * displayed". It used to be fetched from `/brand/plastago-wordmark.png` at
+ * click time and embedded with whatever came back. Excel shows that red-cross
+ * box for any picture in the file it cannot read, and ExcelJS writes the bytes
+ * it is handed without looking at them — so the logo was only ever as good as
+ * that network round trip. Inlined, it arrives with the code that uses it: no
+ * request, no service worker, no SPA rewrite answering with a web page.
+ *
+ * A byte-for-byte copy of `public/brand/plastago-wordmark.png`, which stays
+ * where it is for the page headers (a test holds the two together). About
+ * 52 kB of base64, and only in this lazily loaded module, so no other screen
+ * of the console carries it.
+ */
+import WORDMARK from './plastago-wordmark.png?inline';
 
 /**
- * "Download Excel" on the Pickup Volumes tab (2 Nov): draw the two charts and
- * fetch the logo, build the workbook, and hand the browser the file.
+ * "Download Excel" on the Pickup Volumes tab (2 Nov): draw the two charts,
+ * build the workbook with the logo, and hand the browser the file.
  *
  * ⚠️ LAZY, like the workbook module it imports — see the note there.
  */
@@ -20,21 +37,20 @@ export async function downloadPickupVolumes(
   /** The freight items it was narrowed to (16 Nov); empty means every item. */
   items: readonly string[] = [],
 ): Promise<void> {
-  const pictures: WorkbookPictures = {
-    dailyChart: drawBarChart({
+  const pictures = workbookPictures(
+    drawBarChart({
       title: 'Daily Pickup Volume (kgs)',
       legend: 'Daily picked up kgs',
       bars: report.byDay.map((day) => ({ label: dmyShort(day.date), value: day.weightKg })),
       slantLabels: true,
     }),
-    zoneChart: drawBarChart({
+    drawBarChart({
       title: 'Pickup Volume (kgs) by Zone',
       legend: 'Picked up kgs',
       bars: report.byZone.map((zone) => ({ label: zone.label, value: zone.weightKg })),
       slantLabels: false,
     }),
-    logo: await loadLogo(),
-  };
+  );
 
   const bytes = await buildPickupVolumesWorkbook(report, customers, pictures, items);
   save(
@@ -190,34 +206,82 @@ function dmyShort(iso: string): string {
   return `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
 }
 
-/* ── The logo, and the file ──────────────────────────────────────────────── */
+/* ── The pictures, checked ───────────────────────────────────────────────── */
 
 /**
- * The PlastaGo wordmark the app already serves, as a data URL and its size.
- * Null if it cannot be read — the file is still worth having without it.
+ * The three pictures for the workbook, each one checked to be a whole PNG.
+ *
+ * Never a broken picture in the file: a picture that fails the check is left
+ * out cleanly instead. The logo simply goes missing (the file is still worth
+ * having without it), and a chart becomes the small table of its figures the
+ * builder already prints when there is no picture — the emailed file's look.
+ *
+ * Charts need the check too: a canvas past the browser's size limits hands
+ * back the empty `data:,` (as the HTML standard says it must), and an empty
+ * picture is the same "This picture can't be displayed" box in Excel.
  */
-async function loadLogo(): Promise<WorkbookPictures['logo']> {
-  try {
-    const response = await fetch('/brand/plastago-wordmark.png');
-    if (!response.ok) return null;
-    const blob = await response.blob();
-    const dataUrl = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === 'string') resolve(reader.result);
-        else reject(new Error('The logo could not be read'));
-      };
-      reader.onerror = () => {
-        reject(new Error('The logo could not be read'));
-      };
-      reader.readAsDataURL(blob);
-    });
-    const { width, height } = await createImageBitmap(blob);
-    return { dataUrl, width, height };
-  } catch {
-    return null;
-  }
+export function workbookPictures(
+  dailyChart: string | null,
+  zoneChart: string | null,
+): WorkbookPictures {
+  return {
+    dailyChart: checkedPng(dailyChart)?.dataUrl ?? null,
+    zoneChart: checkedPng(zoneChart)?.dataUrl ?? null,
+    logo: checkedPng(WORDMARK),
+  };
 }
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+/** `IHDR`, the chunk that must come first and holds the size. */
+const IHDR = [0x49, 0x48, 0x44, 0x52] as const;
+/** The last 12 bytes of every PNG: an empty `IEND` chunk and its fixed CRC. */
+const PNG_END = [0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82] as const;
+/** Base64 as `FileReader`, `canvas.toDataURL` and Vite write it: no spaces, padded. */
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+
+/**
+ * A data URL as a picture Excel can show, or null if it is anything else.
+ *
+ * Judged by the BYTES, not by the label: ExcelJS throws the `data:…;base64,`
+ * prefix away and files whatever follows under the name it is told, so the
+ * bytes are all Excel ever sees. They must start as a PNG, open with its size
+ * (`IHDR`, both sides above zero) and end as one (`IEND`) — the whole file,
+ * not a page of HTML or half a download that happens to start right.
+ *
+ * PNG only, on purpose: every picture this download embeds is one (the
+ * wordmark, and the charts the canvas draws), so the extension it reports is
+ * always true.
+ */
+export function checkedPng(
+  dataUrl: string | null,
+): { dataUrl: string; width: number; height: number; extension: 'png' } | null {
+  if (dataUrl === null || !dataUrl.startsWith('data:')) return null;
+  const comma = dataUrl.indexOf(',');
+  if (comma === -1 || !dataUrl.slice(5, comma).split(';').includes('base64')) return null;
+
+  const base64 = dataUrl.slice(comma + 1);
+  if (base64.length % 4 !== 0 || !BASE64.test(base64)) return null;
+  const binary = atob(base64);
+  const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+
+  // Signature (8) + the IHDR chunk (4 length + 4 type + 13 data + 4 CRC) + IEND (12).
+  if (bytes.length < 8 + 25 + 12) return null;
+  if (!hasBytesAt(bytes, PNG_SIGNATURE, 0) || !hasBytesAt(bytes, IHDR, 12)) return null;
+  if (!hasBytesAt(bytes, PNG_END, bytes.length - PNG_END.length)) return null;
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const width = view.getUint32(16);
+  const height = view.getUint32(20);
+  if (width === 0 || height === 0) return null;
+
+  return { dataUrl, width, height, extension: 'png' };
+}
+
+function hasBytesAt(bytes: Uint8Array, expected: readonly number[], at: number): boolean {
+  return expected.every((byte, index) => bytes[at + index] === byte);
+}
+
+/* ── The file ────────────────────────────────────────────────────────────── */
 
 /** Hand the browser a file to save. The link is revoked once the click has started the download. */
 function save(blob: Blob, fileName: string): void {

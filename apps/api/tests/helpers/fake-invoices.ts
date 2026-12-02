@@ -148,6 +148,18 @@ export function createFakeInvoiceRepository() {
         );
       },
 
+      /** The charge behind each line, by the line's position — see `findLine`. */
+      lineCharges(invoiceId: string) {
+        return Promise.resolve(
+          new Map(
+            (invoices.get(invoiceId)?.lines ?? []).map((line, index) => [
+              String(index),
+              line.sourceChargeId,
+            ]),
+          ),
+        );
+      },
+
       hasLinesWithoutCharges(invoiceId: string) {
         return Promise.resolve(
           (invoices.get(invoiceId)?.lines ?? []).some((line) => line.sourceChargeId === null),

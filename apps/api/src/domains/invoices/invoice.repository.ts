@@ -402,19 +402,6 @@ export const invoiceRepository = {
 
     const lines = await InvoiceLineModel.find({ invoiceId: row._id }).sort({ position: 1 }).lean();
 
-    // Which lines are hand-added charges (16 Nov) — the only ones that may come off.
-    const sourceIds = lines.flatMap((line) => (line.sourceChargeId ? [line.sourceChargeId] : []));
-    const handAdded = new Set(
-      sourceIds.length === 0
-        ? []
-        : (
-            await JobChargeModel.find(
-              { _id: { $in: sourceIds }, addedOnInvoiceKind: { $type: 'string' } },
-              { _id: 1 },
-            ).lean<Array<{ _id: mongoose.Types.ObjectId }>>()
-          ).map((charge) => charge._id.toHexString()),
-    );
-
     return {
       ...toListItem(row),
       lines: lines.map((line): InvoiceLine => ({
@@ -424,7 +411,12 @@ export const invoiceRepository = {
         unitRate: fromDecimal128(line.unitRate),
         amount: fromDecimal128(line.amount),
         raisedBy: line.raisedBy ?? null,
-        removable: line.sourceChargeId ? handAdded.has(line.sourceChargeId.toHexString()) : false,
+        /*
+         * Which lines may come off is the job card's rule (Matthew, 1 Dec),
+         * which needs the job, the price list and the brands — so the service
+         * decides it, for the office only. See `withRemovableLines`.
+         */
+        removable: false,
       })),
       // Not sent: with neither the customer nor Xero (16 Nov). The service hides it from customers.
       editable: UNSENT_STATUSES.includes(row.status) && !row.xeroInvoiceId,
@@ -498,6 +490,24 @@ export const invoiceRepository = {
   },
 
   /** One line of one invoice, with the charge it was billed from (16 Nov). */
+  /**
+   * The job charge behind each of an invoice's lines, by line id — null for a
+   * line typed in by hand. What the invoice page's bin is decided from (1 Dec).
+   */
+  async lineCharges(invoiceId: string): Promise<Map<string, string | null>> {
+    if (!mongoose.isValidObjectId(invoiceId)) return new Map();
+    const lines = await InvoiceLineModel.find(
+      { invoiceId: new mongoose.Types.ObjectId(invoiceId) },
+      { sourceChargeId: 1 },
+    ).lean<Array<{ _id: mongoose.Types.ObjectId; sourceChargeId?: mongoose.Types.ObjectId | null }>>();
+    return new Map(
+      lines.map((line) => [
+        line._id.toHexString(),
+        line.sourceChargeId ? line.sourceChargeId.toHexString() : null,
+      ]),
+    );
+  },
+
   async findLine(
     invoiceId: string,
     lineId: string,

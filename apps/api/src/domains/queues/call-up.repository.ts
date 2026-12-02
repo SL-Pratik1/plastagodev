@@ -67,6 +67,17 @@ function toCallUp(row: RawCallUp): CallUp {
   };
 }
 
+/** A call-up email's stored file — see `storedOriginalsForJob`. */
+export interface StoredCallUpOriginal {
+  /** The call-up's id. */
+  id: string;
+  storageKey: string;
+  /** The file's name as it arrived. */
+  attachmentName: string | null;
+  poNumber: string;
+  receivedAt: Date;
+}
+
 /** The order a call-up refers to, with just enough to book a job from it. */
 export interface MatchedOrder {
   id: string;
@@ -121,6 +132,9 @@ export const callUpRepository = {
     note: string;
     externalId: string | null;
     raisedBy: string | null;
+    /** The email's own file and its name (Matthew, 1 Dec). Null when raised by hand. */
+    storageKey?: string | null;
+    attachmentName?: string | null;
   }): Promise<{ id: string; alreadySeen: boolean }> {
     if (input.externalId) {
       const existing = await CallUpModel.findOne({ externalId: input.externalId }).lean<{
@@ -153,9 +167,52 @@ export const callUpRepository = {
        */
       ...(input.externalId ? { externalId: input.externalId } : {}),
       raisedBy: input.raisedBy,
+      storageKey: input.storageKey ?? null,
+      attachmentName: input.attachmentName ?? null,
     });
 
     return { id: created._id.toHexString(), alreadySeen: false };
+  },
+
+  /** Whether this email is already on file — so its file is not copied twice. */
+  async hasEmail(externalId: string): Promise<boolean> {
+    return (await CallUpModel.exists({ externalId })) !== null;
+  },
+
+  /**
+   * The emailed files of every call-up that booked or changed this job, oldest
+   * first — for its Documents tab (Matthew, 1 Dec). A call-up raised by hand,
+   * or received before files were kept, has none and is left out.
+   *
+   * ⚠️ `storageKey` must stay a declared path on the model: with `strictQuery`
+   * on, Mongoose drops an unknown filter key without a word, and this would
+   * return every call-up of the job, file or not.
+   */
+  async storedOriginalsForJob(jobId: string): Promise<StoredCallUpOriginal[]> {
+    if (!mongoose.isValidObjectId(jobId)) return [];
+
+    const rows = await CallUpModel.find(
+      { jobId: new mongoose.Types.ObjectId(jobId), storageKey: { $type: 'string' } },
+      { storageKey: 1, attachmentName: 1, poNumber: 1, receivedAt: 1 },
+    )
+      .sort({ receivedAt: 1 })
+      .lean<
+        Array<{
+          _id: mongoose.Types.ObjectId;
+          storageKey: string;
+          attachmentName?: string | null;
+          poNumber: string;
+          receivedAt: Date;
+        }>
+      >();
+
+    return rows.map((row) => ({
+      id: row._id.toHexString(),
+      storageKey: row.storageKey,
+      attachmentName: row.attachmentName ?? null,
+      poNumber: row.poNumber,
+      receivedAt: row.receivedAt,
+    }));
   },
 
   /** Stamps the outcome onto a row once the service has acted. */

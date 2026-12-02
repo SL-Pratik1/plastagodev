@@ -38,6 +38,13 @@ import {
   setInvoiceStatus,
   weightFactsFor,
 } from '../jobs/job.repository.js';
+// The job card's charge rule and removal (1 Dec) — never `job.service`, which imports this file.
+import {
+  chargeUnderChange,
+  chargesUnderRule,
+  removeJobCharge,
+  type ChargeBilling,
+} from '../jobs/charge-change.service.js';
 import { REQUIRED_PHOTOS } from '../jobs/photo-protocol.js';
 import { pricingService } from '../settings/pricing.service.js';
 import { settingsRepository } from '../settings/settings.repository.js';
@@ -218,13 +225,15 @@ export const invoiceService = {
       };
     }
 
-    const [emails, changes, weightBilling] = await Promise.all([
+    const [emails, changes, weightBilling, lines] = await Promise.all([
       notificationRepository.sendsForInvoice(invoice.id, INVOICE_EMAIL_EVENT),
       invoiceRepository.changesFor(invoice.id),
       weightBillingOn(invoice),
+      withRemovableLines(invoice),
     ]);
     return {
       ...invoice,
+      lines,
       changes,
       weightBilling,
       emails: emails.map((email) => ({
@@ -409,10 +418,23 @@ export const invoiceService = {
   },
 
   /**
-   * Take a hand-added charge off an UNSENT invoice again (16 Nov) — and off the
-   * job. Only those: any other line came from the job, and removing it would
-   * leave its charge looking unbilled, to be billed a second time. Those are
-   * re-priced instead.
+   * Take a charge off an UNSENT invoice — and off its job. Matthew, 1 Dec:
+   * *"I can't delete charges… Add, edit, delete charges manually if required
+   * would be one of the things… Probably just needs a little bin icon next to
+   * it."* Until then only a charge added here by hand (16 Nov) could come off.
+   *
+   * ── The job card's rule, and the job card's removal ───────────────────────
+   * What may come off is `chargeChangeRule`'s answer, read exactly as the job
+   * card reads it — so the bin shows on the same charges on both pages, and
+   * this refuses what the job card would, in its words. A charge added here by
+   * hand comes off as it always has; any other is taken off the job card's way
+   * (`removeJobCharge`): guarded against a change made meanwhile, the invoice
+   * rebuilt without it, the charge put back if that fails, and the reason on
+   * the invoice's trail and the job's timeline.
+   *
+   * It is always the CHARGE that goes, never the line alone: a line dropped
+   * with its charge still on the job looks unbilled, and is billed again.
+   * A line typed in by hand has no charge behind it — its price is changed.
    */
   async removeLine(
     invoiceId: string,
@@ -424,10 +446,31 @@ export const invoiceService = {
     const invoice = await editableInvoice(invoiceId, caller);
     const line = await invoiceRepository.findLine(invoiceId, lineId);
     if (!line) throw AppError.notFound('That line is not on this invoice — reload and try again');
-    if (!line.sourceChargeId || !(await jobRepository.isAddedOnInvoice(line.sourceChargeId))) {
+    if (!line.sourceChargeId || !invoice.jobId) {
       throw AppError.conflict(
-        'Only a charge added on this invoice can be taken off. Change this line’s price instead.',
+        'This line was typed in, not built from a charge on the job, so it can’t be taken off. Change its price instead.',
       );
+    }
+
+    const under = await chargeUnderChange(invoice.jobId, line.sourceChargeId);
+    if (under.charge.addedOnInvoiceKind === null) {
+      /*
+       * The line as this invoice holds it is the job card's "as seen": a charge
+       * that no longer matches its line (changed meanwhile) is refused, never
+       * taken off unseen.
+       */
+      await removeJobCharge(
+        under,
+        { reason: input.reason, was: { quantity: line.quantity, amount: line.amount } },
+        caller,
+        billCharges,
+        'invoice page',
+      );
+      return this.get(invoiceId, caller);
+    }
+
+    if (!under.rule.remove) {
+      throw AppError.conflict(under.rule.note ?? 'This charge can’t be taken off here');
     }
     if (invoice.lines.length <= 1) {
       throw AppError.conflict('An invoice needs at least one line');
@@ -441,7 +484,7 @@ export const invoiceService = {
     } catch (error) {
       // Put it back exactly as it was.
       await jobRepository.addOfficeCharge({
-        jobId: invoice.jobId ?? '',
+        jobId: invoice.jobId,
         code: removed.code,
         description: line.description,
         quantity: line.quantity,
@@ -1784,6 +1827,55 @@ async function editableInvoice(id: string, caller: Caller): Promise<Invoice> {
     );
   }
   return invoice;
+}
+
+/**
+ * Billing, as the job card's removal asks for it (`ChargeBilling`) — this
+ * domain's own, handed over so the jobs domain never has to import it back.
+ */
+const billCharges: ChargeBilling = (jobIds) => invoiceService.billApprovedCharges(jobIds);
+
+/**
+ * The invoice's lines, each saying whether the office may take it off — the
+ * bin (Matthew, 1 Dec). Exactly the charges the job card would let them remove:
+ * the same rule, read the same way (`chargesUnderRule`), so the two pages never
+ * disagree. Not a rate-card line (its m², kg or count changes it), not the
+ * only line, not on a typed-in invoice, and never once it has been sent. A
+ * line typed in by hand has no charge behind it, so no bin.
+ *
+ * Never throws: a rule that could not be read costs the bin, not the page the
+ * office approves and sends from — and the removal reads the rule again itself.
+ */
+async function withRemovableLines(invoice: Invoice): Promise<Invoice['lines']> {
+  const none = invoice.lines.map((line) => ({ ...line, removable: false }));
+  if (!invoice.editable || !invoice.jobId) return none;
+
+  try {
+    const sources = await invoiceRepository.lineCharges(invoice.id);
+    const chargeIds = [
+      ...new Set([...sources.values()].flatMap((id) => (id === null ? [] : [id]))),
+    ];
+    if (chargeIds.length === 0) return none;
+
+    const job = await jobRepository.findSummary(invoice.jobId, {
+      accountId: null,
+      bookedByUserId: null,
+      driverId: null,
+    });
+    if (!job) return none;
+
+    const rules = await chargesUnderRule(job, chargeIds);
+    return invoice.lines.map((line) => {
+      const chargeId = sources.get(line.id) ?? null;
+      return {
+        ...line,
+        removable: chargeId !== null && (rules.get(chargeId)?.rule.remove ?? false),
+      };
+    });
+  } catch (error) {
+    log.warn({ err: error, invoiceId: invoice.id }, 'could not tell which invoice lines may come off');
+    return none;
+  }
 }
 
 /**

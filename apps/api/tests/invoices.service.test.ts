@@ -7,7 +7,7 @@ import {
   recordingProviders,
   sentMessages,
 } from './helpers/fake-outbound.js';
-import { createFakeInvoiceRepository } from './helpers/fake-invoices.js';
+import { createFakeInvoiceRepository, type StoredInvoice } from './helpers/fake-invoices.js';
 import { createFakeSettingsRepository } from './helpers/fake-settings.js';
 import { BRAND, createFakeBrandRepository } from './helpers/fake-brands.js';
 
@@ -115,6 +115,29 @@ let charges: Array<{
   addedOnInvoiceKind?: 'base' | 'additional-charges' | null;
 }> = [];
 
+/** A charge as the job card's rule reads it (1 Dec): a driver's here is an approved one. */
+function chargeForRule(charge: (typeof charges)[number]) {
+  return {
+    ...charge,
+    approvalState: charge.source === 'driver' ? ('approved' as const) : ('not-required' as const),
+    addedOnInvoiceKind: charge.addedOnInvoiceKind ?? null,
+  };
+}
+
+/** An invoice as the job card's rule reads it — see `ChargeInvoice`. */
+function chargeInvoiceOf(invoice: StoredInvoice) {
+  return {
+    invoiceId: invoice.id,
+    invoiceNumber: invoice.invoiceNumber,
+    brandId: invoice.brandId,
+    status: invoice.status,
+    sentAt: invoice.sentAt === null ? null : new Date(invoice.sentAt),
+    inXero: invoice.xeroState !== 'not-synced',
+    lineCount: invoice.lines.length,
+    typedLineCount: invoice.lines.filter((line) => line.sourceChargeId === null).length,
+  };
+}
+
 /** Lines written to the job's timeline (16 Nov). */
 let jobEvents: Array<{ label: string; detail?: string | null }> = [];
 
@@ -207,8 +230,6 @@ vi.mock('../src/domains/jobs/job.repository.js', () => ({
       });
       return Promise.resolve(id);
     },
-    isAddedOnInvoice: (id: string) =>
-      Promise.resolve(Boolean(charges.find((charge) => charge.id === id)?.addedOnInvoiceKind)),
     deleteAddedOnInvoice: (id: string) => {
       const charge = charges.find((candidate) => candidate.id === id);
       if (!charge?.addedOnInvoiceKind) return Promise.resolve(null);
@@ -219,6 +240,48 @@ vi.mock('../src/domains/jobs/job.repository.js', () => ({
       jobEvents.push(event);
       return Promise.resolve();
     },
+    /*
+     * What the job card's charge rule reads (1 Dec) — the invoice page's bin is
+     * that rule's answer. The rule itself is real; it reads the fakes above.
+     */
+    findSummary: () =>
+      Promise.resolve({
+        id: JOB.id,
+        jobNumber: JOB.jobNumber,
+        status: JOB.status,
+        driverId: null,
+        totalExGst: '351.75',
+        accountId: JOB.accountId,
+        accountName: ACCOUNT.name,
+        siteName: 'Lot 214 Allambie Circuit',
+        bookedByUserId: null,
+      }),
+    chargesOfJob: () => Promise.resolve(charges.map(chargeForRule)),
+    findChargeOnJob: (_jobId: string, id: string) => {
+      const charge = charges.find((candidate) => candidate.id === id);
+      return Promise.resolve(charge ? chargeForRule(charge) : null);
+    },
+    invoicesForCharges: (ids: readonly string[]) =>
+      Promise.resolve(
+        new Map(
+          invoices.all.flatMap((invoice) =>
+            invoice.lines.flatMap((line) =>
+              line.sourceChargeId && ids.includes(line.sourceChargeId)
+                ? [[line.sourceChargeId, chargeInvoiceOf(invoice)] as const]
+                : [],
+            ),
+          ),
+        ),
+      ),
+    typedInvoicesForJob: (jobId: string) =>
+      Promise.resolve(
+        invoices.all
+          .filter(
+            (invoice) =>
+              invoice.jobId === jobId && invoice.lines.some((line) => line.sourceChargeId === null),
+          )
+          .map(chargeInvoiceOf),
+      ),
   },
   billableCharges: () =>
     billingFails
@@ -1678,7 +1741,7 @@ describe('changing an unsent invoice (Matt, 16 Nov)', () => {
     });
   });
 
-  it('takes a hand-added charge off again — and only that kind', async () => {
+  it('takes a hand-added charge off again — but never a rate-card line', async () => {
     const id = await draft();
     const added = await invoiceService.addCharge(
       id,
@@ -1686,10 +1749,15 @@ describe('changing an unsent invoice (Matt, 16 Nov)', () => {
       OFFICE,
     );
     const addedLine = String(added.lines.length - 1);
+    // The bin is the job card's rule (Matthew, 1 Dec): the service fee and the m² change with the job.
+    expect(added.lines.map((line) => line.removable)).toEqual([false, false, true]);
 
     await expect(
       invoiceService.removeLine(id, '0', { reason: 'Trying the service fee' }, OFFICE),
-    ).rejects.toMatchObject({ status: 409 });
+    ).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining('Comes with the job’s rate card') as unknown,
+    });
 
     const after = await invoiceService.removeLine(
       id,
