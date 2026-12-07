@@ -210,7 +210,8 @@ export function PortalJobsPage() {
         <span className="block">
           {/* A hook bin is counted, not measured (6 Nov). */}
           <span className="block">{formatLoad(row)}</span>
-          {capturesWeight && row.recoveredWeightKg !== null && (
+          {/* The server sends kg only where this customer is shown it (7 Dec) — a per-kg job always. */}
+          {row.recoveredWeightKg !== null && (
             <span className="block text-xs text-muted-foreground">
               {formatWeight(row.recoveredWeightKg)} recovered
             </span>

@@ -1,10 +1,12 @@
 import type { Invoice } from '@plastago/shared';
 import { AppError } from '../../lib/app-error.js';
+import { todayInSydney } from '../../lib/business-day.js';
 import { logger } from '../../lib/logger.js';
 import { renderInvoicePdf } from '../../integrations/invoice-pdf.js';
 import { buildKey, getStorage } from '../../integrations/storage.js';
 import { accountRepository } from '../accounts/account.repository.js';
 import { brandRepository, type BrandLetterhead } from '../brands/brand.repository.js';
+import { customerSeesWeight } from '../driver/weight-readings.js';
 import { jobRepository } from '../jobs/job.repository.js';
 import { photoLinkService } from '../photo-links/photo-link.service.js';
 import { settingsRepository } from '../settings/settings.repository.js';
@@ -101,7 +103,7 @@ export const invoiceRenderService = {
 
     const [branding, jobContext, photoLink, driverLines] = await Promise.all([
       brandingIn(context, invoice.brandId),
-      loadJobContext(invoice.jobId),
+      loadJobContext(invoice.jobId, account?.captureMode ?? null),
       loadPhotoLink(invoice),
       invoiceRepository.driverRaisedLineIds(invoice.id),
     ]);
@@ -243,8 +245,14 @@ async function loadLogo(key: string): Promise<Uint8Array | null> {
   }
 }
 
-/** M7.5 — what the `detailed` layout prints about the collection. */
-async function loadJobContext(jobId: string | null) {
+/**
+ * M7.5 — what the `detailed` layout prints about the collection.
+ *
+ * `captureMode` is the customer's: their kg is printed only where they are
+ * shown it (7 Dec) — see `customerSeesWeight`. An account that could not be
+ * read shows it only on a per-kg job.
+ */
+async function loadJobContext(jobId: string | null, captureMode: string | null) {
   if (jobId === null) return null;
 
   const job = await jobRepository.findById(jobId, {
@@ -258,9 +266,15 @@ async function loadJobContext(jobId: string | null) {
     siteName: job.siteName,
     addressLine: job.addressLine,
     suburb: job.suburb,
-    collectedOn: job.completedAt === null ? null : job.completedAt.slice(0, 10),
+    /*
+     * The SYDNEY day it was collected (7 Dec, found in QA). Slicing the UTC
+     * timestamp printed the day before for any pickup before 11am — the
+     * certificate and the photo page said 27 Nov while the invoice said 26.
+     */
+    collectedOn: job.completedAt === null ? null : todayInSydney(new Date(job.completedAt)),
     recoveredWeightKg: job.recoveredWeightKg,
     expectedAreaM2: job.expectedAreaM2,
+    weightShown: customerSeesWeight(captureMode, job.weightPriced),
   };
 }
 

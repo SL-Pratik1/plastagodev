@@ -58,6 +58,7 @@ import { AtRiskBadge, JobStatusBadge, UrgentBadge } from '@/components/domain-ba
 import { PageHeader } from '@/components/page-header';
 import { EvidenceGrid } from '@/components/queues/evidence-grid';
 import { useAuth } from '@/features/auth/auth-context';
+import { feePhrase } from '@/features/booking-confirmations/fee-wording';
 import { AddToRunDialog } from '@/features/dispatch/components/add-to-run-dialog';
 import { AddChargeDialog } from '@/features/jobs/components/add-charge-dialog';
 import {
@@ -118,6 +119,19 @@ type TabKey = (typeof TABS)[number];
 const TERMINAL = ['completed', 'admin-complete', 'cancelled', 'futile'] as const;
 
 /**
+ * The timeline entries that put the "Out of area" bar on a job (7 Dec).
+ *
+ * "Out of area" is written when a booking outside every zone has its charge
+ * worked out by road; "Suburb added automatically" when the job's suburb was
+ * not on the list and was added as it was booked. Matched by label because the
+ * timeline is where the API records both — there is no flag on the job.
+ */
+const OUT_OF_AREA_EVENT_LABELS: ReadonlySet<string> = new Set([
+  'Out of area',
+  'Suburb added automatically',
+]);
+
+/**
  * One job (M2.3).
  *
  * The full record: all parties, the site, the timeline of status changes with
@@ -127,8 +141,10 @@ const TERMINAL = ['completed', 'admin-complete', 'cancelled', 'futile'] as const
  * ── Two things the tabs are careful about ──────────────────────────────────
  *  • **m² and kg are shown as different quantities**, never as two units of one
  *    thing. m² is the board installed and what gets priced; kg is the waste
- *    actually recovered. Accounts configured m²-only show no weight at all
- *    rather than a zero, because a zero reads as "we collected nothing".
+ *    actually recovered. The office always sees the weight a driver recorded
+ *    (since 7 Dec every bagged job is weighed); a job with none shows no weight
+ *    at all rather than a zero, because a zero reads as "we collected nothing".
+ *    Whether the CUSTOMER sees it is decided on the server.
  *  • **Charges carry their provenance.** A driver-raised charge shows who raised
  *    it and how many photos back it, because that is what turns a disputed $90
  *    into a paid $90.
@@ -289,6 +305,31 @@ export function AdminJobDetailPage() {
   const futileDecided = job.events.some((event) =>
     (Object.values(FUTILE_DECIDED_EVENT_LABELS) as readonly string[]).includes(event.label),
   );
+  /*
+   * The futile alert quotes THIS job's fee (7 Dec) — its own `futile-pickup`
+   * charge, which its customer's card priced — not a "$120" typed into the
+   * copy. No such charge (or a seat not shown money): no amount.
+   */
+  const futileCharge = job.charges.find(
+    (charge) => charge.code === 'futile-pickup' && charge.approvalState !== 'rejected',
+  );
+  const futileFee = seesPricing ? (futileCharge?.amount ?? null) : null;
+  /*
+   * The out-of-area bar (7 Dec): the booking was outside every zone, so an
+   * out-of-area charge was worked out by road — or its suburb was not on the
+   * list and was added on the spot. Either is worth a look before the job is
+   * invoiced. Read off the timeline, newest first, two lines at most.
+   */
+  const outOfAreaNotes = job.events
+    .filter((event) => OUT_OF_AREA_EVENT_LABELS.has(event.label))
+    // `filter` made a copy, so sorting it leaves `job.events` alone.
+    .sort((a, b) => b.at.localeCompare(a.at))
+    .map((event) => ({ id: event.id, detail: event.detail?.trim() ?? '' }))
+    .filter((note) => note.detail !== '')
+    .slice(0, 2);
+  const outOfArea = job.events.some((event) => OUT_OF_AREA_EVENT_LABELS.has(event.label));
+  // Km were charged — or only the suburb was added (inside a zone: no charge).
+  const chargedOutOfArea = job.events.some((event) => event.label === 'Out of area');
 
   /*
    * Finished work that has not been billed yet, in front of somebody allowed to
@@ -521,6 +562,38 @@ export function AdminJobDetailPage() {
         }
       />
 
+      {/*
+        7 Dec QA: a role that may not see money (the allocator) gets a plain
+        line — the details name the amount and point at Settings, which they
+        cannot open. A suburb added INSIDE a zone carries no charge, so its bar
+        is titled for what happened, not "Out of area".
+      */}
+      {outOfArea && (
+        <Alert
+          variant="warning"
+          title={chargedOutOfArea ? 'Out of area' : 'Suburb added automatically'}
+        >
+          {seesPricing ? (
+            <>
+              {outOfAreaNotes.map((note) => (
+                <span key={note.id} className="block">
+                  {note.detail}
+                </span>
+              ))}
+              {chargedOutOfArea && (
+                <span className="block">Check the out-of-area charge on this job.</span>
+              )}
+            </>
+          ) : (
+            <span className="block">
+              {chargedOutOfArea
+                ? 'This pickup is outside our usual area — the office checks its out-of-area charge.'
+                : 'This suburb was added from a booking — the office checks its zone.'}
+            </span>
+          )}
+        </Alert>
+      )}
+
       {waitingForArea && (
         <Alert variant="warning" title="No m² on this job">
           {job.accountName} is charged per m², so this job can't be invoiced until its m² is set
@@ -576,9 +649,10 @@ export function AdminJobDetailPage() {
       {job.status === 'futile' && (
         <Alert variant="destructive" title="Futile pickup">
           The driver attended and could not collect
-          {job.exceptionReason ? ` — ${reasonLabel(driverLists, job.exceptionReason)}` : ''}. A $120
-          futile fee applies whether the job is rescheduled or cancelled, and the driver’s photos
-          and the GPS on the timeline are what make that stand up.
+          {job.exceptionReason ? ` — ${reasonLabel(driverLists, job.exceptionReason)}` : ''}.{' '}
+          {feePhrase('A', futileFee, 'futile fee')} applies whether the job is rescheduled or
+          cancelled, and the driver’s photos and the GPS on the timeline are what make that stand
+          up.
           {/*
             Where the decision actually lives. This job is terminal — rebooking
             creates a NEW one, which only the review can do — so sending people

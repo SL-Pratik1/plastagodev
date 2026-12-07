@@ -104,6 +104,24 @@ export function usePortalQuote(draft: PortalBookingDraft | null, enabled: boolea
   });
 }
 
+/**
+ * Whether this suburb + street will carry the out-of-area charge (7 Dec) —
+ * asked of the server, which answers with the same rule the booking charges
+ * by, so the plain note on the form cannot disagree with the job. No figure,
+ * so it is asked for every portal login, a site supervisor included.
+ */
+export function usePortalOutOfArea(placeId: string, address: string) {
+  const { portal } = useServices();
+  return useQuery({
+    queryKey: queryKeys.portal.outOfArea(placeId, address),
+    queryFn: () => portal.outOfArea(placeId, address),
+    enabled: placeId !== '',
+    staleTime: 5 * 60_000,
+    // A courtesy note, never a gate: a failure simply shows no note.
+    retry: false,
+  });
+}
+
 export function usePortalBook() {
   const { portal } = useServices();
   return usePortalJobMutation((draft: PortalBookingDraft) => portal.book(draft));

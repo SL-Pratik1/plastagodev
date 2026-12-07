@@ -158,6 +158,8 @@ function JobScreen({ job }: { job: DriverJob }) {
   const finished = ['completed', 'admin-complete'].includes(job.status);
   const failed = job.status === 'futile' || job.status === 'cancelled';
 
+  // One item per unmet rule: a single slot, or a group read as one —
+  // "site closed or cars on site" — so either photo unblocks Complete (7 Dec).
   const missingPhotos = missingRequiredPhotos(job.photos, job.requiredPhotos);
   // What the Photos screen lists — not the exception reports' own evidence.
   const checklistPhotoCount = jobPhotos(job.photos).length;
@@ -512,7 +514,7 @@ function JobScreen({ job }: { job: DriverJob }) {
                 hint={
                   missingPhotos.length === 0
                     ? `${String(checklistPhotoCount)} taken — all required shots done`
-                    : `${String(missingPhotos.length)} still needed: ${missingPhotos.map((slot) => slot.label.toLowerCase()).join(', ')}`
+                    : `${String(missingPhotos.length)} still needed: ${missingPhotos.map((rule) => rule.label.toLowerCase()).join(', ')}`
                 }
                 icon={CameraIcon}
                 tone={missingPhotos.length === 0 ? 'neutral' : 'warning'}
@@ -523,12 +525,12 @@ function JobScreen({ job }: { job: DriverJob }) {
                 label={needsWeights ? 'Enter what you collected' : 'Weights recorded'}
                 hint={
                   needsWeights
-                    ? job.capturesWeight
-                      ? 'Bags, and the crane scale if it is bagged'
-                      : 'Bags — this customer does not record weight'
+                    ? 'Bags, and a crane-scale weight for each bag if it is bagged'
                     : job.craneScaleKg !== null
                       ? `${String(job.collectedBagCount ?? job.bagCount)} bags · ${String(job.craneScaleKg)} kg weighed`
-                      : `${String(job.collectedBagCount ?? job.bagCount)} bags · hand load, weight worked out at tip-off`
+                      : job.loadType === 'bagged'
+                        ? `${String(job.collectedBagCount ?? job.bagCount)} bags · not weighed`
+                        : `${String(job.collectedBagCount ?? job.bagCount)} bags · hand load, weight worked out at tip-off`
                 }
                 icon={ScaleIcon}
                 tone={needsWeights ? 'warning' : 'neutral'}

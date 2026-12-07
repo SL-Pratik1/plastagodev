@@ -149,10 +149,18 @@ export interface DriverStopRow extends Omit<
   setPriceItem: boolean;
   itemQuantity: number;
   /**
-   * Whether the driver is asked for kilograms: where the account records weight
-   * (M2.3), and on any job charged per kg (27 Nov), whose kg is what it bills.
+   * Whether the driver is asked for kilograms — on every job since 7 Dec. Matt:
+   * *"Bag weights should be recorded on all jobs for our own data."* Kept, and
+   * always true, because phones already in the field read it.
    */
   capturesWeight: boolean;
+  /**
+   * The account's own setting (`captureMode` 'area-and-weight'). It no longer
+   * decides what the driver is asked, but it still decides what the server
+   * insists on: where weight was always required, an empty list is still
+   * refused — see `resolveWeights`. Internal; never sent to the phone.
+   */
+  accountRecordsWeight: boolean;
   /** Priced per kg (27 Nov) — a bagged one must have every bag weighed. */
   chargedPerKg: boolean;
   loadType: LoadType;
@@ -1323,10 +1331,9 @@ export const driverRepository = {
 /**
  * Joins the per-account facts a stop needs.
  *
- * `capturesWeight` comes from the account (M2.3): an m²-only account must never
- * prompt a driver for kilograms. Fetched for the whole page in ONE query rather
- * than one per stop — the N+1 that turns a seven-stop run into fifteen round
- * trips on a phone with two bars.
+ * `accountRecordsWeight` comes from the account (M2.3). Fetched for the whole
+ * page in ONE query rather than one per stop — the N+1 that turns a seven-stop
+ * run into fifteen round trips on a phone with two bars.
  */
 async function decorate(jobs: RawJobForDriver[]): Promise<DriverStopRow[]> {
   if (jobs.length === 0) return [];
@@ -1374,13 +1381,12 @@ async function decorate(jobs: RawJobForDriver[]): Promise<DriverStopRow[]> {
     // A job written before 6 Nov that boot has not reached yet held one of it.
     itemQuantity: job.itemQuantity ?? 1,
     /*
-     * The account's setting, OR the job is charged per kg (27 Nov). Per kg is
-     * the rate card's choice, not the account's, so an m²-only account can
-     * still book one — and its kg is what the customer is billed.
+     * Every job (7 Dec) — the bags are weighed for our own data whether or not
+     * the customer is shown it (`customerSeesWeight`). Before, only where the
+     * account recorded weight or the job was charged per kg.
      */
-    capturesWeight:
-      captureByAccount.get(job.accountId.toHexString()) === 'area-and-weight' ||
-      isChargedPerKg(job),
+    capturesWeight: true,
+    accountRecordsWeight: captureByAccount.get(job.accountId.toHexString()) === 'area-and-weight',
     chargedPerKg: isChargedPerKg(job),
     /*
      * The driver's own answer wins, falling back to the booking's guess only

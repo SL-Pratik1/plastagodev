@@ -2,6 +2,7 @@ import type { DriverPhoto, RequiredPhoto } from '@plastago/shared';
 import { Badge, Button, cn } from '@plastago/ui';
 import { CameraIcon, CheckIcon, CloudUploadIcon, ImageIcon, XIcon } from 'lucide-react';
 import { useState } from 'react';
+import { missingRequiredPhotos, photoChecklist } from '@/components/driver/photo-rules';
 import { useStaleUrlRefresh } from '@/lib/use-stale-url-refresh';
 import { TIMEZONE_LABEL } from '@/lib/format';
 
@@ -11,9 +12,15 @@ import { TIMEZONE_LABEL } from '@/lib/format';
  * ── Prompts, not just a camera button ─────────────────────────────────────
  * Matt asked for *"a prompt of what's in the photos that are required, and a
  * space to put in any others"*, and the reason is commercial: the standard set —
- * front of site, pile before, pile after, site closed, and cars on site if it
- * could not be closed — is the evidence that defends their charges. A driver who
- * takes ten photos of the wrong things has taken none.
+ * front of site, pile before, pile after, then site closed or (if it could not
+ * be closed) cars on site — is the evidence that defends their charges. A driver
+ * who takes ten photos of the wrong things has taken none.
+ *
+ * ── "One of these", drawn as a choice (7 Dec) ─────────────────────────────
+ * Site closed and Cars on site are one-or-the-other, never both. They sit in
+ * one box with "or" between them, and once either is taken the other reads
+ * "not needed" — a second empty slot drawn like the rest would look like a
+ * missing shot, and the driver would take a meaningless photo to clear it.
  *
  * ── Upload state is per photo, not per job ────────────────────────────────
  * A driver can be halfway through a run with four photos synced and six queued.
@@ -147,6 +154,90 @@ export function PhotoThumb({
   );
 }
 
+/**
+ * One slot on the checklist: what to shoot, what has been shot, and the camera
+ * button. The frame around it belongs to the caller — a slot of its own draws
+ * one, a slot inside a "one of these" group shares the group's.
+ */
+function ChecklistRow({
+  slot,
+  taken,
+  done,
+  tag,
+  emphasise,
+  busy,
+  onCapture,
+  onRemove,
+  onStale,
+}: {
+  slot: RequiredPhoto;
+  taken: readonly DriverPhoto[];
+  done: boolean;
+  /** A quiet note beside the label — "only if needed", "not needed". */
+  tag: string | null;
+  /** A filled Take button: this slot still stands between the driver and Complete. */
+  emphasise: boolean;
+  busy: boolean;
+  onCapture: (slot: string | null, caption: string) => void;
+  onRemove: (photoId: string) => void;
+  onStale: (() => void) | undefined;
+}) {
+  return (
+    <div className="flex items-start gap-3">
+      <span
+        aria-hidden
+        className={cn(
+          'mt-0.5 grid size-6 shrink-0 place-items-center rounded-full',
+          done ? 'bg-success text-success-foreground' : 'bg-muted text-muted-foreground',
+        )}
+      >
+        {done ? <CheckIcon className="size-3.5" /> : <ImageIcon className="size-3.5" />}
+      </span>
+
+      <div className="min-w-0 flex-1">
+        <p className="text-sm leading-tight font-medium">
+          {slot.label}
+          {tag !== null && (
+            <span className="ml-1.5 text-xs font-normal text-muted-foreground">{tag}</span>
+          )}
+        </p>
+        <p className="mt-0.5 text-xs leading-snug text-muted-foreground">{slot.hint}</p>
+
+        {taken.length > 0 && (
+          <ul className="mt-2 flex flex-wrap gap-2">
+            {taken.map((photo) => (
+              <li key={photo.id}>
+                <PhotoThumb
+                  key={photo.url ?? photo.id}
+                  photo={photo}
+                  label={slot.label}
+                  onRemove={() => {
+                    onRemove(photo.id);
+                  }}
+                  onStale={onStale}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <Button
+        size="sm"
+        variant={emphasise ? 'default' : 'outline'}
+        className="min-h-11 shrink-0"
+        disabled={busy}
+        onClick={() => {
+          onCapture(slot.key, slot.label);
+        }}
+      >
+        <CameraIcon aria-hidden />
+        {done ? 'Another' : 'Take'}
+      </Button>
+    </div>
+  );
+}
+
 export interface PhotoGridProps {
   photos: readonly DriverPhoto[];
   required: readonly RequiredPhoto[];
@@ -173,76 +264,81 @@ export function PhotoGrid({
   const extras = photos.filter((photo) => photo.slot === null);
   // At most one refresh a minute, however many tiles fail — see the hook.
   const requestFreshUrls = useStaleUrlRefresh(onStale);
+  // The same rules that block Complete and hold the invoice — never re-derived here.
+  const unmet = missingRequiredPhotos(photos, required);
+
+  const row = (slot: RequiredPhoto, tag: string | null, emphasise: boolean) => {
+    const taken = photos.filter((photo) => photo.slot === slot.key);
+    return (
+      <ChecklistRow
+        slot={slot}
+        taken={taken}
+        // Only a photo that reached storage ticks the slot.
+        done={taken.some((photo) => photo.uploaded)}
+        tag={tag}
+        emphasise={emphasise}
+        busy={disabled || busySlot === slot.key}
+        onCapture={onCapture}
+        onRemove={onRemove}
+        onStale={requestFreshUrls}
+      />
+    );
+  };
 
   return (
     <div className="space-y-4">
       <ul className="space-y-2">
-        {required.map((slot) => {
-          const taken = photos.filter((photo) => photo.slot === slot.key);
-          // Only a photo that reached storage ticks the slot.
-          const done = taken.some((photo) => photo.uploaded);
+        {photoChecklist(required).map((entry) => {
+          if (entry.kind === 'slot') {
+            const { slot } = entry;
+            const done = photos.some((photo) => photo.uploaded && photo.slot === slot.key);
+            return (
+              <li
+                key={slot.key}
+                className={cn(
+                  'rounded-xl border p-3',
+                  done ? 'border-success/40 bg-success/5' : 'border-border',
+                )}
+              >
+                {row(slot, slot.required ? null : 'only if needed', !done)}
+              </li>
+            );
+          }
+
+          // Met as soon as ANY one of its slots has a photo that reached storage.
+          const met = !unmet.some((rule) => rule.kind === 'one-of' && rule.key === entry.group);
+          const count = entry.slots.length === 2 ? 'two' : String(entry.slots.length);
 
           return (
             <li
-              key={slot.key}
+              key={`group:${entry.group}`}
               className={cn(
                 'rounded-xl border p-3',
-                done ? 'border-success/40 bg-success/5' : 'border-border',
+                met ? 'border-success/40 bg-success/5' : 'border-border',
               )}
             >
-              <div className="flex items-start gap-3">
-                <span
-                  aria-hidden
-                  className={cn(
-                    'mt-0.5 grid size-6 shrink-0 place-items-center rounded-full',
-                    done ? 'bg-success text-success-foreground' : 'bg-muted text-muted-foreground',
-                  )}
-                >
-                  {done ? <CheckIcon className="size-3.5" /> : <ImageIcon className="size-3.5" />}
-                </span>
-
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm leading-tight font-medium">
-                    {slot.label}
-                    {!slot.required && (
-                      <span className="ml-1.5 text-xs font-normal text-muted-foreground">
-                        only if needed
-                      </span>
-                    )}
-                  </p>
-                  <p className="mt-0.5 text-xs leading-snug text-muted-foreground">{slot.hint}</p>
-
-                  {taken.length > 0 && (
-                    <ul className="mt-2 flex flex-wrap gap-2">
-                      {taken.map((photo) => (
-                        <li key={photo.id}>
-                          <PhotoThumb
-                            key={photo.url ?? photo.id}
-                            photo={photo}
-                            label={slot.label}
-                            onRemove={() => {
-                              onRemove(photo.id);
-                            }}
-                            onStale={requestFreshUrls}
-                          />
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-
-                <Button
-                  size="sm"
-                  variant={done ? 'outline' : 'default'}
-                  className="min-h-11 shrink-0"
-                  disabled={disabled || busySlot === slot.key}
-                  onClick={() => {
-                    onCapture(slot.key, slot.label);
-                  }}
-                >
-                  <CameraIcon aria-hidden />
-                  {done ? 'Another' : 'Take'}
-                </Button>
+              <p className="mb-2 text-xs font-medium text-muted-foreground">
+                {met ? 'Done: only one of these is needed' : `Take one of these ${count}`}
+              </p>
+              <div className="space-y-2">
+                {entry.slots.map((slot, index) => {
+                  const done = photos.some((photo) => photo.uploaded && photo.slot === slot.key);
+                  // Once the group is met, an empty slot in it is a choice not
+                  // taken — not a missing shot — so it must not look like one.
+                  const spare = met && !done;
+                  return (
+                    <div key={slot.key}>
+                      {index > 0 && (
+                        <p className="mb-2 flex items-center gap-2 text-xs font-medium text-muted-foreground uppercase">
+                          <span aria-hidden className="h-px flex-1 bg-border" />
+                          or
+                          <span aria-hidden className="h-px flex-1 bg-border" />
+                        </p>
+                      )}
+                      {row(slot, spare ? 'not needed' : null, !met)}
+                    </div>
+                  );
+                })}
               </div>
             </li>
           );

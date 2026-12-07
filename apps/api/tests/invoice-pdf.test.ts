@@ -115,6 +115,8 @@ function render(
     branding?: Partial<Letterhead>;
     photoLink?: string | null;
     gbcaBadge?: Uint8Array | null;
+    /** 7 Dec — whether this customer is shown the job's kg. Left out = as the preview. */
+    weightShown?: boolean;
   } = {},
 ) {
   return renderInvoicePdf({
@@ -132,6 +134,7 @@ function render(
       collectedOn: '2026-09-10',
       recoveredWeightKg: 1840,
       expectedAreaM2: 823.41,
+      ...(overrides.weightShown === undefined ? {} : { weightShown: overrides.weightShown }),
     },
   });
 }
@@ -406,6 +409,26 @@ describe('Matt’s layout (2 Nov)', () => {
 
   it('prints wording without {days} exactly as the brand wrote it', async () => {
     expect(textOf(await render())).toContain('Payment due within 7 days of the invoice date.');
+  });
+
+  /*
+   * 7 Dec — every bagged job is weighed now. A "weight shown" template prints
+   * the kg only for a customer who is shown it; one shown square metres only
+   * gets the m² alone, on the same template.
+   */
+  it('prints the kg on a weight template only for a customer shown it', async () => {
+    const detailedWithWeight = { layout: 'detailed' as const, showsWeight: true };
+
+    const shown = textOf(await render({ template: detailedWithWeight, weightShown: true }));
+    const hidden = textOf(await render({ template: detailedWithWeight, weightShown: false }));
+    const noWeightTemplate = textOf(
+      await render({ template: { layout: 'detailed' }, weightShown: true }),
+    );
+
+    expect(shown).toContain('1840 kg recovered');
+    expect(hidden).not.toContain('kg recovered');
+    expect(hidden).toContain('823.41 m²');
+    expect(noWeightTemplate).not.toContain('kg recovered');
   });
 
   it('prints where the job’s photos are, and nothing when the invoice has no job', async () => {

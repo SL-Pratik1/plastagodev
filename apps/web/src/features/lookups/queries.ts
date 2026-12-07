@@ -145,6 +145,14 @@ export function useAddressSuggestions(query: string, session: string, enabled: b
 export function useAddressLookup() {
   const { lookups } = useServices();
   return useMutation({
-    mutationFn: ({ id, session }: { id: string; session: string }) => lookups.address(id, session),
+    mutationFn: ({
+      id,
+      session,
+      forBooking,
+    }: {
+      id: string;
+      session: string;
+      forBooking?: boolean;
+    }) => lookups.address(id, session, forBooking),
   });
 }

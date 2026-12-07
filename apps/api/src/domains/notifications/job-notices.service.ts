@@ -21,6 +21,7 @@ import {
   buildReadinessSms,
 } from '../../integrations/notice-messages.js';
 import { accountRepository } from '../accounts/account.repository.js';
+import { customerSeesWeight } from '../driver/weight-readings.js';
 import { jobRepository } from '../jobs/job.repository.js';
 import { photoLinkService } from '../photo-links/photo-link.service.js';
 import { settingsRepository } from '../settings/settings.repository.js';
@@ -103,7 +104,15 @@ export interface PostedMessage {
 
 /** What a completion summary adds: what was actually taken away. */
 type CompletedJob = NoticeJob &
-  Pick<Job, 'expectedAreaM2' | 'recoveredWeightKg' | 'bagCount' | 'collectedBagCount' | 'photos'>;
+  Pick<
+    Job,
+    | 'expectedAreaM2'
+    | 'recoveredWeightKg'
+    | 'weightPriced'
+    | 'bagCount'
+    | 'collectedBagCount'
+    | 'photos'
+  >;
 
 /**
  * Runs a notice and swallows whatever it throws.
@@ -195,10 +204,19 @@ export const jobNotices = {
       const job = await loadJob(jobId, 'completed');
       if (!job) return;
 
+      /*
+       * The kg only for a customer who is shown it (7 Dec) — every bagged job
+       * is weighed now, m²-only accounts included. See `customerSeesWeight`.
+       * An account that cannot be read shows kg only on a per-kg job.
+       */
+      const account = await accountRepository.findById(job.accountId, { accountId: null });
+
       const context = {
         ...contextFor(job),
         areaM2: job.expectedAreaM2,
-        weightKg: job.recoveredWeightKg,
+        weightKg: customerSeesWeight(account?.captureMode, job.weightPriced)
+          ? job.recoveredWeightKg
+          : null,
         /*
          * What the driver actually took, not what the order allowed for — this
          * email says "Recovered". Falls back to the allowance for a job saved

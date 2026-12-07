@@ -1,4 +1,11 @@
-import { photoPurpose, type DriverPhoto, type RequiredPhoto } from '@plastago/shared';
+import {
+  photoPurpose,
+  slotsInGroup,
+  unmetPhotoRules,
+  type DriverPhoto,
+  type RequiredPhoto,
+  type UnmetPhotoRule,
+} from '@plastago/shared';
 
 /**
  * The photos of the pickup itself — the checklist shots and their extras —
@@ -24,7 +31,18 @@ export function evidencePhotos(
 }
 
 /**
- * Which required photo slots are still empty (M4.5).
+ * The slot keys a photo really fills — only those whose bytes reached storage.
+ *
+ * ⚠️ A photo whose upload failed used to tick its slot and unlock Complete,
+ * with nothing behind the tick.
+ */
+export function filledPhotoSlots(photos: readonly DriverPhoto[]): string[] {
+  return photos.flatMap((photo) => (photo.uploaded && photo.slot !== null ? [photo.slot] : []));
+}
+
+/**
+ * Which photo rules are still unmet (M4.5) — a single required slot, or a
+ * "one of these" group such as Site closed or Cars on site (7 Dec).
  *
  * ── Why this is its own module ────────────────────────────────────────────
  * Two consumers need the same answer — the photo grid draws the checklist from
@@ -32,20 +50,47 @@ export function evidencePhotos(
  * a module that exports components and nothing else. A helper living beside the
  * grid would have quietly disabled HMR for every screen that imports it.
  *
- * ⚠️ Only a photo that reached storage fills a slot. One whose upload failed
- * used to tick it and unlock Complete, with nothing behind the tick.
+ * The rules themselves are `unmetPhotoRules` in `@plastago/shared`, the same
+ * function the API uses to hold a job's invoice back — so the phone can never
+ * call a job photographed that billing then holds for a missing shot.
  *
- * The conditional slots are excluded on purpose. "Cars still on site" only
- * applies when the site could not be closed, and requiring it always would train
- * drivers to take a meaningless photo to get past the guard — which is worse than
+ * A group asks for ONE photo, never all of them. A driver who could not close
+ * the site takes Cars on site and is done; asking for Site closed as well would
+ * train drivers to take a meaningless photo to get past the guard — worse than
  * not asking, because it devalues the whole evidence set.
  */
 export function missingRequiredPhotos(
   photos: readonly DriverPhoto[],
   required: readonly RequiredPhoto[],
-): RequiredPhoto[] {
-  return required.filter(
-    (slot) =>
-      slot.required && !photos.some((photo) => photo.uploaded && photo.slot === slot.key),
-  );
+): UnmetPhotoRule[] {
+  return unmetPhotoRules(required, filledPhotoSlots(photos));
+}
+
+/** One entry on the checklist: a slot of its own, or a "one of these" group. */
+export type PhotoChecklistEntry =
+  { kind: 'slot'; slot: RequiredPhoto } | { kind: 'one-of'; group: string; slots: RequiredPhoto[] };
+
+/**
+ * The checklist as the Photos screen draws it: every slot in a `oneOfGroup`
+ * gathered into one entry where the group's first slot sits, so Site closed
+ * and Cars on site appear side by side as a choice rather than as two more
+ * shots to take.
+ */
+export function photoChecklist(required: readonly RequiredPhoto[]): PhotoChecklistEntry[] {
+  const entries: PhotoChecklistEntry[] = [];
+  const groupsSeen = new Set<string>();
+
+  for (const slot of required) {
+    // `??` — a job saved on the phone before the field existed has no group.
+    const group = slot.oneOfGroup ?? null;
+    if (group === null) {
+      entries.push({ kind: 'slot', slot });
+      continue;
+    }
+    if (groupsSeen.has(group)) continue;
+    groupsSeen.add(group);
+    entries.push({ kind: 'one-of', group, slots: slotsInGroup(required, group) });
+  }
+
+  return entries;
 }

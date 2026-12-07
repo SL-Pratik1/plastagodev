@@ -22,6 +22,7 @@ import { getMailer } from '../../integrations/messaging.js';
 import { buildCertificateEmail } from '../../integrations/notice-messages.js';
 import { getStorage } from '../../integrations/storage.js';
 import { accountRepository } from '../accounts/account.repository.js';
+import { weightShownTo, type WeightShown } from '../driver/weight-readings.js';
 import { settingsRepository } from '../settings/settings.repository.js';
 import { certificateRenderService } from './certificate-render.service.js';
 import { reportRepository } from './report.repository.js';
@@ -79,7 +80,7 @@ export const reportService = {
       : filters;
     assertRange(scoped);
 
-    return buildPickupVolumeReport(scoped);
+    return buildPickupVolumeReport(scoped, await weightShownToCaller(caller));
   },
 
   async monthlyVolume(filters: ReportFilters, caller: Caller): Promise<MonthlyVolumeReport> {
@@ -87,8 +88,9 @@ export const reportService = {
     assertReader(caller);
     assertRange(scoped);
 
+    const shown = await weightShownToCaller(caller);
     const [rows, byMonth] = await Promise.all([
-      reportRepository.volume(scoped),
+      reportRepository.volume(scoped, shown),
       reportRepository.byMonth(scoped),
     ]);
 
@@ -267,7 +269,15 @@ export const reportService = {
       to: input.to,
       jobId: input.jobId ?? null,
       siteName: input.siteName ?? null,
+      // Only jobs whose kg this customer is shown (7 Dec) — see the repository.
+      shown: weightShownTo(account.captureMode),
     });
+
+    if (figures.jobs === 0 && weightShownTo(account.captureMode) === 'per-kg') {
+      throw AppError.conflict(
+        'This customer is shown square metres only, so only pickups charged per kg can be certified',
+      );
+    }
 
     if (figures.jobs === 0) {
       throw AppError.conflict('No completed pickups in that period — there is nothing to certify');
@@ -366,7 +376,8 @@ export const reportService = {
       const reference = await nextReference();
       const outcome = await reportRepository.createCertificate({ reference, ...fields });
       if ('id' in outcome) created = { id: outcome.id, reference };
-      else if (outcome.taken === 'job') throw AppError.conflict('That job already has a certificate');
+      else if (outcome.taken === 'job')
+        throw AppError.conflict('That job already has a certificate');
     }
     if (!created) {
       throw AppError.conflict(
@@ -416,6 +427,28 @@ export const reportService = {
     }
 
     const account = await accountRepository.findById(existing.accountId, { accountId: null });
+
+    /*
+     * The customer may have been switched to "m² only" since this draft was
+     * prepared (7 Dec, found in QA). Issuing it then would send them kg they are
+     * no longer shown, so the draft is checked against the rule NOW: it may
+     * stand only if it counts exactly the jobs a fresh draft would.
+     */
+    if (weightShownTo(account?.captureMode) === 'per-kg') {
+      const coverage = await reportRepository.certificateCoverage(id);
+      const allowed = coverage
+        ? await reportRepository.certificateFigures({ ...coverage, shown: 'per-kg' })
+        : null;
+      if (
+        !allowed ||
+        allowed.jobs !== existing.jobs ||
+        Math.round(allowed.weightKg) !== existing.kgDiverted
+      ) {
+        throw AppError.conflict(
+          'This customer is now shown square metres only, and this draft counts kg they no longer see, so it cannot be issued. Show them m² and kg again to issue it — otherwise only pickups charged per kg can be certified.',
+        );
+      }
+    }
 
     /*
      * Who it is emailed to (Matt, 2 Nov: certificate delivery options):
@@ -604,8 +637,10 @@ export const reportService = {
  */
 export async function buildPickupVolumeReport(
   filters: PickupVolumeFilters,
+  /** Whose kg it shows and adds up (7 Dec) — a customer's own, see `weightShownTo`. */
+  shown: WeightShown = 'every',
 ): Promise<PickupVolumeReport> {
-  const report = await reportRepository.pickupVolumes(filters);
+  const report = await reportRepository.pickupVolumes(filters, shown);
   const kg = (value: number) => Math.round(value);
 
   return {
@@ -714,6 +749,21 @@ function recipientsAtIssue(
 ): string[] {
   if (!account?.receivesCertificates || account.certificateDelivery !== 'email') return [];
   return account.certificateEmails;
+}
+
+/* ── Whose kg a reader sees (7 Dec) ──────────────────────────────────────── */
+
+/**
+ * The office sees every kg. A customer sees their own account's rule — and a
+ * customer whose account cannot be read sees only per-kg jobs': fail closed.
+ */
+async function weightShownToCaller(caller: Caller): Promise<WeightShown> {
+  if (!isCustomer(caller)) return 'every';
+  if (!caller.accountId) return 'per-kg';
+  const account = await accountRepository.findById(caller.accountId, {
+    accountId: caller.accountId,
+  });
+  return weightShownTo(account?.captureMode);
 }
 
 /* ── Access and validation ───────────────────────────────────────────────── */

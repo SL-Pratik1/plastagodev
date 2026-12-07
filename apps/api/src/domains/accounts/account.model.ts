@@ -78,6 +78,11 @@ const accountSchema = new Schema(
     invoiceTemplateId: { type: Schema.Types.ObjectId, default: null, ref: 'InvoiceTemplate' },
 
     poPolicy: { type: String, required: true, enum: PO_POLICIES },
+    /**
+     * What the customer is SHOWN (7 Dec): `area-and-weight` — every job's kg;
+     * `area-only` — kg only on a job charged per kg. Every bagged job is
+     * weighed either way. See `customerSeesWeight`.
+     */
     captureMode: { type: String, required: true, enum: CAPTURE_MODES },
     status: { type: String, required: true, enum: ACCOUNT_STATUSES, default: 'active' },
 
@@ -99,6 +104,23 @@ const accountSchema = new Schema(
      * per-site override has nowhere to live.
      */
     riskAssessmentRequired: { type: Boolean, required: true, default: false },
+
+    /**
+     * Matt, 7 Dec — this customer's sites need a driver induction. *"Induction
+     * required option can be removed as this should be a customer option, not
+     * a per-site option."*
+     *
+     * It used to be a tick on each booking, so it was only as reliable as
+     * whoever filled the form in that day. Held here and copied onto each job
+     * at booking (`jobs.inductionRequired`, which the driver app and the
+     * dispatch board read); switching it reaches the open jobs, exactly like
+     * the risk assessment above.
+     *
+     * A flag, not a gate: drivers see a badge, and nothing stops a run
+     * starting without one. Absent on accounts from before 7 Dec — read as
+     * off, which is what none of them asked for.
+     */
+    inductionRequired: { type: Boolean, required: true, default: false },
 
     /**
      * Where diversion certificates are emailed (Matt, 31:04) — up to five

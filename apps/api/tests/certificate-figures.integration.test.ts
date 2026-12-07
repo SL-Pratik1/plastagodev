@@ -53,9 +53,14 @@ beforeEach(async () => {
  * A completed, crane-weighed pickup. `area` is what `expectedAreaM2` holds:
  * a number, null, or `'missing'` for a row written before the field existed.
  */
-async function pickup(area: number | null | 'missing', kg: number) {
+async function pickup(
+  area: number | null | 'missing',
+  kg: number,
+  extra: Record<string, unknown> = {},
+) {
   jobNumber += 1;
   await JobModel.collection.insertOne({
+    ...extra,
     _id: new mongoose.Types.ObjectId(),
     jobNumber,
     accountId: ACCOUNT,
@@ -109,5 +114,46 @@ describe('certificate figures — which pickups carried an m² (24 Nov)', () => 
     const figures = await reportRepository.certificateFigures(PERIOD);
 
     expect(figures).toMatchObject({ jobs: 0, areaJobs: 0, areaM2: null });
+  });
+});
+
+/*
+ * 7 Dec — every bagged job is crane-weighed now, m²-only customers' included.
+ * A customer shown square metres only must not start receiving certificates
+ * for kg they were never given: only a per-kg job — weighed before 7 Dec too —
+ * is certifiable for them. A customer shown m² and kg is unchanged.
+ */
+describe('certificate figures — only the kg the customer is shown (7 Dec)', () => {
+  const perKg = { appliedRate: { weightChargeKind: 'per-kg' } };
+  const perM2 = { appliedRate: { weightChargeKind: 'per-m2' } };
+
+  it('certifies only the per-kg job for a customer shown m² only', async ({ skip }) => {
+    if (!reachable) skip();
+    await pickup(100, 860, perM2);
+    await pickup(null, 240, perKg);
+
+    const figures = await reportRepository.certificateFigures({ ...PERIOD, shown: 'per-kg' });
+
+    expect(figures).toMatchObject({ jobs: 1, weightKg: 240 });
+  });
+
+  it('finds nothing to certify when no job of theirs is per kg', async ({ skip }) => {
+    if (!reachable) skip();
+    await pickup(100, 860, perM2);
+    await pickup(60, 410);
+
+    const figures = await reportRepository.certificateFigures({ ...PERIOD, shown: 'per-kg' });
+
+    expect(figures).toMatchObject({ jobs: 0 });
+  });
+
+  it('certifies every weighed job for a customer shown m² and kg, as before', async ({ skip }) => {
+    if (!reachable) skip();
+    await pickup(100, 860, perM2);
+    await pickup(null, 240, perKg);
+
+    const figures = await reportRepository.certificateFigures({ ...PERIOD, shown: 'every' });
+
+    expect(figures).toMatchObject({ jobs: 2, weightKg: 1100 });
   });
 });

@@ -282,6 +282,28 @@ const STUB_ADDRESSES: readonly (AddressParts & { id: string })[] = [
     latitude: -32.924,
     longitude: 151.617,
   },
+  /*
+   * 7 Dec — an unlisted NSW suburb far beyond every zone (added automatically
+   * and booked as out of area), and an interstate one (still refused).
+   */
+  {
+    id: 'stub-scone',
+    addressLine: '15 Kelly Street',
+    suburb: 'Scone',
+    postcode: '2337',
+    state: 'NSW',
+    latitude: -32.05,
+    longitude: 150.87,
+  },
+  {
+    id: 'stub-wodonga',
+    addressLine: '8 High Street',
+    suburb: 'Wodonga',
+    postcode: '3690',
+    state: 'VIC',
+    latitude: -36.1214,
+    longitude: 146.8881,
+  },
 ];
 
 function createStubProvider(): MapsProvider {

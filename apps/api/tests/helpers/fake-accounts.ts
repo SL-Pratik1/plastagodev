@@ -35,12 +35,15 @@ interface SeedOptions {
   accountType?: AccountType;
   /** What their certificates show (16 Nov). Defaults to m² and kg. */
   certificateType?: CertificateType;
+  /** Whether their sites need a driver induction (7 Dec). Defaults to off. */
+  inductionRequired?: boolean;
 }
 
 /** What the fake stores per account. */
 interface StoredAccount {
   code: string;
   riskAssessmentRequired: boolean;
+  inductionRequired: boolean;
   accountType: AccountType;
   certificateType: CertificateType;
 }
@@ -76,6 +79,7 @@ function accountOf(id: string, row: StoredAccount): Account {
     // render path resolves rather than reads.
     invoiceTemplateId: null,
     riskAssessmentRequired: row.riskAssessmentRequired,
+    inductionRequired: row.inductionRequired,
     certificateEmails: [],
     receivesCertificates: false,
     certificateDelivery: 'email',
@@ -120,6 +124,7 @@ export function createFakeAccountRepository() {
       accounts.set(id, {
         code: options.code,
         riskAssessmentRequired: false,
+        inductionRequired: options.inductionRequired ?? false,
         accountType: options.accountType ?? 'contractor',
         certificateType: options.certificateType ?? 'm2-and-kg',
       });
@@ -194,6 +199,7 @@ export function createFakeAccountRepository() {
         accounts.set(id, {
           code: input.code,
           riskAssessmentRequired: false,
+          inductionRequired: false,
           accountType: input.accountType,
           certificateType: input.certificateType,
         });
@@ -215,6 +221,13 @@ export function createFakeAccountRepository() {
         const row = accounts.get(id);
         if (!row) return false;
         row.riskAssessmentRequired = required;
+        return true;
+      },
+
+      async setInductionRequired(id: string, required: boolean): Promise<boolean> {
+        const row = accounts.get(id);
+        if (!row) return false;
+        row.inductionRequired = required;
         return true;
       },
 

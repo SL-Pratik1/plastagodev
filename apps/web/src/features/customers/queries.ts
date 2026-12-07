@@ -183,6 +183,27 @@ export function useSetRiskAssessmentRequired(accountId: string | undefined) {
   });
 }
 
+/**
+ * Matt, 7 Dec — the customer's induction rule. Invalidates what the risk
+ * assessment switch does, for the same reason: the server carries the rule onto
+ * the customer's open jobs, so a job screen already loaded (its badge, its
+ * timeline) is now stale.
+ */
+export function useSetInductionRequired(accountId: string | undefined) {
+  const { customers } = useServices();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (required: boolean) => customers.setInductionRequired(accountId ?? '', required),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.customers.all });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.jobs.all });
+      // The dispatch board shows the same badge, under its own keys.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.dispatch.all });
+    },
+  });
+}
+
 export function useCustomerInvoices(id: string | undefined, query: ListQuery, enabled: boolean) {
   const { customers } = useServices();
   return useQuery({

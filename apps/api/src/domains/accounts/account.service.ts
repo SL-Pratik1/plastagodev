@@ -33,8 +33,8 @@ import { outboundService } from '../notifications/outbound.service.js';
  * one definition — the same one the portal screen shows.
  */
 import { supervisorRepository } from '../portal/supervisor.repository.js';
-// Written by the two account rules that have to reach open jobs: the
-// risk-assessment switch and a re-priced rate card.
+// Written by the account rules that have to reach open jobs: the
+// risk-assessment and induction switches, and a re-priced rate card.
 import {
   countRepriceableJobs,
   jobRepository,
@@ -736,6 +736,56 @@ export const accountService = {
   },
 
   /**
+   * Matt, 7 Dec — switch the customer's induction rule on or off.
+   *
+   * ── Why it lives on the customer now ──────────────────────────────────────
+   * *"Induction required option can be removed as this should be a customer
+   * option, not a per-site option."* It was a tick on each booking, so whether
+   * a driver was warned depended on who filled the form in that day. The
+   * booking forms no longer ask; each new job copies this rule instead.
+   *
+   * ── Why open jobs change too ──────────────────────────────────────────────
+   * The same reasoning as the risk assessment above, and the same boundary
+   * (the user's decision, 7 Dec): a job booked before the change would
+   * otherwise show the old rule to the driver on their way there. Open jobs —
+   * including one a driver is on now — take the new rule; finished jobs keep
+   * the one they were done under. Each job that changes gets a trail entry
+   * naming who changed it, and re-sending the same value touches nothing.
+   *
+   * A badge, not a gate: nothing here stops a driver starting a job.
+   */
+  async setInductionRequired(id: string, required: boolean, caller: Caller): Promise<Account> {
+    // Office decision, not a customer's. Checked before the write, not after.
+    if (isCustomer(caller)) {
+      throw AppError.forbidden('Only the office can change the induction rule');
+    }
+
+    const updated = await accountRepository.setInductionRequired(id, required);
+    if (!updated) throw AppError.notFound('That account could not be found');
+
+    const changedJobs = await jobRepository.setInductionOnOpenJobs(id, required, OPEN_JOB_STATUSES);
+
+    await Promise.all(
+      changedJobs.map((job) =>
+        jobRepository.appendEvent({
+          jobId: job.id,
+          label: required ? 'Site induction now required' : 'Site induction no longer required',
+          actor: caller.name ?? 'The office',
+          status: null,
+          detail: 'The customer’s rule changed after this job was booked.',
+        }),
+      ),
+    );
+
+    log.info(
+      { accountId: id, required, openJobsUpdated: changedJobs.length },
+      'induction rule changed',
+    );
+
+    return this.get(id, caller);
+  },
+
+  /**
    * Move an account between the two journeys — builder or contractor.
    *
    * ── Why this endpoint exists ──────────────────────────────────────────────
@@ -896,8 +946,8 @@ function assertCertificateRule(input: {
             path: input.captureModePath,
             message:
               input.captureModePath === 'captureMode'
-                ? 'Certificates need m² and kg — choose m² + kg, or untick Receives certificates'
-                : 'Certificates need m² and kg — change the capture mode in Commercial terms first',
+                ? 'Certificates need m² and kg — choose m² and kg under What the customer sees, or untick Receives certificates'
+                : 'Certificates need m² and kg — change What the customer sees in Commercial terms first',
           },
         ]),
     ...(input.certificateDelivery === 'email' && input.certificateEmails.length === 0

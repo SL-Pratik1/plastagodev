@@ -11,6 +11,7 @@ import { accountService, type Caller } from './account.service.js';
 import type {
   AccountIdParamsSchema,
   AccountTypeBodySchema,
+  InductionBodySchema,
   ListAccountsQuerySchema,
   RiskAssessmentBodySchema,
 } from './account.schemas.js';
@@ -100,6 +101,22 @@ export const accountController = {
     res: Response,
   ): Promise<void> => {
     const account = await accountService.setRiskAssessmentRequired(
+      req.validated.params.id,
+      req.validated.body.required,
+      callerOf(req),
+    );
+    res.json(account);
+  },
+
+  /** Matt, 7 Dec — the customer's induction rule. Returns the updated account. */
+  setInductionRequired: async (
+    req: ValidatedRequest<{
+      params: typeof AccountIdParamsSchema;
+      body: typeof InductionBodySchema;
+    }>,
+    res: Response,
+  ): Promise<void> => {
+    const account = await accountService.setInductionRequired(
       req.validated.params.id,
       req.validated.body.required,
       callerOf(req),

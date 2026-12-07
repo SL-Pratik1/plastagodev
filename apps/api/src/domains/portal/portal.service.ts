@@ -404,6 +404,20 @@ export const portalService = {
     );
   },
 
+  /**
+   * The booking form's plain "an out-of-area charge applies" note (7 Dec) —
+   * for EVERY portal login, a site supervisor included: no figure is in it.
+   * The account is still resolved so a login without one is refused, as every
+   * other portal read is.
+   */
+  async outOfArea(
+    query: { placeId: string; address: string },
+    caller: Caller,
+  ): Promise<{ outOfArea: boolean }> {
+    await requireAccount(caller);
+    return { outOfArea: await jobService.willBeOutOfArea(query.placeId, query.address) };
+  },
+
   async quote(draft: PortalBookingDraft, caller: Caller): Promise<PricePreview> {
     const account = await requireAccount(caller);
 

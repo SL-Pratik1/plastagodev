@@ -406,7 +406,7 @@ function AccountSettings({ account }: { account: PortalAccount }) {
                   { label: 'ABN', value: account.abn || '—' },
                   { label: 'Payment terms', value: `${String(account.paymentTermsDays)} days` },
                   { label: 'Purchase orders', value: PO_POLICY_LABELS[account.poPolicy] },
-                  { label: 'We record', value: CAPTURE_MODE_LABELS[account.captureMode] },
+                  { label: 'Your pickups show', value: CAPTURE_MODE_LABELS[account.captureMode] },
                   { label: 'Service area', value: account.primaryZoneLabel },
                 ]}
               />

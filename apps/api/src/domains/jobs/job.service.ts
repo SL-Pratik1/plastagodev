@@ -241,6 +241,16 @@ export const jobService = {
       totalIncGst: null,
       charges: [],
       weightBilling: null,
+      /*
+       * 7 Dec QA: the "Out of area" step names the amount it added — "51 km by
+       * road beyond Sydney — $102.00 ex GST added" — which is the price, as a
+       * charge line is. Kept to the km for a caller who may not see money.
+       */
+      events: read.events.map((event) =>
+        event.label === OUT_OF_AREA_EVENT && event.detail
+          ? { ...event, detail: withoutOutOfAreaAmount(event.detail) }
+          : event,
+      ),
     };
   },
 
@@ -406,6 +416,28 @@ export const jobService = {
         amountExGst: outOfArea.amountExGst,
       },
     };
+  },
+
+  /**
+   * Whether a booking at this suburb + street will carry the out-of-area
+   * charge (7 Dec QA) — the very answer the estimate and the booking use, with
+   * no figure in it: a site supervisor sees no prices, but must still be told
+   * "an out-of-area charge applies", whichever way the suburb was chosen.
+   *
+   * An `unknown` (the road distance could not be had) counts as yes: the office
+   * then adds the charge by hand. The suburb must be one that can be booked —
+   * the same 422 as a booking. Any other failure answers no rather than an
+   * error: the note is a courtesy, never a gate.
+   */
+  async willBeOutOfArea(placeId: string, addressLine: string): Promise<boolean> {
+    const place = await placeService.require(placeId);
+    try {
+      const answer = await estimateAnswerFor(placeId, addressLine, place);
+      return answer !== null && answer.kind !== 'inside';
+    } catch (error) {
+      log.warn({ err: error }, 'the out-of-area note could not be worked out');
+      return false;
+    }
   },
 
   /**
@@ -1252,8 +1284,17 @@ export const jobService = {
             longitude: location.longitude,
             locationSource: location.locationSource,
             accessNotes: draft.accessNotes.trim(),
+            // Off both booking forms since 7 Dec, so new jobs get null; an
+            // older client that still sends it keeps working.
             gateHours: draft.gateHours.trim() || null,
-            inductionRequired: draft.inductionRequired,
+            /*
+             * Matt, 7 Dec: a CUSTOMER option now, not a tick per booking — the
+             * account's, copied onto the job exactly like `riskAssessmentRequired`
+             * below, and for the same reason (the driver and the board read the
+             * job's own copy). ⚠️ The draft's `inductionRequired` is IGNORED: it
+             * is only still accepted so an older client does not fail validation.
+             */
+            inductionRequired: account.inductionRequired,
             craneAvailable: draft.craneAvailable,
             siteContactName: draft.siteContactName.trim() || null,
             siteContactMobile: draft.siteContactMobile.trim() || null,
@@ -1380,6 +1421,13 @@ export const jobService = {
         },
       },
     );
+
+    /*
+     * A suburb the system added from a booking's address (Matt, 7 Dec) says so
+     * on the job — BEFORE the out-of-area line below, so the timeline reads in
+     * the order it happened: the suburb was added, then the km were charged.
+     */
+    if (place.addedFromBooking) await noteSuburbAddedFromBooking(created.id, place);
 
     // Out of area (Matt, 16 Nov) — never able to fail the booking.
     await chargeOutOfArea(created.id, location, caller.name);
@@ -2467,7 +2515,7 @@ async function chargeOutOfArea(
       label: 'Out of area',
       actor: 'System',
       status: null,
-      detail: `${String(answer.km)} km by road beyond ${answer.zoneLabel} — ${priced.amountExGst} ex GST added`,
+      detail: `${String(answer.km)} km by road beyond ${answer.zoneLabel} — $${priced.amountExGst} ex GST added`,
     });
     log.info(
       { jobId, chargeId, km: answer.km, zone: answer.zoneLabel, by: actor },
@@ -2476,6 +2524,44 @@ async function chargeOutOfArea(
   } catch (error) {
     log.warn({ err: error, jobId }, 'out-of-area charge could not be added');
   }
+}
+
+/**
+ * Matt, 7 Dec: an unlisted NSW suburb picked on a booking is added to the
+ * register under the nearest zone (`placeService.lookUpAddress`) and flagged
+ * until the office checks it. Every job booked there meanwhile says so, so
+ * whoever reads the job knows its zone was chosen by the system.
+ *
+ * Worded to stay true for the second booking as well as the first ("a
+ * booking's address", not "this one's"), and silent on out of area: whether
+ * km are charged is the "Out of area" line `chargeOutOfArea` writes next.
+ *
+ * ⚠️ Never throws — the booking is already saved, and a timeline note is not
+ * worth losing it for. Same shape as `chargeOutOfArea`.
+ */
+async function noteSuburbAddedFromBooking(
+  jobId: string,
+  place: { label: string; zoneLabel: string },
+): Promise<void> {
+  try {
+    await jobRepository.appendEvent({
+      jobId,
+      label: 'Suburb added automatically',
+      actor: 'System',
+      status: null,
+      detail: `${place.label} was not one of our suburbs. It was added automatically under ${place.zoneLabel} from a booking’s address, so this job is priced as ${place.zoneLabel} — check it under Settings → Pricing → Zones & suburbs.`,
+    });
+  } catch (error) {
+    log.warn({ err: error, jobId }, 'the automatically added suburb could not be noted on the job');
+  }
+}
+
+/** The timeline step `chargeOutOfArea` writes — and the one its amount is kept out of. */
+const OUT_OF_AREA_EVENT = 'Out of area';
+
+/** "51 km by road beyond Sydney — $102.00 ex GST added" → "51 km by road beyond Sydney". */
+export function withoutOutOfAreaAmount(detail: string): string {
+  return detail.replace(/\s+—\s+\$?[\d,]+(?:\.\d+)?\s+ex GST added\s*$/, '');
 }
 
 /**
@@ -2517,30 +2603,8 @@ async function estimateOutOfArea(
   | null
 > {
   try {
-    // No zone has an area yet: nothing can be out of area, so Google is not asked.
-    if (!(await settingsRepository.activeZones()).some((zone) => zone.pin !== null)) return null;
-    // Switched off (27 Nov): the booking will add nothing, so the estimate shows nothing.
-    if ((await settingsRepository.findAdditionalService(OUT_OF_AREA_CODE))?.active === false) {
-      return null;
-    }
-
-    const typed = draft.addressLine.trim();
-    const street = typed.toLowerCase() === ESTIMATE_PLACEHOLDER_ADDRESS ? '' : typed;
-    const key = `${draft.placeId}|${street.toLowerCase()}`;
-
-    const remembered = estimateAnswers.get(key);
-    let answer =
-      remembered && Date.now() - remembered.at < ESTIMATE_ANSWER_MS ? remembered.answer : null;
-    if (!answer) {
-      const location = await resolveLocation({ ...draft, addressLine: street }, place);
-      answer = await outOfAreaFor(location);
-      if (answer.kind !== 'unknown') {
-        if (estimateAnswers.size >= ESTIMATE_ANSWERS_KEPT) estimateAnswers.clear();
-        estimateAnswers.set(key, { at: Date.now(), answer });
-      }
-    }
-
-    if (answer.kind === 'inside') return null;
+    const answer = await estimateAnswerFor(draft.placeId, draft.addressLine, place);
+    if (answer === null || answer.kind === 'inside') return null;
     if (answer.kind === 'unknown') return { kind: 'unknown', zoneLabel: answer.zoneLabel };
 
     const priced = await pricingService.priceAdditionalService(OUT_OF_AREA_CODE, {
@@ -2559,6 +2623,43 @@ async function estimateOutOfArea(
     log.warn({ err: error }, 'out-of-area estimate could not be worked out');
     return null;
   }
+}
+
+/**
+ * The out-of-area answer for a suburb + street, as the estimate asks it — and
+ * as the portal's plain note asks it (7 Dec) — remembered for ten minutes so
+ * the two together cost Google one lookup. Null when nothing can be out of
+ * area: no zone has an area yet (Google is not asked), or the charge is
+ * switched off. May throw; callers decide what a failure means.
+ */
+async function estimateAnswerFor(
+  placeId: string,
+  addressLine: string,
+  place: Parameters<typeof resolveLocation>[1],
+): Promise<OutOfAreaAnswer | null> {
+  // No zone has an area yet: nothing can be out of area, so Google is not asked.
+  if (!(await settingsRepository.activeZones()).some((zone) => zone.pin !== null)) return null;
+  // Switched off (27 Nov): the booking will add nothing, so the estimate shows nothing.
+  if ((await settingsRepository.findAdditionalService(OUT_OF_AREA_CODE))?.active === false) {
+    return null;
+  }
+
+  const typed = addressLine.trim();
+  const street = typed.toLowerCase() === ESTIMATE_PLACEHOLDER_ADDRESS ? '' : typed;
+  const key = `${placeId}|${street.toLowerCase()}`;
+
+  const remembered = estimateAnswers.get(key);
+  let answer =
+    remembered && Date.now() - remembered.at < ESTIMATE_ANSWER_MS ? remembered.answer : null;
+  if (!answer) {
+    const location = await resolveLocation({ addressLine: street }, place);
+    answer = await outOfAreaFor(location);
+    if (answer.kind !== 'unknown') {
+      if (estimateAnswers.size >= ESTIMATE_ANSWERS_KEPT) estimateAnswers.clear();
+      estimateAnswers.set(key, { at: Date.now(), answer });
+    }
+  }
+  return answer;
 }
 
 /* ── Scoping ─────────────────────────────────────────────────────────────── */
@@ -2647,7 +2748,7 @@ function isCancellable(status: Job['status']): boolean {
  * fallback would be indistinguishable from the geocoder never having run.
  */
 async function resolveLocation(
-  draft: JobDraft,
+  draft: Pick<JobDraft, 'addressLine'>,
   place: { suburb: string; postcode: string; state: string; latitude: number; longitude: number },
 ): Promise<{ latitude: number; longitude: number; locationSource: LocationSource }> {
   const suburbPin = {

@@ -57,6 +57,19 @@ export const RiskAssessmentBodySchema = z
   .meta({ id: 'RiskAssessmentBody' });
 
 /**
+ * Matt, 7 Dec — the customer's induction rule. An explicit boolean for the same
+ * reason as the risk assessment above: a retried request must land where it
+ * asked.
+ *
+ * Strict: an unknown key is refused by name rather than silently dropped, so a
+ * client sending `{ inductionRequired: true }` hears which key is wrong instead
+ * of only that `required` is missing.
+ */
+export const InductionBodySchema = z
+  .strictObject({ required: z.boolean() })
+  .meta({ id: 'InductionBody' });
+
+/**
  * The account's journey — builder or contractor.
  *
  * The target type, not a "switch it" instruction, for the same reason as the

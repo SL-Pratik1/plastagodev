@@ -27,6 +27,8 @@ interface RawPlace {
   longitude: number;
   label: string;
   archived: boolean;
+  /** Missing on every row written before 7 Dec — those were all the office's. */
+  addedFromBooking?: boolean;
   zone?: { label: string };
 }
 
@@ -62,6 +64,7 @@ function toPlace(raw: RawPlace): Place {
     longitude: raw.longitude,
     label: raw.label,
     archived: raw.archived,
+    addedFromBooking: raw.addedFromBooking ?? false,
   };
 }
 
@@ -252,6 +255,14 @@ export const placeRepository = {
     return place;
   },
 
+  /**
+   * An office save of a suburb.
+   *
+   * ⚠️ Clears `addedFromBooking` (7 Dec). This is only ever the office's edit
+   * form, and saving it — zone and all — is exactly the check the "Added from a
+   * booking" tag asks for. Leaving the tag on after somebody has looked would
+   * teach the office to ignore it.
+   */
   async update(id: string, draft: LocatedPlaceWrite): Promise<void> {
     await PlaceModel.updateOne(
       { _id: new Types.ObjectId(id) },
@@ -260,9 +271,46 @@ export const placeRepository = {
           ...draft,
           label: labelFor(draft),
           zoneId: new Types.ObjectId(draft.zoneId),
+          addedFromBooking: false,
         },
       },
     );
+  },
+
+  /**
+   * A suburb added by the SYSTEM from a booking's address (Matt, 7 Dec) — see
+   * `placeService.lookUpAddress`. Flagged `addedFromBooking` so the Suburbs
+   * screen tags it for the office to check.
+   *
+   * ── Why a duplicate is an answer, not an error ────────────────────────────
+   * Two people can pick an address in the same unlisted suburb at the same
+   * moment (or one person, twice, in two tabs). Both find nothing, both insert,
+   * and the unique `{suburb, postcode}` index lets only one in. The loser wants
+   * exactly what the winner wrote, so it reads that row back instead of
+   * failing the lookup. The index is case-sensitive and `findBySuburb` is not,
+   * so the row the index collided with is always found.
+   */
+  async insertFromBooking(draft: LocatedPlaceWrite): Promise<Place> {
+    let id: string;
+    try {
+      const created = await PlaceModel.create({
+        ...draft,
+        label: labelFor(draft),
+        zoneId: new Types.ObjectId(draft.zoneId),
+        archived: false,
+        addedFromBooking: true,
+      });
+      id = created._id.toString();
+    } catch (error) {
+      if ((error as { code?: unknown }).code !== 11000) throw error;
+      const existing = await this.findBySuburb(draft.suburb, draft.postcode);
+      if (!existing) throw error;
+      return existing;
+    }
+
+    const place = await this.findById(id);
+    if (!place) throw new Error('place vanished immediately after it was created');
+    return place;
   },
 
   /**

@@ -17,7 +17,6 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
-  Checkbox,
   DatePicker,
   Field,
   Input,
@@ -90,8 +89,7 @@ const FormSchema = z.object({
   placeId: z.string().min(1, 'Choose the suburb from the list'),
   builderName: z.string().trim().max(120, 'Keep the builder name under 120 characters'),
   accessNotes: z.string().trim().max(1000, 'Keep access notes under 1000 characters'),
-  gateHours: z.string().trim().max(120, 'Keep gate hours under 120 characters'),
-  inductionRequired: z.boolean(),
+  // No gate hours or induction here (Matt, 7 Dec): induction is the customer's setting.
   craneAvailable: z.boolean(),
   siteContactName: z.string().trim().max(80, 'Keep the contact name under 80 characters'),
   // The same rules the server and the portal apply — this form once saved
@@ -171,8 +169,6 @@ export function AdminJobCreatePage() {
       placeId: '',
       builderName: '',
       accessNotes: '',
-      gateHours: '',
-      inductionRequired: false,
       craneAvailable: false,
       siteContactName: '',
       siteContactMobile: '',
@@ -203,6 +199,8 @@ export function AdminJobCreatePage() {
   const [place, setPlace] = useState<Place | null>(null);
   /** A picked address in a suburb we do not service — said beside the suburb. */
   const [unservicedSuburb, setUnservicedSuburb] = useState<string | null>(null);
+  /** The picked address is outside every zone (Matt, 7 Dec) — said beside the suburb. */
+  const [outsideArea, setOutsideArea] = useState(false);
   const expectedAreaM2 = useWatch({ control, name: 'expectedAreaM2' });
   const expectedWeightKg = useWatch({ control, name: 'expectedWeightKg' });
   const bagCount = useWatch({ control, name: 'bagCount' });
@@ -480,6 +478,12 @@ export function AdminJobCreatePage() {
       siteName: pickupName(values.lotNumber, values.addressLine),
       // Matt, 21 Oct: *"There will never be a crane on site."*
       craneAvailable: false,
+      /*
+       * Off the form (Matt, 7 Dec). Gate hours stays in the contract for older
+       * clients; induction comes from the CUSTOMER's setting, whatever is sent.
+       */
+      gateHours: '',
+      inductionRequired: false,
       // '' is what an unselected <select> gives; the contract wants null.
       purchaseOrderId: values.purchaseOrderId || null,
       // Counted for a set-price item; one of anything else (6 Nov).
@@ -621,13 +625,15 @@ export function AdminJobCreatePage() {
                           onChange={field.onChange}
                           onBlur={field.onBlur}
                           placeholder="46 Allambie Circuit"
+                          forBooking
                           onPick={(address) => {
                             setValue('addressLine', address.addressLine, { shouldValidate: true });
                             setPlace(address.place);
                             setValue('placeId', address.place?.id ?? '', { shouldValidate: true });
                             setUnservicedSuburb(
-                              address.place ? null : `${address.suburb} ${address.postcode}`,
+                              address.place ? null : `${address.suburb} ${address.postcode}`.trim(),
                             );
+                            setOutsideArea(address.place !== null && address.outOfArea);
                           }}
                         />
                       )}
@@ -662,11 +668,17 @@ export function AdminJobCreatePage() {
                       required
                       error={errors.placeId?.message}
                       hint={
-                        unservicedSuburb && !place
-                          ? `That address is in ${unservicedSuburb}, which is not a suburb we service yet — choose another, or add it under Settings → Pricing → Suburbs.`
-                          : chosenOrder?.suburb && !place
-                            ? `The order says ${chosenOrder.suburb} — pick it from the list. It decides the zone, and the zone decides the rate.`
-                            : 'Decides the zone, and the zone decides the rate.'
+                        unservicedSuburb !== null && !place
+                          ? unservicedSuburb === ''
+                            ? 'We could not tell the suburb from that address — choose it from the list.'
+                            : `That address is in ${unservicedSuburb}, which is not a suburb we can book — choose another, or add it (or put it back, if it was removed) under Settings → Pricing → Zones & suburbs.`
+                          : place?.addedFromBooking
+                            ? `${place.label} was not one of our suburbs, so it was added under ${place.zoneLabel}${outsideArea ? ' and this pickup is out of area — the estimate shows the charge' : ''}. Check it under Settings → Pricing → Zones & suburbs.`
+                            : outsideArea && place
+                              ? 'This address is outside every zone — the estimate shows the out-of-area charge.'
+                              : chosenOrder?.suburb && !place
+                                ? `The order says ${chosenOrder.suburb} — pick it from the list. It decides the zone, and the zone decides the rate.`
+                                : 'Decides the zone, and the zone decides the rate.'
                       }
                     >
                       {(aria) => (
@@ -676,6 +688,8 @@ export function AdminJobCreatePage() {
                           onChange={(next) => {
                             setPlace(next);
                             setUnservicedSuburb(null);
+                            // A DIFFERENT suburb picked by hand: the address no longer decides it.
+                            if (next?.id !== place?.id) setOutsideArea(false);
                             field.onChange(next?.id ?? '');
                           }}
                         />
@@ -1046,17 +1060,6 @@ export function AdminJobCreatePage() {
                 </Field>
 
                 <Field
-                  id="job-gate-hours"
-                  label="Gate hours"
-                  hint="When the site can actually be entered."
-                  error={errors.gateHours?.message}
-                >
-                  {(aria) => (
-                    <Input {...aria} placeholder="6:30am – 3:30pm" {...register('gateHours')} />
-                  )}
-                </Field>
-
-                <Field
                   id="job-access-notes"
                   label="Access notes"
                   error={errors.accessNotes?.message}
@@ -1072,15 +1075,16 @@ export function AdminJobCreatePage() {
                   )}
                 </Field>
 
-                <label className="flex items-start gap-2.5 text-sm">
-                  <Checkbox className="mt-0.5" {...register('inductionRequired')} />
-                  <span>
-                    <span className="block font-medium">Induction required</span>
-                    <span className="block text-xs text-muted-foreground">
-                      The driver cannot start without one.
-                    </span>
-                  </span>
-                </label>
+                {/*
+                  No gate hours and no induction tick (Matt, 7 Dec): induction
+                  is the customer's setting, on their Preferences tab, and the
+                  job takes it at booking. Said here so nobody looks for it.
+                */}
+                {customer.data?.inductionRequired === true && (
+                  <p className="text-sm text-muted-foreground sm:col-span-2">
+                    {customer.data.name} requires a site induction — the driver sees it on this job.
+                  </p>
+                )}
 
                 {/* No "Crane on site": Matt, 21 Oct — *"There will never be a crane on site."* */}
               </CardContent>

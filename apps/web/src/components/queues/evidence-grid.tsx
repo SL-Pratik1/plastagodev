@@ -66,11 +66,20 @@ function EvidenceImage({
   if (photo.url === null || failed) {
     return (
       <div className="grid aspect-4/3 place-items-center bg-muted text-muted-foreground">
-        <ImageIcon aria-hidden className="size-6" />
+        <div className="flex flex-col items-center gap-1 px-2 text-center">
+          <ImageIcon aria-hidden className="size-6" />
+          {/*
+           * No URL almost always means the bytes never reached storage — the
+           * phone registered the photo and the upload did not finish (7 Dec).
+           * Said out loud, so the tile cannot be read as the evidence an
+           * invoice hold says is missing.
+           */}
+          {!failed && <span className="text-xs">Photo not received</span>}
+        </div>
         <span className="sr-only">
           {failed
             ? `Photograph could not be loaded: ${photo.caption}`
-            : `Photograph not available: ${photo.caption}`}
+            : `Photograph not received: ${photo.caption}`}
         </span>
       </div>
     );

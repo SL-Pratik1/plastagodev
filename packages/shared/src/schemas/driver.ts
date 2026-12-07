@@ -66,6 +66,10 @@ export const LOAD_TYPE_LABELS: Record<LoadType, string> = {
  * Configurable per site or per job (Matt asked for "a prompt of what's in the
  * photos that are required, and a space to put in any others"), which is why it
  * arrives as data rather than being hard-coded in the app.
+ *
+ * 7 Dec — the last two are one-or-the-other, never both: *"site closed photo or
+ * cars still on-site photo, not both."* That is `oneOfGroup`. Read the rules
+ * with `unmetPhotoRules` (photo-rules.ts) rather than filtering on `required`.
  */
 export const RequiredPhotoSchema = z
   .object({
@@ -73,8 +77,34 @@ export const RequiredPhotoSchema = z
     label: NonEmptyStringSchema,
     /** Shown under the label — what a good version of this shot contains. */
     hint: z.string(),
-    /** False for the conditional ones, e.g. "cars on site" if it cannot be closed. */
-    required: z.boolean(),
+    /**
+     * True when THIS slot must be filled on its own. False for a slot in a
+     * `oneOfGroup` — and false there on purpose, so a phone that predates the
+     * group is never blocked from finishing a job.
+     */
+    required: z
+      .boolean()
+      .describe(
+        'True when this slot must be filled on its own. Always false for a slot in a `oneOfGroup`: ' +
+          'the group decides what is needed, and a client that ignores groups is never blocked by one.',
+      ),
+    /**
+     * Slots sharing a non-null value form a group, and at least ONE of them
+     * needs an uploaded photo. Null for an ordinary slot.
+     */
+    oneOfGroup: z
+      .string()
+      .nullable()
+      // An API from before 7 Dec sends no `oneOfGroup`: read it as an ordinary
+      // slot instead of refusing the whole job (final QA, 7 Dec — web before API).
+      .default(null)
+      .describe(
+        'Null for an ordinary slot. Slots that share a non-null `oneOfGroup` form a group, and at ' +
+          'least ONE photo from the group must reach storage (`DriverPhoto.uploaded`) before the job ' +
+          'counts as photographed — e.g. "Site closed" or "Cars on site", not both. Every slot in a ' +
+          'group has `required: false`. Clients should list the group as one item ("Site closed or ' +
+          'Cars on site") and stop asking for the others once one is taken.',
+      ),
   })
   .meta({ id: 'RequiredPhoto' });
 
@@ -248,11 +278,16 @@ export const RunStopSchema = z
     setPriceItem: z.boolean(),
     loadType: LoadTypeSchema,
     /**
-     * Whether to ask for crane-scale weights: where the account records weight
-     * (M2.3), and on every job charged per kg (27 Nov) — that kg is what the
-     * customer is billed, whatever the account records.
+     * Whether to ask for crane-scale weights. Always true since 7 Dec: every
+     * bagged job is weighed, bag by bag, for PlastaGo's own records — whether
+     * the CUSTOMER sees those kg is decided on the server. Kept for older apps,
+     * which read it to show the weight fields.
      */
-    capturesWeight: z.boolean(),
+    capturesWeight: z
+      .boolean()
+      .describe(
+        'Always true: weigh every bag on every bagged job. Kept for older apps. Whether the customer sees the kg is decided by the server.',
+      ),
     /**
      * Charged per kg (27 Nov). A bagged one must have every bag weighed — the
      * API refuses the weights without them — and a hand-loaded one is billed

@@ -5,6 +5,7 @@ import { VehicleChoiceModel, VehicleModel } from '../src/domains/fleet/vehicle.m
 import { JobModel } from '../src/domains/jobs/job.model.js';
 import { DriverLocationModel } from '../src/domains/tracking/tracking.model.js';
 import { trackingRepository } from '../src/domains/tracking/tracking.repository.js';
+import { trackingService } from '../src/domains/tracking/tracking.service.js';
 
 /**
  * The live driver map (25 Nov) against a real Mongo — skips where there is none.
@@ -151,6 +152,7 @@ describe('tracking repository', () => {
         accuracyMetres: null,
         recordedAt: at(minutes),
         receivedAt: at(minutes),
+        source: minutes === 5 ? 'action' : 'ping',
       });
     }
 
@@ -159,8 +161,86 @@ describe('tracking repository', () => {
       at(1).toISOString(),
       at(5).toISOString(),
     ]);
-    expect(rows[0]).toMatchObject({ driverId: DRIVER.toHexString(), runId, accuracyMetres: null });
+    expect(rows[0]).toMatchObject({
+      driverId: DRIVER.toHexString(),
+      runId,
+      accuracyMetres: null,
+      source: 'ping',
+    });
+    expect(rows[1]?.source).toBe('action');
   });
+
+  it('reads a row from before 7 Dec (no source) as a ping', async ({ skip }) => {
+    if (!reachable) skip();
+    const runId = await runWithStops(['in-transit']);
+    const at = new Date('2026-11-25T01:00:00.000Z');
+    await DriverLocationModel.collection.insertOne({
+      driverId: DRIVER,
+      runId: new mongoose.Types.ObjectId(runId),
+      latitude: -33.9,
+      longitude: 150.7,
+      accuracyMetres: 9,
+      recordedAt: at,
+      receivedAt: at,
+    });
+
+    const [only] = await trackingRepository.positionsSince(new Date('2026-11-25T00:00:00.000Z'));
+    expect(only?.source).toBe('ping');
+  });
+
+  it('puts an action position on the map once the action has started the run', async ({ skip }) => {
+    if (!reachable) skip();
+    // 10:00 in Sydney on 25 Nov — the DATE the runs are made for.
+    const now = new Date('2026-11-24T23:00:00.000Z');
+    const action = {
+      driverId: DRIVER.toHexString(),
+      occurredAt: now.toISOString(),
+      position: { latitude: -33.95, longitude: 150.75, accuracyMetres: 6 },
+    };
+
+    // Before "Start driving" is written: nothing.
+    const runId = await runWithStops(['assigned', 'assigned']);
+    await trackingService.recordActionPosition(action, now);
+    expect(await DriverLocationModel.countDocuments()).toBe(0);
+
+    // "Start driving" written, then the call: the run it started is found.
+    await JobModel.collection.updateOne(
+      { runId: new mongoose.Types.ObjectId(runId), runSequence: 1 },
+      { $set: { status: 'in-transit' } },
+    );
+    await trackingService.recordActionPosition(action, now);
+
+    const stored = await DriverLocationModel.find().lean();
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({ latitude: -33.95, longitude: 150.75, source: 'action' });
+    expect(stored[0]?.runId.toHexString()).toBe(runId);
+  });
+
+  it('keeps the NEWEST positions when a read hits the cap', async ({ skip }) => {
+    if (!reachable) skip();
+    const runId = new mongoose.Types.ObjectId();
+    const base = new Date('2026-11-25T00:00:00.000Z');
+    const second = (n: number) => new Date(base.getTime() + n * 1000);
+
+    // One over the cap: the oldest is the one left out, never the newest.
+    const total = 72_001;
+    const docs = Array.from({ length: total }, (_, index) => ({
+      driverId: DRIVER,
+      runId,
+      latitude: -33.9,
+      longitude: 150.7,
+      accuracyMetres: null,
+      recordedAt: second(index),
+      receivedAt: second(index),
+      source: 'ping',
+    }));
+    await DriverLocationModel.collection.insertMany(docs, { ordered: false });
+
+    const rows = await trackingRepository.positionsSince(base);
+    expect(rows).toHaveLength(72_000);
+    expect(rows[0]?.recordedAt.toISOString()).toBe(second(1).toISOString());
+    expect(rows.at(-1)?.recordedAt.toISOString()).toBe(second(total - 1).toISOString());
+  }, 60_000);
 
   it('gives the truck chosen today over the paired one, and not a paired truck someone else took', async ({
     skip,

@@ -36,6 +36,8 @@ import { Link, useLocation, useParams } from 'react-router';
 import { DetailList } from '@/components/detail-list';
 import { PickupStatusBadge, ReadinessBadge } from '@/components/portal/pickup-status';
 import { EvidenceGrid } from '@/components/queues/evidence-grid';
+import { feePhrase } from '@/features/booking-confirmations/fee-wording';
+import { usePortalBookingConfirmations } from '@/features/booking-confirmations/queries';
 import {
   usePortalCertifyReadiness,
   usePortalJob,
@@ -169,6 +171,11 @@ function PickupDetail({
   const certify = usePortalCertifyReadiness();
   const setUrgency = usePortalSetUrgency();
   const requestChange = usePortalRequestChange();
+  /*
+   * Their own futile fee, from their rate card (7 Dec) — the copy used to say
+   * "$120" to everyone. No amount to quote: "a futile fee applies".
+   */
+  const futileFee = usePortalBookingConfirmations().data?.futileFee ?? null;
 
   const [changeOpen, setChangeOpen] = useState(false);
 
@@ -287,8 +294,8 @@ function PickupDetail({
           <Alert variant="warning" title="Please confirm this pickup is ready">
             <p>
               We send a truck on the strength of this confirmation. If the driver arrives and the
-              board is not stacked, not reachable, or mixed with other waste, a $120 futile fee
-              applies.
+              board is not stacked, not reachable, or mixed with other waste,{' '}
+              {feePhrase('a', futileFee, 'futile fee')} applies.
             </p>
             <Button size="sm" disabled={certify.isPending} onClick={() => void confirmReady()}>
               {certify.isPending && <Spinner label="Saving" />}
@@ -300,7 +307,13 @@ function PickupDetail({
 
       {job.status === 'futile' && (
         <Alert variant="destructive" title="We could not collect this pickup">
-          Our driver attended and was unable to collect. The photos below were taken on site. A $120
+          {/*
+            No amount here (7 Dec QA): the fee ALREADY ON this job is the one
+            that applies, and it can differ from the customer's current price —
+            quoting the current one read "$120" over a job charged $165. Anyone
+            allowed to see prices reads the job's own cost on this page.
+          */}
+          Our driver attended and was unable to collect. The photos below were taken on site. A
           futile fee applies whether the pickup is rebooked or cancelled — call the office on{' '}
           <a href="tel:1300395438" className="font-medium underline underline-offset-4">
             1300 395 438
@@ -431,7 +444,8 @@ function PickupDetail({
                           value: formatWeight(job.expectedWeightKg, 'Not given'),
                         }
                       : { label: 'Expected plasterboard', value: formatArea(job.expectedAreaM2) },
-                  ...(capturesWeight
+                  // A per-kg job's kg is what it is billed on, so it is shown whatever the account shows (7 Dec).
+                  ...(capturesWeight || job.weightPriced
                     ? [
                         {
                           label: 'Recovered weight',

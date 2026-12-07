@@ -152,7 +152,7 @@ export function buildOpenApiDocument(): ReturnType<typeof createDocument> {
     },
     servers: [
       { url: 'http://localhost:4000', description: 'Local development' },
-      { url: 'https://api.plastago.com.au', description: 'Production (placeholder)' },
+      { url: 'https://api.plastago.com.au', description: 'Production' },
     ],
     tags: [
       { name: 'Health', description: 'Liveness and readiness probes' },
@@ -175,7 +175,8 @@ export function buildOpenApiDocument(): ReturnType<typeof createDocument> {
           'server heard about it. A run that syncs at 17:00 otherwise collapses into one ' +
           'timestamp and the on-site durations — which an Extra Load Time charge is computed ' +
           'from — become fiction. `position` is nullable: a driver in a basement car park must ' +
-          'still be able to complete a job.\n\n' +
+          "still be able to complete a job. While a run is started, an action's `position` " +
+          "also moves the driver on the office's live map (see `sendLocation`).\n\n" +
           '2. **Send an `idempotency-key` header on every mutation** (UUID v4, one per queued ' +
           'operation, kept across retries). A phone replaying its outbox must not raise a ' +
           'second $120 futile charge. This IS enforced: a repeat of a key already seen replays ' +
@@ -386,6 +387,11 @@ export function buildOpenApiDocument(): ReturnType<typeof createDocument> {
             '`requiredPhotos[]` arrives as DATA rather than being fixed in the app: the ' +
             'prompts are configurable per site and per job, so a client that hard-codes the ' +
             'five standard slots will be wrong on the first site that differs.\n\n' +
+            'Slots that share a non-null `oneOfGroup` need only ONE uploaded photo between ' +
+            'them; list the group as one item. Every slot in a group is `required: false`, so ' +
+            'an app that predates groups is never blocked. Today `site-closed` and ' +
+            '`cars-on-site` share `leaving-site` — "Site closed", or "Cars on site" if the site ' +
+            'could not be closed; not both.\n\n' +
             '404 rather than 403 for a job on another driver\'s run: whether it exists is not ' +
             "this driver's business either.",
           security: signedIn,
@@ -428,10 +434,13 @@ export function buildOpenApiDocument(): ReturnType<typeof createDocument> {
         operationId: 'completeJob',
         summary: 'Finish the job',
         description:
-          'Carries the optional "anything worth recording?" note. The client should keep the ' +
-          'button disabled until the weights, the required photos and any mandatory risk ' +
-          'assessment are done — but the server enforces it too, and answers 409 when ' +
-          'something is missing.',
+          'Carries the optional "anything worth recording?" note. The app must keep the ' +
+          'button disabled until the weights, the photo checklist and any mandatory risk ' +
+          'assessment are done.\n\n' +
+          'The server answers 409 only for a missing mandatory risk assessment (or a job the ' +
+          'office cancelled). It does NOT refuse a completion for missing photos or weights — ' +
+          "a driver on site is never stuck — but the job's automatic invoice is held and the " +
+          'office is told what is missing.',
         body: CompletionSchema,
         path: JobIdPathSchema,
         success: 'Job completed',
@@ -447,7 +456,13 @@ export function buildOpenApiDocument(): ReturnType<typeof createDocument> {
           'typed to get past a field would be a guess that got invoiced.\n\n' +
           '`craneScaleKg` must be **null** on a hand load, never 0. There is no bag to lift, ' +
           'so no measurement exists — and a zero enters the tip-off reconciliation as "we ' +
-          'collected nothing", skewing every imputed weight on the run.',
+          'collected nothing", skewing every imputed weight on the run.\n\n' +
+          '`capturesWeight` is now true on every job: on a bagged job, record a weight for ' +
+          'every bag, and require it in the app before Save. The server still accepts an ' +
+          'empty `bagWeights` for a customer shown m² only (older apps, saves already ' +
+          'queued). For a customer shown m² and kg, and on a `chargedPerKg` job, a bagged ' +
+          'save is refused with 422 until every bag is weighed. The app cannot tell these ' +
+          'customers apart, so block Save on every bagged job. Hand load is unchanged.',
         body: WeightCaptureSchema,
         path: JobIdPathSchema,
         success: 'Weights recorded',
@@ -469,7 +484,8 @@ export function buildOpenApiDocument(): ReturnType<typeof createDocument> {
             'does not report back to this API, so only the caller can say the PUT landed.\n\n' +
             '`contentLength` is declared up front and signed in, so a phone that asks for a ' +
             '4 MB slot cannot then push 2 GB. `slot` matches a `RequiredPhoto.key`, or is ' +
-            'null for a free-form extra.',
+            'null for a free-form extra. For a slot in a `oneOfGroup`, one photo in any slot ' +
+            'of the group covers the group — send the slot the driver actually took.',
           security: signedIn,
           requestParams: { path: JobIdPathSchema },
           requestBody: jsonBody(PresignPhotoSchema),
@@ -715,8 +731,8 @@ export function buildOpenApiDocument(): ReturnType<typeof createDocument> {
           'afternoon one produces two dockets on one date; keyed by date the second would ' +
           'overwrite the first or the two would be summed, and either way the remainder could ' +
           'no longer be apportioned because the jobs it belongs to are no longer ' +
-          'identifiable. `date` is carried as a denormalised convenience for the day\'s ' +
-          'reports — the run is the key.\n\n' +
+          "identifiable. The server files the docket under the RUN's date; the `date` sent " +
+          'is still accepted but no longer used — the run is the key.\n\n' +
           'So the Tip-off screen is per run: a second run on the same day gets its own empty ' +
           'form, and "already recorded" is a property of the run, not the day.',
         body: TipOffEntrySchema,
@@ -788,11 +804,18 @@ export function buildOpenApiDocument(): ReturnType<typeof createDocument> {
             '`assigned`, `in-transit` or `arrived`. So sharing begins at the first "Start ' +
             'driving" of the day and ends when the last stop is done.\n\n' +
             '**409** when the driver has no started run today — nothing is stored. Stop ' +
-            'sending until a stop is started again. A 409 just after "Start driving" can mean ' +
-            'that status is still queued on the phone; carry on and the next ping lands once ' +
-            'it has synced.\n\n' +
+            'sending until a stop is started again. A 409 just after "Start driving" means ' +
+            'that status has not reached the server yet (still queued on the phone, or held ' +
+            'behind a refused action); carry on and the next ping lands once it has.\n\n' +
             '**Do not queue these offline.** A failed ping is dropped; the next one replaces ' +
-            'it. A ping older than 30 minutes is refused with 422. **429** above 12 a minute.\n\n' +
+            'it — send the current position. A ping older than 30 minutes is refused with ' +
+            '422. **429** above 12 a minute.\n\n' +
+            'On Android, keep pinging while the app is in the background: background location ' +
+            'needs a foreground service with its notification, and "Allow all the time".\n\n' +
+            'The `position` every job action carries (Start driving, Arrived, a photo, ' +
+            'Complete…) also moves the driver on the map, under the same rule: only while a ' +
+            'run is started, and only if under 30 minutes old. It is no substitute for the ' +
+            'ping — between actions the map has nothing else.\n\n' +
             'Positions are deleted 7 days after they were recorded.',
           security: signedIn,
           requestBody: jsonBody(LocationPingSchema),

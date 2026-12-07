@@ -47,6 +47,16 @@ const repository = vi.hoisted(() => ({ findBySuburb: vi.fn(), isArchived: vi.fn(
 
 vi.mock('../src/domains/places/place.repository.js', () => ({ placeRepository: repository }));
 
+// No zone has a pin, so no unlisted suburb is added automatically (7 Dec).
+vi.mock('../src/domains/settings/settings.repository.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../src/domains/settings/settings.repository.js')>();
+  return {
+    ...actual,
+    settingsRepository: { ...actual.settingsRepository, activeZones: () => Promise.resolve([]) },
+  };
+});
+
 const { createServer } = await import('../src/server.js');
 const app = createServer();
 
@@ -137,12 +147,20 @@ describe('GET /lookups/addresses/:id', () => {
       postcode: '2285',
       state: 'NSW',
       place: null,
+      outOfArea: false,
     });
   });
 
   it('says 404 when the address cannot be looked up', async () => {
     const response = await asRole('operations', path);
     expect(response.status).toBe(404);
+  });
+
+  // Matt, 7 Dec: only a booking form may have a suburb added — and says so in words.
+  it('refuses a forBooking flag that is not a yes or a no', async () => {
+    const response = await asRole('operations', `${path}&forBooking=perhaps`);
+    expect(response.status).toBe(422);
+    expect(maps.lookUpAddress).not.toHaveBeenCalled();
   });
 
   // A malformed id in the PATH is "nothing here" (see `validate`), and Google is never asked.

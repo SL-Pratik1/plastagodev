@@ -14,6 +14,7 @@ import {
   PortalJobListItemSchema,
   PortalJobMessageSchema,
   PortalJobSchema,
+  PortalOutOfAreaSchema,
   PortalScopeSchema,
   PortalSupervisorSchema,
   PricePreviewSchema,
@@ -88,6 +89,15 @@ export function createHttpPortalService(api: ApiClient): CustomerPortalService {
           method: 'POST',
           body: draft,
           schema: PricePreviewSchema,
+        }),
+      ),
+
+    /** 7 Dec — will this suburb + street carry the out-of-area charge? No figure. */
+    outOfArea: (placeId: string, address: string) =>
+      viaService(() =>
+        api.request(`${base}/out-of-area`, {
+          searchParams: { placeId, address },
+          schema: PortalOutOfAreaSchema,
         }),
       ),
 

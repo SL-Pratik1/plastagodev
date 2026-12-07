@@ -38,6 +38,7 @@ import {
 import { runRepository } from '../dispatch/run.repository.js';
 import { invoiceService } from '../invoices/invoice.service.js';
 import { jobService } from '../jobs/job.service.js';
+import { trackingService } from '../tracking/tracking.service.js';
 import { pricingService } from '../settings/pricing.service.js';
 import { settingsRepository } from '../settings/settings.repository.js';
 import {
@@ -87,6 +88,25 @@ const CONTAMINATION_CODE = 'contamination';
 const FUTILE_CODE = 'futile-pickup';
 /** M6.5, Matt 07:37 — bags collected beyond what the order allowed for. */
 const EXTRA_BAG_CODE = 'extra-bags';
+
+/**
+ * The position a job action carried, onto the office's live map (7 Dec) — so
+ * the driver's dot moves at every action even when the phone has stopped its
+ * 30-second pings in the background. Same rules as a ping (a started run
+ * today, no older than 30 minutes); never throws, because the action is
+ * already saved. Call it AFTER the action's write.
+ */
+function onLiveMap(
+  caller: DriverCaller,
+  position: GeoFix | null | undefined,
+  occurredAt: string | Date,
+): Promise<void> {
+  return trackingService.recordActionPosition({
+    driverId: caller.userId,
+    position: position ?? null,
+    occurredAt,
+  });
+}
 
 export const driverService = {
   /**
@@ -371,6 +391,8 @@ export const driverService = {
       latitude: input.position?.latitude ?? null,
       longitude: input.position?.longitude ?? null,
     });
+    // After the write, so "Start driving" counts as starting the run it is checked against.
+    await onLiveMap(caller, input.position, occurredAt);
 
     /*
      * M8.1 — "our driver is on the way".
@@ -437,6 +459,7 @@ export const driverService = {
       latitude: input.position?.latitude ?? null,
       longitude: input.position?.longitude ?? null,
     });
+    await onLiveMap(caller, input.position, occurredAt);
 
     /*
      * M8.2 · F24 — the completion summary, with the photo count.
@@ -493,19 +516,15 @@ export const driverService = {
     }
 
     /*
-     * An m²-only account never records kilograms (M2.3). Accepting one would put
-     * a weight on a certificate for a customer who does not buy that service.
+     * There is no "this account records square metres only" refusal any more
+     * (7 Dec). Matt: *"Bag weights should be recorded on all jobs for our own
+     * data. If the customer does not need the data, then they won't receive
+     * it."* Every bagged job is weighed; what the customer is shown is decided
+     * where it leaves the building — see `customerSeesWeight`.
      */
-    if (!stop.capturesWeight && sentAnyWeight) {
-      throw AppError.validation('This account records square metres only', [
-        {
-          path: perBag !== undefined && perBag.length > 0 ? 'bagWeights' : 'craneScaleKg',
-          message: 'No weight is recorded for this customer',
-        },
-      ]);
-    }
-
-    const { craneScaleKg, bagWeights } = resolveWeights(input, stop.capturesWeight);
+    const { craneScaleKg, bagWeights } = resolveWeights(input, {
+      weightRequired: stop.accountRecordsWeight || stop.chargedPerKg,
+    });
 
     /*
      * Charged per kg and bagged (27 Nov): the crane-scale kg IS the bill, so it
@@ -552,6 +571,7 @@ export const driverService = {
       latitude: input.position?.latitude ?? null,
       longitude: input.position?.longitude ?? null,
     });
+    await onLiveMap(caller, input.position, input.occurredAt);
 
     /*
      * Last, and deliberately not inside a transaction with the weights above.
@@ -630,6 +650,7 @@ export const driverService = {
       }),
     ]);
 
+    await onLiveMap(caller, input.position, input.takenAt);
     return { photoId, upload };
   },
 
@@ -768,6 +789,7 @@ export const driverService = {
         longitude: input.position?.longitude ?? null,
       });
     }
+    await onLiveMap(caller, input.position, occurredAt);
 
     /*
      * M2.6 — and people are told, now rather than when somebody opens a queue.
@@ -809,7 +831,7 @@ export const driverService = {
    * A replay is a success: the first attempt took the job off this driver's
    * run, so a queued copy arriving later can no longer find it on their sheet.
    */
-  async unarrive(jobId: string, _input: Unarrive, caller: DriverCaller): Promise<void> {
+  async unarrive(jobId: string, input: Unarrive, caller: DriverCaller): Promise<void> {
     const stop = await driverRepository.findJobForDriver(jobId, caller.userId);
 
     if (!stop) {
@@ -822,6 +844,7 @@ export const driverService = {
     }
 
     await jobService.clearArrival(jobId, { userId: caller.userId, name: caller.name }, 'driver');
+    await onLiveMap(caller, input.position, input.occurredAt);
   },
 
   /**
@@ -903,6 +926,7 @@ export const driverService = {
       longitude: input.position?.longitude ?? null,
     });
     await driverRepository.markContaminationOnTimeline(jobId, new Date());
+    await onLiveMap(caller, input.position, occurredAt);
 
     log.info(
       { jobId, jobNumber: stop.jobNumber, type: input.type, extent: input.extent, chargeRaised },
@@ -1045,6 +1069,7 @@ export const driverService = {
       latitude: input.position?.latitude ?? null,
       longitude: input.position?.longitude ?? null,
     });
+    await onLiveMap(caller, input.position, input.occurredAt);
 
     if (!input.safeToProceed) {
       log.warn(
@@ -1194,7 +1219,13 @@ export const driverService = {
     await driverRepository.recordTipOff({
       runId: input.runId,
       driverId: caller.userId,
-      date: input.date,
+      /*
+       * The RUN's day, never the one the phone sent (7 Dec). A docket entered
+       * after midnight, or replayed from the outbox the next morning, belongs
+       * to the run it weighs. `input.date` is still accepted — older apps send
+       * it — and ignored.
+       */
+      date: run.date,
       totalKg: input.totalKg,
       docketReference: input.docketReference,
       // The wire calls it an id; it is the storage key the run-scoped upload returned.
@@ -1729,26 +1760,36 @@ const MAX_STOP_KG = 20000;
  * ── Why `undefined` and `[]` are not the same ─────────────────────────────
  * `undefined` is a phone that queued this pickup offline before per-bag capture
  * shipped: it has a total and no breakdown, and rejecting it would discard a
- * collection that physically happened. `[]` is a current client saying nothing
- * was lifted — a hand load, or an m²-only account (M2.3).
+ * collection that physically happened. `[]` is a client saying nothing was
+ * lifted — a hand load, or a bagged job on an m²-only account from a phone
+ * that predates 7 Dec, when those were never weighed.
+ *
+ * ── Lenient on purpose (7 Dec) ────────────────────────────────────────────
+ * Every bagged job is weighed now, but the PHONE enforces that, not this. A
+ * phone queues its saves in an outbox, and a refusal the server did not make
+ * yesterday strands a save that is already queued. So:
+ *   • `weightRequired` (the account records weight, or the job is charged per
+ *     kg) — one reading per bag, exactly as before;
+ *   • otherwise an empty list is still accepted (no crane kg), and a list
+ *     that is not empty must still have one reading per bag.
  */
 function resolveWeights(
   input: WeightCapture,
-  capturesWeight: boolean,
+  rule: { weightRequired: boolean },
 ): { craneScaleKg: number | null; bagWeights: number[] } {
   if (input.bagWeights === undefined) {
     return { craneScaleKg: input.craneScaleKg, bagWeights: [] };
   }
 
   const bagWeights = input.bagWeights;
-  const weighable = capturesWeight && input.loadType === 'bagged';
+  const mustMatch = input.loadType === 'bagged' && (rule.weightRequired || bagWeights.length > 0);
 
   /*
    * One reading per bag, or the breakdown does not describe the load that was
    * collected. Refusing here rather than at month end matters: the driver is
    * still on site and can put the missing bag back on the scale.
    */
-  if (weighable && bagWeights.length !== input.bagCount) {
+  if (mustMatch && bagWeights.length !== input.bagCount) {
     const bagsWere = input.bagCount === 1 ? 'bag was' : 'bags were';
     const weightsWere = bagWeights.length === 1 ? 'weight was' : 'weights were';
 

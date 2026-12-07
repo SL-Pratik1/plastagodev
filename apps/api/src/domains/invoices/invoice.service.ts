@@ -1,5 +1,6 @@
 import {
   BILLED_WEIGHT_SOURCE_LABELS,
+  unmetPhotoRules,
   type Invoice,
   type InvoiceChangeAction,
   type InvoiceChargeAdd,
@@ -553,9 +554,12 @@ export const invoiceService = {
       // Charged per kg with no kg (16 Nov) — held the same way.
       const missingKg = lacksWeight(job);
       outcome.held = [
-        ...REQUIRED_PHOTOS.filter(
-          (slot) => slot.required && !evidence.uploadedSlots.includes(slot.key),
-        ).map((slot) => `the ${slot.label.toLowerCase()} photo`),
+        // The same rules the driver's Complete button reads, so a job the phone
+        // let through as photographed is never held here as missing a shot —
+        // e.g. Cars on site taken instead of Site closed (7 Dec).
+        ...unmetPhotoRules(REQUIRED_PHOTOS, evidence.uploadedSlots).map(
+          (rule) => `the ${rule.label.toLowerCase()} photo`,
+        ),
         ...(evidence.weightsRecorded ? [] : ['what was collected']),
         ...(missingArea ? ['its m²'] : []),
         ...(missingKg ? ['its kg'] : []),

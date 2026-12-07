@@ -262,7 +262,7 @@ function withQueued(job: DriverJob, queued: QueuedForJob | undefined): DriverJob
     ...(weights
       ? {
           weightsRecordedAt: weights.occurredAt,
-          craneScaleKg: weights.craneScaleKg,
+          craneScaleKg: queuedCraneKg(weights),
           bagWeights: weights.bagWeights ?? job.bagWeights,
         }
       : {}),
@@ -280,6 +280,21 @@ function withQueued(job: DriverJob, queued: QueuedForJob | undefined): DriverJob
         ? { reportedAt: report.occurredAt, type: report.type, extent: report.extent }
         : null),
   };
+}
+
+/**
+ * The crane-scale total a queued weights save will come back with.
+ *
+ * The form sends the readings in `bagWeights` and leaves `craneScaleKg` null —
+ * the server adds them up. Copying that null onto the job while the save waited
+ * in the outbox made a weighed bagged job read "hand load, weight worked out at
+ * tip-off" until it synced (found in QA, 7 Dec — every bagged job is weighed
+ * now, so every queued bagged save showed it). Rounded like the server does.
+ */
+function queuedCraneKg(weights: WeightCapture): number | null {
+  const readings = weights.bagWeights ?? [];
+  if (readings.length === 0) return weights.craneScaleKg;
+  return Math.round(readings.reduce((sum, kg) => sum + kg, 0));
 }
 
 /** The queue only needs to know the reply parsed. */

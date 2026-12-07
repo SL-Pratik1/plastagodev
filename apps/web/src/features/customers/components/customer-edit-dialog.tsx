@@ -159,7 +159,8 @@ export function CustomerEditDialog({
           nothing could be changed. It now opens the real edit, or says who can.
         */}
         <Alert variant="neutral" title="Commercial terms are not on this form">
-          The rate card, payment terms, PO policy and capture mode have their own edit.{' '}
+          The rate card, payment terms, PO policy and what the customer sees (m² or m² and kg) have
+          their own edit.{' '}
           {onChangeCommercialTerms ? (
             <button
               type="button"

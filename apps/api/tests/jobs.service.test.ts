@@ -36,6 +36,8 @@ const account = {
   rateCardId: '6a000000000000000000c1d0' as const,
   status: 'active' as 'active' | 'inactive',
   riskAssessmentRequired: true,
+  // Matt, 7 Dec — the job copies the customer's; see `jobs.unlisted-suburb.test.ts`.
+  inductionRequired: false,
 };
 
 let accountScope: { accountId: string | null } | null = null;

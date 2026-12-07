@@ -20,6 +20,8 @@ import {
 import { Link } from 'react-router';
 import { PickupStatusBadge } from '@/components/portal/pickup-status';
 import { StatCard } from '@/components/stat-card';
+import { feePhrase } from '@/features/booking-confirmations/fee-wording';
+import { usePortalBookingConfirmations } from '@/features/booking-confirmations/queries';
 import { usePortalDashboard, usePortalScope } from '@/features/portal/queries';
 import { describeError } from '@/lib/error-message';
 import { formatArea, formatDate, formatKilograms, formatMoney } from '@/lib/format';
@@ -46,6 +48,8 @@ import { formatArea, formatDate, formatKilograms, formatMoney } from '@/lib/form
 export function PortalDashboardPage() {
   const scope = usePortalScope();
   const { data, error, isPending, refetch } = usePortalDashboard();
+  // Their own futile fee, from their rate card (7 Dec) — not a "$120" typed in.
+  const futileFee = usePortalBookingConfirmations().data?.futileFee ?? null;
 
   if (error && !data) {
     const described = describeError(error);
@@ -162,9 +166,10 @@ export function PortalDashboardPage() {
         <Alert variant="warning" title="Confirm your sites are ready">
           <p>
             {data?.awaitingReadinessConfirmation} booked pickup
-            {data?.awaitingReadinessConfirmation === 1 ? '' : 's'} have not been confirmed ready. If
-            the driver arrives and the board is not accessible, a $120 futile fee applies — a
-            30-second confirmation is the cheapest way to avoid it.
+            {data?.awaitingReadinessConfirmation === 1 ? ' has' : 's have'} not been confirmed
+            ready. If the driver arrives and the board is not accessible,{' '}
+            {feePhrase('a', futileFee, 'futile fee')} applies — a 30-second confirmation is the
+            cheapest way to avoid it.
           </p>
           <Link
             to="/portal/jobs?readiness=pending"
@@ -216,8 +221,8 @@ export function PortalDashboardPage() {
             hint="Square metres, completed pickups"
             isPending={isPending}
           />
-          {/* Weight only where the account records it. A zero would read as
-              "nothing was recovered", which is a different claim (M2.3). */}
+          {/* Weight only where the customer is shown it (7 Dec). A zero would
+              read as "nothing was recovered", which is a different claim. */}
           {scope.data?.capturesWeight === true ? (
             <StatCard
               label="Diverted from landfill"

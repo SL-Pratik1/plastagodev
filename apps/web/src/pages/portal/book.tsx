@@ -37,7 +37,17 @@ import * as z from 'zod';
 import { AddressAutocomplete } from '@/components/address-autocomplete';
 import { PlacePicker } from '@/components/place-picker';
 import { useHideSupportBubble } from '@/components/support/use-hide-support-bubble';
-import { usePortalBook, usePortalQuote, usePortalScope } from '@/features/portal/queries';
+import { useCurrentUser } from '@/features/auth/auth-context';
+import {
+  BOOKING_CONFIRMATIONS_WITHOUT_FEES,
+  usePortalBookingConfirmations,
+} from '@/features/booking-confirmations/queries';
+import {
+  usePortalBook,
+  usePortalOutOfArea,
+  usePortalQuote,
+  usePortalScope,
+} from '@/features/portal/queries';
 import { todayInSydney } from '@/lib/business-day';
 import { describeError } from '@/lib/error-message';
 import { formatMoney } from '@/lib/format';
@@ -92,8 +102,7 @@ const FormSchema = z.object({
   placeId: z.string().min(1, 'Choose the suburb from the list'),
   builderName: z.string().trim().max(120, 'Keep the builder name under 120 characters'),
   accessNotes: z.string().trim().max(1000, 'Keep access notes under 1000 characters'),
-  gateHours: z.string().trim().max(120, 'Keep gate hours under 120 characters'),
-  inductionRequired: z.boolean(),
+  // No gate hours or induction here (Matt, 7 Dec): induction is the customer's setting.
   siteContactName: z.string().trim().max(80, 'Keep the contact name under 80 characters'),
   /*
    * Checked in its STORED form, after `normaliseMobile` turns "+61 412 345 678"
@@ -146,14 +155,16 @@ const FormSchema = z.object({
   serviceLevel: z.enum(['standard', 'urgent']),
   poNumber: z.string().trim().max(60, 'A PO or job reference is at most 60 characters'),
   notes: z.string().trim().max(1000, 'Keep notes under 1000 characters'),
-  jobReady: z.literal(true, {
-    error: 'Confirm the board will be stacked and ready on this date',
-  }),
+  /*
+   * Worded for ANY label (7 Dec): a Super Admin rewords the three ticks in
+   * Settings, so an error naming today's wording could contradict the box.
+   */
+  jobReady: z.literal(true, { error: 'Tick this to confirm it — every pickup needs all three' }),
   truckAccessible: z.literal(true, {
-    error: 'Confirm a truck can reach the pile — this is the top cause of futile pickups',
+    error: 'Tick this to confirm it — every pickup needs all three',
   }),
   freeOfContaminants: z.literal(true, {
-    error: 'Confirm the plasterboard is free of timber, insulation and other waste',
+    error: 'Tick this to confirm it — every pickup needs all three',
   }),
 });
 
@@ -168,6 +179,22 @@ export function PortalBookPage() {
   const now = useNow(300_000);
   const scope = usePortalScope();
   const book = usePortalBook();
+  /*
+   * A site supervisor IS usually the site contact (Matt, 7 Dec: "This section
+   * should autofill for a builder site supervisor user"), so their own name,
+   * mobile and email start in the three boxes — still editable, for the day
+   * somebody else is on site. Blank where their login has none.
+   */
+  const user = useCurrentUser();
+  const isSupervisor = user.role === 'customer-site-supervisor';
+  /*
+   * "Confirm before you book" (Matt, 7 Dec): worded in Settings by a Super
+   * Admin, with THIS customer's own futile and contamination fees filled in.
+   * Until it loads (or if it cannot), the standard wording with no amounts —
+   * never a figure that might be wrong.
+   */
+  const confirmations = usePortalBookingConfirmations();
+  const wording = confirmations.data ?? BOOKING_CONFIRMATIONS_WITHOUT_FEES;
 
   /*
    * The chosen suburb, held beside the form.
@@ -209,11 +236,9 @@ export function PortalBookPage() {
       placeId: params.get('place') ?? '',
       builderName: '',
       accessNotes: '',
-      gateHours: '',
-      inductionRequired: false,
-      siteContactName: '',
-      siteContactMobile: '',
-      siteContactEmail: '',
+      siteContactName: isSupervisor ? user.name : '',
+      siteContactMobile: isSupervisor ? (user.mobile ?? '') : '',
+      siteContactEmail: isSupervisor ? (user.email ?? '') : '',
       readyDate: '',
       /*
        * `null`, not `''` — what a fixed-price booking sends.
@@ -245,6 +270,14 @@ export function PortalBookPage() {
    * out of area, and each new street is a Google lookup on the server.
    */
   const quoteAddress = useDebouncedValue((watched.addressLine ?? '').trim(), 700);
+  /*
+   * Out of area (Matt, 7 Dec) — an unlisted suburb now books as out of area.
+   * Said in plain words, no figure: a site supervisor sees no prices, and an
+   * administrator reads the amount in the estimate. Asked of the server with
+   * the suburb and street as they stand, so the note matches the charge
+   * however the suburb was chosen (7 Dec QA: picked by hand, it used to vanish).
+   */
+  const outOfArea = usePortalOutOfArea(watched.placeId ?? '', quoteAddress);
 
   /*
    * Whether the m² is REQUIRED — everyone, unless their rate card charges a
@@ -355,8 +388,12 @@ export function PortalBookPage() {
         placeId: values.placeId,
         builderName: values.builderName,
         accessNotes: values.accessNotes,
-        gateHours: values.gateHours,
-        inductionRequired: values.inductionRequired,
+        /*
+         * Off the form (Matt, 7 Dec). Gate hours stays in the contract for older
+         * clients; induction comes from the CUSTOMER's setting, whatever is sent.
+         */
+        gateHours: '',
+        inductionRequired: false,
         // Matt, 21 Oct: *"There will never be a crane on site."*
         craneAvailable: false,
         siteContactName: values.siteContactName,
@@ -472,12 +509,13 @@ export function PortalBookPage() {
                         onChange={field.onChange}
                         onBlur={field.onBlur}
                         placeholder="e.g. 46 Allambie Circuit"
+                        forBooking
                         onPick={(address) => {
                           setValue('addressLine', address.addressLine, { shouldValidate: true });
                           setPlace(address.place);
                           setValue('placeId', address.place?.id ?? '', { shouldValidate: true });
                           setUnservicedSuburb(
-                            address.place ? null : `${address.suburb} ${address.postcode}`,
+                            address.place ? null : `${address.suburb} ${address.postcode}`.trim(),
                           );
                         }}
                       />
@@ -517,9 +555,11 @@ export function PortalBookPage() {
                   required
                   error={errors.placeId?.message}
                   hint={
-                    unservicedSuburb && !place
-                      ? `That address is in ${unservicedSuburb} — we do not service it yet. Call the office on 1300 395 438.`
-                      : 'Start typing — we only service Sydney, Wollongong and Newcastle.'
+                    unservicedSuburb !== null && !place
+                      ? unservicedSuburb === ''
+                        ? 'We could not tell the suburb from that address — choose it from the list.'
+                        : `That address is in ${unservicedSuburb} — we cannot book it online. Call the office on 1300 395 438.`
+                      : 'Pick your street address above and this fills in, or start typing a suburb.'
                   }
                 >
                   {(aria) => (
@@ -536,6 +576,12 @@ export function PortalBookPage() {
                 </Field>
               )}
             />
+
+            {outOfArea.data?.outOfArea === true && place !== null && (
+              <Alert variant="warning">
+                This address is outside our usual area — an out-of-area charge applies.
+              </Alert>
+            )}
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Field
@@ -669,9 +715,12 @@ export function PortalBookPage() {
           Asked HERE rather than of the office because the person booking is the
           one standing on the site. Matt’s "four fields, not seventeen" is about
           not asking a supervisor for square metres they cannot know (25:19);
-          gate hours and whether an induction is needed are the opposite — they
-          are what only they know. All optional, so the short path through this
-          form is unchanged.
+          the contact and access notes are the opposite — they are what only they
+          know. All optional, so the short path through this form is unchanged.
+
+          Matt, 7 Dec: gate hours and the induction tick are gone. Induction is
+          the CUSTOMER's setting (the office sets it on the customer), and the
+          supervisor's own details start in the contact boxes.
         */}
         <Card>
           <CardHeader>
@@ -738,17 +787,6 @@ export function PortalBookPage() {
             </Field>
 
             <Field
-              id="book-gate-hours"
-              label="Gate hours"
-              hint="When the site can actually be entered."
-              error={errors.gateHours?.message}
-            >
-              {(control) => (
-                <Input {...control} placeholder="e.g. 6:30am – 3:30pm" {...register('gateHours')} />
-              )}
-            </Field>
-
-            <Field
               id="book-access-notes"
               label="Access notes"
               error={errors.accessNotes?.message}
@@ -763,16 +801,6 @@ export function PortalBookPage() {
                 />
               )}
             </Field>
-
-            <label className="flex items-start gap-2.5 text-sm">
-              <Checkbox className="mt-0.5" {...register('inductionRequired')} />
-              <span>
-                <span className="block font-medium">Induction required</span>
-                <span className="block text-xs text-muted-foreground">
-                  The driver cannot start without one.
-                </span>
-              </span>
-            </label>
 
             {/* No "Crane on site": Matt, 21 Oct — *"There will never be a crane on site."* */}
           </CardContent>
@@ -843,31 +871,30 @@ export function PortalBookPage() {
         {/* ── M5.2 · W86 — the three certifications ─────────────────────── */}
         <Card className="border-warning/40">
           <CardHeader>
-            <CardTitle className="text-base">Confirm before you book</CardTitle>
-            <p className="text-xs text-muted-foreground">
-              These three confirmations are recorded against your name and the time you made them.
-              If the truck arrives and one of them is not true, a $120 futile fee applies.
-            </p>
+            <CardTitle className="text-base">{wording.title}</CardTitle>
+            {wording.intro !== '' && (
+              <p className="text-xs text-muted-foreground">{wording.intro}</p>
+            )}
           </CardHeader>
           <CardContent className="space-y-3">
             <CertifyRow
               id="cert-ready"
-              label="The plasterboard will be stacked and ready on this date"
-              hint="Not still on the walls, not behind other trades' materials."
+              label={wording.readyLabel}
+              hint={wording.readyHint}
               error={errors.jobReady?.message}
               register={register('jobReady')}
             />
             <CertifyRow
               id="cert-access"
-              label="A truck can get to the pile"
-              hint="This is the single most common reason a pickup fails."
+              label={wording.accessLabel}
+              hint={wording.accessHint}
               error={errors.truckAccessible?.message}
               register={register('truckAccessible')}
             />
             <CertifyRow
               id="cert-clean"
-              label="The plasterboard is free of timber, insulation and other waste"
-              hint="Contaminated loads carry a $90 charge and are photographed on site."
+              label={wording.cleanLabel}
+              hint={wording.cleanHint}
               error={errors.freeOfContaminants?.message}
               register={register('freeOfContaminants')}
             />
@@ -983,16 +1010,18 @@ function CertifyRow({
         <Checkbox
           id={id}
           aria-invalid={error !== undefined}
-          aria-describedby={error ? `${id}-error` : `${id}-hint`}
+          aria-describedby={error ? `${id}-error` : hint !== '' ? `${id}-hint` : undefined}
           {...register}
         />
         <div className="min-w-0">
           <Label htmlFor={id} className="font-normal">
             {label}
           </Label>
-          <p id={`${id}-hint`} className="text-xs text-muted-foreground">
-            {hint}
-          </p>
+          {hint !== '' && (
+            <p id={`${id}-hint`} className="text-xs text-muted-foreground">
+              {hint}
+            </p>
+          )}
         </div>
         {error === undefined && (
           <CheckCircle2Icon aria-hidden className="ml-auto size-4 shrink-0 text-transparent" />

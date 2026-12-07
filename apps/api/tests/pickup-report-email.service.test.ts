@@ -41,6 +41,8 @@ const accounts = new Map<string, Account>();
 const mailed: OutboundEmail[] = [];
 const failingAddresses = new Set<string>();
 const reportRequests: PickupVolumeFilters[] = [];
+/** Whose kg each report was asked to show (7 Dec) — see `WeightShown`. */
+const weightsShown: Array<string | undefined> = [];
 let pickupsInMonth = 3;
 
 vi.mock('../src/domains/reports/pickup-report-email.repository.js', () => ({
@@ -145,8 +147,12 @@ vi.mock('../src/domains/brands/brand.repository.js', () => ({
 }));
 
 vi.mock('../src/domains/reports/report.service.js', () => ({
-  buildPickupVolumeReport: (filters: PickupVolumeFilters): Promise<PickupVolumeReport> => {
+  buildPickupVolumeReport: (
+    filters: PickupVolumeFilters,
+    shown?: string,
+  ): Promise<PickupVolumeReport> => {
     reportRequests.push(filters);
+    weightsShown.push(shown);
     const rows = Array.from({ length: pickupsInMonth }, (_, index) => ({
       jobId: `b0000000000000000000000${String(index + 1)}`,
       jobNumber: 61300 + index,
@@ -253,6 +259,7 @@ beforeEach(() => {
   mailed.length = 0;
   failingAddresses.clear();
   reportRequests.length = 0;
+  weightsShown.length = 0;
   pickupsInMonth = 3;
   setSendChoices(new Map());
   accounts.set(CLARENDON, account(CLARENDON, 'Clarendon Homes'));
@@ -338,6 +345,26 @@ describe('on the 1st', () => {
     expect(text).toContain('Site Data');
     expect(text).toContain('1 Allambie Circuit');
     expect(text).toContain('Total — 3 pickups');
+  });
+
+  /*
+   * 7 Dec — every bagged job is weighed now, so the report must ask for only
+   * the kg this customer is shown: every job's on m² and kg, else per-kg
+   * jobs' alone. The repository applies it to the rows and every total.
+   */
+  it('asks for only the kg the customer is shown', async () => {
+    accounts.set(CLARENDON, account(CLARENDON, 'Clarendon Homes', { captureMode: 'area-only' }));
+    accounts.set(DOMAINE, account(DOMAINE, 'Domaine Homes', { captureMode: 'area-and-weight' }));
+    settings.set(CLARENDON, { enabled: true, emails: ['a@clarendon.com.au'], freightItemIds: [] });
+    settings.set(DOMAINE, { enabled: true, emails: ['b@domaine.com.au'], freightItemIds: [] });
+
+    await pickupReportEmailService.runMonthly('2026-11-01');
+
+    const byAccount = new Map(
+      reportRequests.map((filters, index) => [filters.accountIds[0], weightsShown[index]]),
+    );
+    expect(byAccount.get(CLARENDON)).toBe('per-kg');
+    expect(byAccount.get(DOMAINE)).toBe('every');
   });
 
   it('goes to the Accounts contact when no address is typed — not the site or sustainability one', async () => {

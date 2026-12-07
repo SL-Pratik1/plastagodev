@@ -26,6 +26,15 @@ const repository = {
 
 vi.mock('../src/domains/places/place.repository.js', () => ({ placeRepository: repository }));
 
+/*
+ * No zone has a pin here, so nothing is out of area and no unlisted suburb is
+ * added automatically (7 Dec) — that rule has its own suite in
+ * `places.unlisted-suburb.test.ts`.
+ */
+vi.mock('../src/domains/settings/settings.repository.js', () => ({
+  settingsRepository: { activeZones: () => Promise.resolve([]) },
+}));
+
 const { placeService } = await import('../src/domains/places/place.service.js');
 
 const SESSION = '3f2b8c1e-7a4d-4e9b-9c2a-1d5e6f7a8b9c';
@@ -41,6 +50,7 @@ const KELLYVILLE: Place = {
   longitude: 150.95,
   label: 'Kellyville NSW 2155',
   archived: false,
+  addedFromBooking: false,
 };
 
 const PARTS = {
@@ -104,12 +114,14 @@ describe('looking up a picked address', () => {
     await expect(placeService.lookUpAddress('ChIJ46', SESSION)).resolves.toEqual({
       ...PARTS,
       place: KELLYVILLE,
+      outOfArea: false,
     });
     expect(maps.lookUpAddress).toHaveBeenCalledWith({ id: 'ChIJ46', sessionToken: SESSION });
     // Matched on both, because suburb names repeat across postcodes.
     expect(repository.findBySuburb).toHaveBeenCalledWith('Kellyville', '2155');
   });
 
+  // With no zone pinned there is nothing to add it under (7 Dec).
   it('gives no suburb when PlastaGo does not service it', async () => {
     repository.findBySuburb.mockResolvedValueOnce(null);
 

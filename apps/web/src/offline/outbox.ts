@@ -1,5 +1,6 @@
 import { ApiRequestError } from '@plastago/api-client';
 import { db, META_KEYS, type OutboxOperation } from './db';
+import { describeRefusal } from './describe-refusal';
 import { isEffectivelyOffline, sendOperation, subscribeSimulatedOffline } from './transport';
 
 export const MAX_ATTEMPTS = 8;
@@ -147,7 +148,7 @@ export async function flushOutbox(): Promise<{ sent: number; failed: number }> {
         sent += 1;
       } catch (error) {
         failed += 1;
-        const message = error instanceof Error ? error.message : 'Unknown error';
+        const message = describeRefusal(error);
 
         /*
          * Signed out. Nothing is wrong with the action, so it keeps its

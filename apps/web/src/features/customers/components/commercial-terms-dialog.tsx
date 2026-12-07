@@ -204,10 +204,10 @@ export function CommercialTermsDialog({
 
           <Field
             id="ct-capture"
-            label="What we record"
+            label="What the customer sees"
             required
             error={errors.captureMode}
-            hint="Weight is needed for recycling certificates."
+            hint="Drivers weigh every bagged job. m² and kg shows those weights to this customer, and certificates need it. A job charged per kg always shows its kg."
           >
             {(aria) => (
               <Select

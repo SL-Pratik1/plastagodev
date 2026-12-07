@@ -12,8 +12,9 @@ import { useAddPhoto, useDriverJob, useRemovePhoto } from '@/features/driver/que
  * Photo capture (M4.5 · F7, F14, W28, W34).
  *
  * ── Their protocol, prompted rather than remembered ───────────────────────
- * Front of site · pile before · pile after · site closed · and cars on site if
- * it could not be closed. Typically ten photos a job, sometimes twenty, and no
+ * Front of site · pile before · pile after · then site closed, or cars on site
+ * instead if it could not be closed — one of the two, not both (7 Dec).
+ * Typically ten photos a job, sometimes twenty, and no
  * limit — Matt was explicit. The last shot is pure commercial defence: *"we get
  * blamed for leaving everything open, so we take evidential proof that this
  * person was still here when we left."*
@@ -163,7 +164,8 @@ export function DriverJobPhotosPage() {
         </Alert>
       ) : (
         <Alert variant="warning" title={`${String(missing.length)} still needed`}>
-          {missing.map((slot) => slot.label).join(', ')}
+          {/* A group reads as one item: "Site closed or Cars on site". */}
+          {missing.map((rule) => rule.label).join(', ')}
         </Alert>
       )}
 

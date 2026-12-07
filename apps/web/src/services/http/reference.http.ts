@@ -141,10 +141,11 @@ export function createHttpLookupService(api: ApiClient): LookupService {
         }),
       ),
 
-    address: (id: string, session: string) =>
+    address: (id: string, session: string, forBooking = false) =>
       viaService(() =>
         api.request(`${base}/addresses/${encodeURIComponent(id)}`, {
-          searchParams: { session },
+          // A booking form may have an unlisted suburb added as out of area (7 Dec).
+          searchParams: forBooking ? { session, forBooking: 'true' } : { session },
           schema: AddressDetailsSchema,
         }),
       ),

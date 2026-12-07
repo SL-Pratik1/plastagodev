@@ -1165,6 +1165,62 @@ export const jobRepository = {
     return changed.map((row) => ({ id: row._id.toHexString(), jobNumber: row.jobNumber }));
   },
 
+  /**
+   * Matt, 7 Dec — carry a customer's changed induction rule onto its open jobs.
+   *
+   * The twin of `setRiskAssessmentOnOpenJobs` above, and bound by the same
+   * rules: `inStatuses` is the whole boundary and the service owns it; a
+   * finished job keeps the rule it was done under; only jobs that actually
+   * change are written and returned, so a repeated call is a no-op.
+   *
+   * ⚠️ Matched on the value a job SHOWS, not on `$ne`. A job from before the
+   * field existed has no `inductionRequired` at all and reads as "no badge".
+   * `$ne: false` would match it, rewrite it to the false it already shows, and
+   * put "Site induction no longer required" on the trail of a job that never
+   * had one.
+   */
+  async setInductionOnOpenJobs(
+    accountId: string,
+    required: boolean,
+    inStatuses: readonly JobStatus[],
+  ): Promise<Array<{ id: string; jobNumber: number }>> {
+    if (!mongoose.isValidObjectId(accountId)) return [];
+
+    const filter = {
+      accountId: new mongoose.Types.ObjectId(accountId),
+      status: { $in: [...inStatuses] },
+      // On: every job not already on. Off: only the jobs that are on.
+      inductionRequired: required ? { $ne: true } : true,
+    };
+
+    const candidates = await JobModel.find(filter, { jobNumber: 1 }).lean<
+      Array<{ _id: mongoose.Types.ObjectId; jobNumber: number }>
+    >();
+    if (candidates.length === 0) return [];
+
+    const ids = candidates.map((row) => row._id);
+    const result = await JobModel.updateMany(
+      { ...filter, _id: { $in: ids } },
+      { $set: { inductionRequired: required } },
+    );
+
+    /*
+     * The filter is re-applied on the write, so a job that finished between
+     * the read and the write is left alone — and then must not be reported.
+     * Re-read which ones now carry the new value, as the risk-assessment
+     * twin does.
+     */
+    const changed =
+      result.modifiedCount === candidates.length
+        ? candidates
+        : await JobModel.find(
+            { _id: { $in: ids }, inductionRequired: required },
+            { jobNumber: 1 },
+          ).lean<Array<{ _id: mongoose.Types.ObjectId; jobNumber: number }>>();
+
+    return changed.map((row) => ({ id: row._id.toHexString(), jobNumber: row.jobNumber }));
+  },
+
   async addComment(input: CreateCommentInput): Promise<JobComment> {
     const created = await JobCommentModel.create({
       jobId: new mongoose.Types.ObjectId(input.jobId),

@@ -1396,6 +1396,52 @@ describe('invoicing on completion — Send automatically (21 Oct)', () => {
     expect(officeBells[0]?.body).toContain('the pile before photo');
   });
 
+  /*
+   * 7 Dec — "site closed photo or cars still on-site photo, not both". A driver
+   * who could not close the site takes Cars on site INSTEAD, and the job is
+   * billed like any other: the hold reads the same rule as the Complete button.
+   */
+  it('invoices a job with Cars on site taken instead of Site closed', async () => {
+    evidence = {
+      uploadedSlots: ['front-of-site', 'pile-before', 'pile-after', 'cars-on-site'],
+      weightsRecorded: true,
+    };
+
+    const result = await invoiceService.invoiceCompletedJob(JOB.id);
+
+    expect(result.held).toEqual([]);
+    expect(invoices.all).toHaveLength(1);
+    expect(invoices.all[0]).toMatchObject({ kind: 'base', status: 'sent' });
+    expect(officeBells).toHaveLength(0);
+  });
+
+  it('invoices a job with both Site closed and Cars on site — taking both is never held', async () => {
+    evidence = {
+      uploadedSlots: [...ALL_REQUIRED_SLOTS, 'cars-on-site'],
+      weightsRecorded: true,
+    };
+
+    const result = await invoiceService.invoiceCompletedJob(JOB.id);
+
+    expect(result.held).toEqual([]);
+    expect(invoices.all).toHaveLength(1);
+  });
+
+  it('holds back a job with neither Site closed nor Cars on site, naming them as ONE photo', async () => {
+    evidence = {
+      uploadedSlots: ['front-of-site', 'pile-before', 'pile-after'],
+      weightsRecorded: true,
+    };
+
+    const result = await invoiceService.invoiceCompletedJob(JOB.id);
+
+    expect(invoices.all).toHaveLength(0);
+    expect(result.held).toEqual(['the site closed or cars on site photo']);
+    expect(officeBells[0]?.body).toBe(
+      'It was completed without the site closed or cars on site photo. Check the job and use Raise invoice.',
+    );
+  });
+
   it('holds back a job with nothing recorded as collected', async () => {
     evidence = { uploadedSlots: [...ALL_REQUIRED_SLOTS], weightsRecorded: false };
 

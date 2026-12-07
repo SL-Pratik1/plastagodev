@@ -24,24 +24,65 @@ export type OutOfAreaAnswer =
   /** Outside every zone, but the road distance could not be had. */
   | { kind: 'unknown'; zoneId: string; zoneLabel: string };
 
-export async function outOfAreaFor(point: LatLng): Promise<OutOfAreaAnswer> {
-  const zones = (await settingsRepository.activeZones()).flatMap((zone) =>
+/** A zone that takes part: it has a pin and a radius. */
+export interface PinnedZone {
+  id: string;
+  label: string;
+  pin: { latitude: number; longitude: number; radiusKm: number };
+}
+
+/** The active zones that have a pin — the only ones that take part. */
+export async function pinnedZones(): Promise<PinnedZone[]> {
+  return (await settingsRepository.activeZones()).flatMap((zone) =>
     zone.pin ? [{ id: zone.id, label: zone.label, pin: zone.pin }] : [],
   );
-  if (zones.length === 0) return { kind: 'inside' };
+}
 
-  let nearest: (typeof zones)[number] | null = null;
-  let nearestGap = Number.POSITIVE_INFINITY;
+/**
+ * The zone a point belongs with, and whether it is inside that zone's circle.
+ *
+ * ── One rule, two callers, so they cannot drift ───────────────────────────
+ * `outOfAreaFor` below measures the km from this zone, and (Matt, 7 Dec) an
+ * unlisted NSW suburb picked on a booking is ADDED to the register under this
+ * zone (`placeService.lookUpAddress`), which is what prices it. If the two
+ * chose differently, a job could be priced at one zone's rates and charged
+ * the km from another's edge.
+ *
+ * The rule:
+ *  • inside one circle → that zone;
+ *  • inside several (circles can overlap) → the one whose PIN is nearest, so a
+ *    point a kilometre from one zone's centre is never handed to a wider
+ *    neighbour whose circle merely reaches it;
+ *  • inside none → the one whose EDGE is nearest — straight distance from the
+ *    pin less its radius — which is the zone the out-of-area km are counted
+ *    from (Matt, 16 Nov: "from the edge of the nearest zone").
+ * Straight line only: no Google call, so this is safe on every address pick.
+ *
+ * Null when no zone has a pin.
+ */
+export function zoneFor(
+  point: LatLng,
+  zones: readonly PinnedZone[],
+): { zone: PinnedZone; inside: boolean } | null {
+  let containing: { zone: PinnedZone; distance: number } | null = null;
+  let nearestEdge: { zone: PinnedZone; gap: number } | null = null;
   for (const zone of zones) {
-    const straight = distanceKm(zone.pin, point);
-    if (straight <= zone.pin.radiusKm) return { kind: 'inside' };
-    const gap = straight - zone.pin.radiusKm;
-    if (gap < nearestGap) {
-      nearest = zone;
-      nearestGap = gap;
+    const distance = distanceKm(zone.pin, point);
+    if (distance <= zone.pin.radiusKm) {
+      if (!containing || distance < containing.distance) containing = { zone, distance };
+      continue;
     }
+    const gap = distance - zone.pin.radiusKm;
+    if (!nearestEdge || gap < nearestEdge.gap) nearestEdge = { zone, gap };
   }
-  if (!nearest) return { kind: 'inside' };
+  if (containing) return { zone: containing.zone, inside: true };
+  return nearestEdge ? { zone: nearestEdge.zone, inside: false } : null;
+}
+
+export async function outOfAreaFor(point: LatLng): Promise<OutOfAreaAnswer> {
+  const chosen = zoneFor(point, await pinnedZones());
+  if (!chosen || chosen.inside) return { kind: 'inside' };
+  const nearest = chosen.zone;
 
   let road: number | null;
   try {

@@ -502,6 +502,78 @@ describe('a job charged per kg with no m² (27 Nov)', () => {
   });
 });
 
+/*
+ * 7 Dec — every bagged job is weighed now, m²-only accounts included, so more
+ * of a run is measured and less is shared. The docket must still be accounted
+ * for to the kilogram: crane weights plus the hand-load shares = the docket.
+ */
+describe('every bagged job weighed (7 Dec)', () => {
+  const mixedRun = (totalKg: number) =>
+    reconcileTipOff({
+      ...RUN,
+      totalKg,
+      stops: [
+        // m²-only account, bagged — weighed since 7 Dec.
+        stop({ jobNumber: 1, loadType: 'bagged', craneScaleKg: 420, expectedAreaM2: 600 }),
+        // m² + kg account, bagged — weighed as always.
+        stop({ jobNumber: 2, loadType: 'bagged', craneScaleKg: 380, expectedAreaM2: 500 }),
+        // Charged per kg, bagged, no m².
+        stop({
+          jobNumber: 3,
+          loadType: 'bagged',
+          craneScaleKg: 250,
+          expectedAreaM2: null,
+          chargedPerKg: true,
+        }),
+        // Hand loads, one of them per kg — they share what is left by m².
+        stop({ jobNumber: 4, expectedAreaM2: 700 }),
+        stop({ jobNumber: 5, expectedAreaM2: 300 }),
+        stop({ jobNumber: 6, expectedAreaM2: 200, chargedPerKg: true }),
+        // Bagged on an m²-only account by a phone from before 7 Dec: no reading.
+        stop({ jobNumber: 7, loadType: 'bagged', craneScaleKg: null, expectedAreaM2: 400 }),
+      ],
+    });
+
+  it('adds up to the docket — crane weights plus the hand-load shares', () => {
+    const result = mixedRun(4000);
+
+    expect(result.looksWrong).toBe(false);
+    expect(result.measuredKg).toBe(1050);
+    expect(result.remainderKg).toBe(2950);
+    const accounted = result.lines.reduce(
+      (sum, line) => sum + (line.measuredKg ?? 0) + (line.imputedKg ?? 0),
+      0,
+    );
+    expect(accounted).toBe(4000);
+  });
+
+  it('keeps every weighed bag on its own reading, and gives it no share', () => {
+    const result = mixedRun(4000);
+
+    expect(result.lines.slice(0, 3).map((line) => [line.measuredKg, line.imputedKg])).toEqual([
+      [420, null],
+      [380, null],
+      [250, null],
+    ]);
+    // The unweighed stops share by m²: 700 / 300 / 200 / 400 of 1,600 m².
+    expect(result.lines.slice(3).map((line) => line.imputedKg)).toEqual([1291, 553, 369, 737]);
+  });
+
+  it('adds up to the docket whatever the docket says', () => {
+    for (const totalKg of [1051, 1999, 2468, 3333, 4000, 7777, 12_345]) {
+      const result = mixedRun(totalKg);
+      const accounted = result.lines.reduce(
+        (sum, line) => sum + (line.measuredKg ?? 0) + (line.imputedKg ?? 0),
+        0,
+      );
+      expect(accounted, `docket ${String(totalKg)} kg`).toBe(totalKg);
+      expect(result.lines.every((line) => line.imputedKg === null || line.imputedKg >= 0)).toBe(
+        true,
+      );
+    }
+  });
+});
+
 describe('edges', () => {
   it('handles a single hand-load stop taking the lot', () => {
     const result = reconcileTipOff({

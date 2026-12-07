@@ -55,6 +55,10 @@ let certificateDelivery: 'email' | 'portal' = 'email';
 let certificateEmails: string[] = ['sustainability@clarendon.com.au'];
 /** Matt, 16 Nov — what their certificates show, chosen on the customer (24 Nov). */
 let certificateType: 'm2-and-kg' | 'kg-only' = 'm2-and-kg';
+/** 7 Dec — what the customer is shown: every job's kg, or per-kg jobs' only. */
+let captureMode: 'area-only' | 'area-and-weight' = 'area-and-weight';
+/** Whose kg each repository read was asked for, in call order (7 Dec). */
+let weightsShown: Array<string | undefined> = [];
 
 /** The site, pickup and docket a job-scoped certificate freezes. */
 let jobContext: Record<string, unknown> | null = {
@@ -81,8 +85,9 @@ let sentEmails: Array<{ to: string; subject: string; attachments: number }> = []
 
 vi.mock('../src/domains/reports/report.repository.js', () => ({
   reportRepository: {
-    pickupVolumes: (filters: PickupVolumeFilters) => {
+    pickupVolumes: (filters: PickupVolumeFilters, shown?: string) => {
       pickupFiltersSeen.push(filters);
+      weightsShown.push(shown);
       return Promise.resolve({
         rows: [
           {
@@ -107,8 +112,9 @@ vi.mock('../src/domains/reports/report.repository.js', () => ({
         totalWeightKg: 615.6,
       });
     },
-    volume: (filters: ReportFilters) => {
+    volume: (filters: ReportFilters, shown?: string) => {
       filtersSeen.push(filters);
+      weightsShown.push(shown);
       return Promise.resolve([
         {
           key: 'acc1',
@@ -156,9 +162,19 @@ vi.mock('../src/domains/reports/report.repository.js', () => ({
       });
     },
     findCertificate: () => Promise.resolve(storedCertificate),
+    certificateCoverage: () =>
+      Promise.resolve({
+        accountId: 'acc1',
+        from: '2026-09-01',
+        to: '2026-09-30',
+        jobId: null,
+        siteName: null,
+      }),
     // Crane-weighed unless a test says otherwise (16 Nov).
-    certificateFigures: () =>
-      Promise.resolve({ weighingMethod: 'crane-scale' as const, ...figures }),
+    certificateFigures: (input: { shown?: string }) => {
+      weightsShown.push(input.shown);
+      return Promise.resolve({ weighingMethod: 'crane-scale' as const, ...figures });
+    },
     createCertificate: (input: Record<string, unknown>) => {
       const clash = createClashes.shift();
       if (clash) return Promise.resolve({ taken: clash });
@@ -206,6 +222,7 @@ vi.mock('../src/domains/accounts/account.repository.js', () => ({
               receivesCertificates,
               certificateDelivery,
               certificateType,
+              captureMode,
             }
           : null,
       ),
@@ -340,6 +357,8 @@ beforeEach(() => {
   scopesSeen = [];
   pickupFiltersSeen = [];
   filtersSeen = [];
+  weightsShown = [];
+  captureMode = 'area-and-weight';
   figures = {
     jobs: 3,
     areaM2: 2400,
@@ -535,6 +554,77 @@ describe('a customer cannot widen a report', () => {
     await reportService.certificates({ page: 1, pageSize: 20 }, OFFICE);
 
     expect(scopesSeen[0]).toBeNull();
+  });
+});
+
+/*
+ * 7 Dec — every bagged job is weighed now, m²-only customers' included. A
+ * customer shown square metres only gets kg on per-kg jobs alone, in every
+ * report and on every certificate; the office still sees every kg.
+ */
+describe('the kg a customer is shown (7 Dec)', () => {
+  it('asks for per-kg jobs’ kg only, on the portal report of a customer shown m² only', async () => {
+    captureMode = 'area-only';
+
+    await reportService.monthlyVolume(filters(), CUSTOMER);
+
+    expect(weightsShown).toEqual(['per-kg']);
+  });
+
+  it('asks for every kg for a customer shown m² and kg', async () => {
+    await reportService.monthlyVolume(filters(), CUSTOMER);
+
+    expect(weightsShown).toEqual(['every']);
+  });
+
+  it('asks for every kg for the office, whatever the customer is shown', async () => {
+    captureMode = 'area-only';
+
+    await reportService.monthlyVolume(filters(), OFFICE);
+    await reportService.pickupVolumes(
+      {
+        from: '2026-08-01',
+        to: '2026-08-31',
+        accountIds: ['acc1'],
+        freightItemIds: [],
+        suburb: null,
+        zoneId: null,
+        driverId: null,
+      },
+      OFFICE,
+    );
+
+    expect(weightsShown).toEqual(['every', 'every']);
+  });
+
+  it('fails closed for a customer session with no account', async () => {
+    await reportService.monthlyVolume(filters(), { ...CUSTOMER, accountId: null });
+
+    expect(weightsShown).toEqual(['per-kg']);
+  });
+
+  it('certifies only per-kg jobs for a customer shown m² only', async () => {
+    captureMode = 'area-only';
+    figures = { ...figures, jobs: 1, weightKg: 240 };
+
+    await reportService.prepareCertificate(
+      { scope: 'account', accountId: 'acc1', from: '2026-09-01', to: '2026-09-30' },
+      OPERATIONS,
+    );
+
+    expect(weightsShown).toEqual(['per-kg']);
+  });
+
+  it('says why there is nothing to certify for a customer shown m² only', async () => {
+    captureMode = 'area-only';
+    figures = { ...figures, jobs: 0, weightKg: 0 };
+
+    await expect(
+      reportService.prepareCertificate(
+        { scope: 'account', accountId: 'acc1', from: '2026-09-01', to: '2026-09-30' },
+        OPERATIONS,
+      ),
+    ).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/charged per kg/) });
   });
 });
 
@@ -756,7 +846,6 @@ describe('⚠️ certificates (M9.5 · F52)', () => {
     expect(created[0]).not.toHaveProperty('state');
   });
 
-
   it('refuses a backwards period', async () => {
     await expect(
       reportService.prepareCertificate(
@@ -840,6 +929,32 @@ describe('issuing freezes it', () => {
     await expect(reportService.issueCertificate('cert1', OFFICE)).rejects.toMatchObject({
       status: 404,
     });
+  });
+
+  /*
+   * 7 Dec, found in QA: drafted while the customer was shown m² and kg, then
+   * switched to m² only. Issuing it would send kg they are no longer shown.
+   */
+  it('refuses a draft that counts kg a customer switched to m² only no longer sees', async () => {
+    captureMode = 'area-only';
+    // Under the m²-only rule only one per-kg job of the three still counts.
+    figures = { ...figures, jobs: 1, weightKg: 500 };
+
+    await expect(reportService.issueCertificate('cert1', OFFICE)).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining('now shown square metres only') as unknown,
+    });
+    expect(weightsShown.at(-1)).toBe('per-kg');
+    expect(issued).toHaveLength(0);
+  });
+
+  it('still issues an m²-only customer’s draft that counts only per-kg jobs', async () => {
+    captureMode = 'area-only';
+    // The draft (3 jobs, 4250 kg) is exactly what the per-kg rule gives.
+
+    await reportService.issueCertificate('cert1', OFFICE);
+
+    expect(issued).toHaveLength(1);
   });
 });
 

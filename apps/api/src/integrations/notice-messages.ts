@@ -339,6 +339,11 @@ export interface MonthlyPickupReportContext {
   pickups: number;
   /** Null when nothing was weighed — the sentence about weight is then left out. */
   weightKg: number | null;
+  /**
+   * The customer is shown m² only, so `weightKg` is their per-kg pickups' alone
+   * (7 Dec). Said so, or "950 kg" reads as the whole month's weight.
+   */
+  weightPerKgOnly?: boolean;
   areaM2: number;
   /** The freight items it was narrowed to; empty means every item. */
   items: readonly string[];
@@ -364,7 +369,10 @@ export function buildMonthlyPickupReportEmail(
         accountName: context.accountName,
         month: monthName(context.month),
         pickups: `${context.pickups.toLocaleString('en-AU')} ${context.pickups === 1 ? 'pickup' : 'pickups'}`,
-        weight: context.weightKg === null ? null : `${context.weightKg.toLocaleString('en-AU')} kg`,
+        weight:
+          context.weightKg === null
+            ? null
+            : `${context.weightKg.toLocaleString('en-AU')} kg${context.weightPerKgOnly === true ? ' (pickups charged per kg)' : ''}`,
         // A kg-only customer collected no m² — the sentence is left out, never "0 m²".
         areaM2:
           context.areaM2 > 0

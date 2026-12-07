@@ -4,7 +4,7 @@ import { UserModel } from '../auth/auth.model.js';
 import { RunModel } from '../dispatch/run.model.js';
 import { VehicleChoiceModel, VehicleModel } from '../fleet/vehicle.model.js';
 import { JobModel } from '../jobs/job.model.js';
-import { DriverLocationModel } from './tracking.model.js';
+import { DriverLocationModel, type LocationSource } from './tracking.model.js';
 
 /**
  * Repository layer — the ONLY file in this domain that touches Mongoose.
@@ -23,6 +23,8 @@ export interface LocationRow {
   accuracyMetres: number | null;
   recordedAt: Date;
   receivedAt: Date;
+  /** A 30-second ping, or the position a job action carried. */
+  source: LocationSource;
 }
 
 /** A driver the live map can name. */
@@ -97,13 +99,20 @@ export const trackingRepository = {
       accuracyMetres: input.accuracyMetres,
       recordedAt: input.recordedAt,
       receivedAt: input.receivedAt,
+      source: input.source,
     });
   },
 
-  /** Every position recorded since `since`, oldest first. */
+  /**
+   * Every position recorded since `since`, oldest first.
+   *
+   * ⚠️ Read NEWEST first and turned round. Over the cap, the oldest are the
+   * ones left out — read oldest first, the cap cut off the newest, and every
+   * driver's dot would have stopped where the cap fell.
+   */
   async positionsSince(since: Date): Promise<LocationRow[]> {
     const rows = await DriverLocationModel.find({ recordedAt: { $gte: since } })
-      .sort({ recordedAt: 1 })
+      .sort({ recordedAt: -1 })
       .limit(MAX_POINTS_PER_READ)
       .lean<
         Array<{
@@ -114,10 +123,11 @@ export const trackingRepository = {
           accuracyMetres: number | null;
           recordedAt: Date;
           receivedAt: Date;
+          source?: LocationSource;
         }>
       >();
 
-    return rows.map((row) => ({
+    return rows.reverse().map((row) => ({
       driverId: row.driverId.toHexString(),
       runId: row.runId.toHexString(),
       latitude: row.latitude,
@@ -125,6 +135,8 @@ export const trackingRepository = {
       accuracyMetres: row.accuracyMetres,
       recordedAt: row.recordedAt,
       receivedAt: row.receivedAt,
+      // Rows from before 7 Dec have no source: they were all pings.
+      source: row.source ?? 'ping',
     }));
   },
 

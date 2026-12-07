@@ -11,6 +11,75 @@ export interface ValidationSchemas {
 
 type Part = keyof ValidationSchemas;
 
+/**
+ * What the LOG records about one field that failed (7 Dec): where it is, what
+ * kind of failure zod found, and the TYPE that was sent — never the value, and
+ * never the message (a message can repeat what was sent).
+ *
+ * Enough to tell "the key was missing" from "it was null" from "it was a word
+ * we do not know" — what a phone's "Request validation failed" always comes
+ * down to, found from the request id on the driver's screen.
+ */
+export interface LoggedIssue {
+  /** Dot path with the part first, as the client gets it: `body.position`. */
+  path: string;
+  /**
+   * Zod's issue code: `invalid_type`, `invalid_value`, `too_small`… Absent on
+   * an issue a service raised itself.
+   */
+  code?: string;
+  /** For a wrong type: the type the schema wanted. */
+  expected?: string;
+  /** The JSON type sent at `path` — `missing` when the key was not there. */
+  received?: string;
+}
+
+/** The JSON type at `path` inside `input`. Reads the type only, never the value. */
+function sentTypeAt(input: unknown, path: readonly PropertyKey[]): string {
+  let current: unknown = input;
+  for (const key of path) {
+    if (current === null || typeof current !== 'object' || !Object.hasOwn(current, key)) {
+      return 'missing';
+    }
+    current = (current as Record<PropertyKey, unknown>)[key];
+  }
+  if (current === undefined) return 'missing';
+  if (current === null) return 'null';
+  if (Array.isArray(current)) return 'array';
+  return typeof current;
+}
+
+/**
+ * One zod issue as the log may hold it. `input` is the part that was parsed —
+ * pass it to say what type was sent; leave it out when it is not to hand.
+ */
+export function issueForLog(
+  issue: z.core.$ZodIssue,
+  prefix: readonly string[] = [],
+  input?: { value: unknown },
+): LoggedIssue {
+  return {
+    path: [...prefix, ...issue.path.map(String)].join('.'),
+    code: issue.code,
+    ...(issue.code === 'invalid_type' ? { expected: issue.expected } : {}),
+    ...(input ? { received: sentTypeAt(input.value, issue.path) } : {}),
+  };
+}
+
+/**
+ * A request that failed its schema. The client gets `issues` (path and
+ * message, to highlight the fields); the log gets `loggedIssues` instead —
+ * see `LoggedIssue`.
+ */
+export class RequestValidationError extends AppError {
+  readonly loggedIssues: LoggedIssue[];
+
+  constructor(issues: FieldIssue[], loggedIssues: LoggedIssue[]) {
+    super(422, 'VALIDATION_FAILED', 'Request validation failed', { issues });
+    this.loggedIssues = loggedIssues;
+  }
+}
+
 export type ValidatedData<S extends ValidationSchemas> = {
   [K in keyof S & Part]: S[K] extends z.ZodType ? z.output<S[K]> : never;
 };
@@ -45,12 +114,14 @@ export function validate<const S extends ValidationSchemas>(schemas: S): Request
   return (req, _res, next) => {
     const validated: Record<string, unknown> = {};
     const issues: FieldIssue[] = [];
+    const loggedIssues: LoggedIssue[] = [];
 
     for (const part of parts) {
       const schema = schemas[part];
       if (!schema) continue;
 
-      const result = schema.safeParse(req[part]);
+      const input: unknown = req[part];
+      const result = schema.safeParse(input);
       if (result.success) {
         validated[part] = result.data;
       } else {
@@ -59,6 +130,7 @@ export function validate<const S extends ValidationSchemas>(schemas: S): Request
             path: [part, ...issue.path.map(String)].join('.'),
             message: issue.message,
           });
+          loggedIssues.push(issueForLog(issue, [part], { value: input }));
         }
       }
     }
@@ -74,7 +146,7 @@ export function validate<const S extends ValidationSchemas>(schemas: S): Request
     }
 
     if (issues.length > 0) {
-      next(AppError.validation('Request validation failed', issues));
+      next(new RequestValidationError(issues, loggedIssues));
       return;
     }
 

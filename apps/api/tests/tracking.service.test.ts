@@ -55,6 +55,7 @@ function row(
     accuracyMetres: 10,
     recordedAt: at,
     receivedAt: at,
+    source: 'ping',
     ...extra,
   };
 }
@@ -105,6 +106,7 @@ describe('recordPing', () => {
       accuracyMetres: 8,
       recordedAt: NOW,
       receivedAt: NOW,
+      source: 'ping',
     });
   });
 
@@ -156,6 +158,122 @@ describe('recordPing', () => {
         morning,
       ),
     ).rejects.toMatchObject({ status: 409 });
+    expect(repo.startedRunFor).toHaveBeenCalledWith(DRIVER, '2026-11-25');
+  });
+});
+
+describe('recordActionPosition — a job action moves the dot (7 Dec)', () => {
+  function action(
+    overrides: {
+      occurredAt?: string | Date;
+      position?: { latitude: number; longitude: number; accuracyMetres: number | null } | null;
+    } = {},
+  ) {
+    return {
+      driverId: DRIVER,
+      occurredAt: overrides.occurredAt ?? NOW.toISOString(),
+      position:
+        overrides.position === undefined
+          ? { latitude: -33.95, longitude: 150.75, accuracyMetres: 12.4 }
+          : overrides.position,
+    };
+  }
+
+  it('stores the position against the started run, marked as an action', async () => {
+    repo.startedRunFor.mockResolvedValue({ id: RUN, name: 'Run 1' });
+
+    await trackingService.recordActionPosition(action(), NOW);
+
+    expect(repo.startedRunFor).toHaveBeenCalledWith(DRIVER, '2026-11-25');
+    expect(repo.record).toHaveBeenCalledWith({
+      driverId: DRIVER,
+      runId: RUN,
+      latitude: -33.95,
+      longitude: 150.75,
+      accuracyMetres: 12,
+      recordedAt: NOW,
+      receivedAt: NOW,
+      source: 'action',
+    });
+  });
+
+  it('takes a Date as well as an ISO string, and keeps the time the driver did it', async () => {
+    repo.startedRunFor.mockResolvedValue({ id: RUN, name: 'Run 1' });
+    const earlier = new Date(NOW.getTime() - 4 * 60_000);
+
+    await trackingService.recordActionPosition(action({ occurredAt: earlier }), NOW);
+
+    expect(repo.record).toHaveBeenCalledWith(
+      expect.objectContaining({ recordedAt: earlier, receivedAt: NOW }),
+    );
+  });
+
+  it('stores nothing, quietly, when no run is started', async () => {
+    repo.startedRunFor.mockResolvedValue(null);
+
+    await expect(trackingService.recordActionPosition(action(), NOW)).resolves.toBeUndefined();
+    expect(repo.record).not.toHaveBeenCalled();
+  });
+
+  it('does nothing at all for an action with no position', async () => {
+    await trackingService.recordActionPosition(action({ position: null }), NOW);
+
+    expect(repo.startedRunFor).not.toHaveBeenCalled();
+    expect(repo.record).not.toHaveBeenCalled();
+  });
+
+  it('skips a queued action more than 30 minutes old — where the truck was, not is', async () => {
+    repo.startedRunFor.mockResolvedValue({ id: RUN, name: 'Run 1' });
+    const old = new Date(NOW.getTime() - 31 * 60_000).toISOString();
+
+    await expect(
+      trackingService.recordActionPosition(action({ occurredAt: old }), NOW),
+    ).resolves.toBeUndefined();
+    expect(repo.record).not.toHaveBeenCalled();
+  });
+
+  it('pulls a fast phone clock back to the server time', async () => {
+    repo.startedRunFor.mockResolvedValue({ id: RUN, name: 'Run 1' });
+    const ahead = new Date(NOW.getTime() + 4 * 60_000).toISOString();
+
+    await trackingService.recordActionPosition(action({ occurredAt: ahead }), NOW);
+
+    expect(repo.record).toHaveBeenCalledWith(expect.objectContaining({ recordedAt: NOW }));
+  });
+
+  it('leaves off a fix that cannot be a place — 0, 0 or out of range', async () => {
+    repo.startedRunFor.mockResolvedValue({ id: RUN, name: 'Run 1' });
+
+    for (const position of [
+      { latitude: 0, longitude: 0, accuracyMetres: null },
+      { latitude: -133.9, longitude: 150.7, accuracyMetres: 5 },
+      { latitude: -33.9, longitude: 250.7, accuracyMetres: 5 },
+      { latitude: Number.NaN, longitude: 150.7, accuracyMetres: 5 },
+    ]) {
+      await trackingService.recordActionPosition(action({ position }), NOW);
+    }
+
+    expect(repo.record).not.toHaveBeenCalled();
+  });
+
+  it('never throws — the action is already saved', async () => {
+    repo.startedRunFor.mockRejectedValueOnce(new Error('Mongo went away'));
+    await expect(trackingService.recordActionPosition(action(), NOW)).resolves.toBeUndefined();
+
+    repo.startedRunFor.mockResolvedValue({ id: RUN, name: 'Run 1' });
+    repo.record.mockRejectedValueOnce(new Error('write refused'));
+    await expect(trackingService.recordActionPosition(action(), NOW)).resolves.toBeUndefined();
+  });
+
+  it('asks about the SYDNEY day, not the UTC one', async () => {
+    repo.startedRunFor.mockResolvedValue(null);
+    const morning = new Date('2026-11-24T20:30:00.000Z');
+
+    await trackingService.recordActionPosition(
+      action({ occurredAt: morning.toISOString() }),
+      morning,
+    );
+
     expect(repo.startedRunFor).toHaveBeenCalledWith(DRIVER, '2026-11-25');
   });
 });

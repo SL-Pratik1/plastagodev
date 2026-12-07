@@ -213,6 +213,17 @@ export function createHttpCustomerService(api: ApiClient): CustomerService {
           schema: AccountSchema,
         }),
       ),
+
+    // Matt, 7 Dec — the customer's induction rule. Returns the whole account
+    // for the same reason as the switch above.
+    setInductionRequired: (accountId: string, required: boolean) =>
+      viaService(() =>
+        api.request(`${base}/${accountId}/induction`, {
+          method: 'PATCH',
+          body: { required },
+          schema: AccountSchema,
+        }),
+      ),
   };
 }
 

@@ -1,3 +1,4 @@
+import { formatBookingFee } from '@plastago/shared';
 import {
   Alert,
   Badge,
@@ -28,6 +29,7 @@ import {
 import { PageHeader } from '@/components/page-header';
 import { QueueCard } from '@/components/queue-card';
 import { StatCard } from '@/components/stat-card';
+import { useStandardFees } from '@/features/booking-confirmations/queries';
 import { useDashboardSummary } from '@/features/dashboard/queries';
 import { describeError } from '@/lib/error-message';
 import { useAuth } from '@/features/auth/auth-context';
@@ -62,6 +64,16 @@ export function AdminDashboardPage() {
    * driver sync health — every one of which is a logistics fact.
    */
   const seesPricing = can('pricing:view');
+  /*
+   * "· $120 each" / "· $90 each" — the standard prices from Settings → Pricing
+   * (7 Dec), not amounts typed into the copy. Only loaded for a seat shown money.
+   * No amount to quote (missing, switched off): the "each" is left off.
+   */
+  const standardFees = useStandardFees(seesPricing).data;
+  const eachOf = (amount: string | null | undefined) => {
+    const shown = formatBookingFee(amount);
+    return shown === null ? '' : ` · ${shown} each`;
+  };
   // All four dashboard queue cards are the exception queues, so one check
   // covers them. A card linking to a screen the role gets a 403 on is worse
   // than no card — it promises work it will not let them do.
@@ -196,7 +208,7 @@ export function AdminDashboardPage() {
             // Allocator, who gets the count and the rate without the dollars.
             hint={
               seesPricing
-                ? `${String(data?.futileRatePercent ?? 0)}% of jobs · $120 each`
+                ? `${String(data?.futileRatePercent ?? 0)}% of jobs${eachOf(standardFees?.futileFee)}`
                 : `${String(data?.futileRatePercent ?? 0)}% of jobs attempted`
             }
             icon={CircleSlashIcon}
@@ -209,7 +221,7 @@ export function AdminDashboardPage() {
             value={data?.contaminationThisMonth ?? 0}
             hint={
               seesPricing
-                ? `${String(data?.contaminationRatePercent ?? 0)}% of jobs · $90 each`
+                ? `${String(data?.contaminationRatePercent ?? 0)}% of jobs${eachOf(standardFees?.contaminationFee)}`
                 : `${String(data?.contaminationRatePercent ?? 0)}% of jobs`
             }
             icon={TriangleAlertIcon}

@@ -12,6 +12,7 @@ import { accountController } from './account.controller.js';
 import {
   AccountIdParamsSchema,
   AccountTypeBodySchema,
+  InductionBodySchema,
   ListAccountsQuerySchema,
   RiskAssessmentBodySchema,
 } from './account.schemas.js';
@@ -154,6 +155,21 @@ accountRouter.patch(
   requireRole('super-admin', 'operations', 'office-staff'),
   validate({ params: AccountIdParamsSchema, body: RiskAssessmentBodySchema }),
   asyncHandler(accountController.setRiskAssessmentRequired),
+);
+
+/**
+ * Matt, 7 Dec — whether this customer's sites need a driver induction.
+ *
+ * The same three roles as the risk-assessment rule above, because it is the
+ * same kind of decision: a standing condition the customer sets on every one
+ * of their sites, recorded by whoever in the office took the call. The service
+ * refuses a customer-role caller independently of this gate.
+ */
+accountRouter.patch(
+  '/:id/induction',
+  requireRole('super-admin', 'operations', 'office-staff'),
+  validate({ params: AccountIdParamsSchema, body: InductionBodySchema }),
+  asyncHandler(accountController.setInductionRequired),
 );
 
 /**

@@ -17,8 +17,10 @@ const DRIVER_COLOURS = [
   '#db2777',
   '#0891b2',
   '#4d7c0f',
-  '#9333ea',
-  '#be185d',
+  // Orange and amber rather than a second purple and pink (7 Dec): two drivers
+  // on the map at once were drawn in near-identical purples.
+  '#ea580c',
+  '#a16207',
 ] as const;
 
 /** A driver with nothing in for 5 minutes. */

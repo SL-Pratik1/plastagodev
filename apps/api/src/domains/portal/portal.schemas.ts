@@ -24,6 +24,17 @@ export const PortalPurchaseOrderIdParamsSchema = z
   .object({ purchaseOrderId: ObjectIdSchema })
   .meta({ id: 'PortalPurchaseOrderIdParams' });
 
+/**
+ * The out-of-area note on the booking form (7 Dec): the suburb chosen and the
+ * street as typed so far — blank means "no street yet", the suburb's pin.
+ */
+export const PortalOutOfAreaQuerySchema = z
+  .object({
+    placeId: ObjectIdSchema,
+    address: z.string().trim().max(160, 'Keep the address under 160 characters').default(''),
+  })
+  .meta({ id: 'PortalOutOfAreaQuery' });
+
 export const PortalAwaitingQuerySchema = z
   .object({
     page: z.coerce.number().int().min(1).default(1),

@@ -1258,8 +1258,17 @@ export const JobDraftSchema = z
 
     /* ── Getting a truck in ───────────────────────────────────────────── */
     accessNotes: z.string().trim().max(1000, 'Keep access notes under 1000 characters'),
-    gateHours: z.string().trim().max(120, 'Keep gate hours under 120 characters'),
-    inductionRequired: z.boolean(),
+    /**
+     * Matt, 7 Dec: taken off both booking forms. Still accepted (and stored) so
+     * an older client keeps working; the forms no longer send it.
+     */
+    gateHours: z.string().trim().max(120, 'Keep gate hours under 120 characters').default(''),
+    /**
+     * ⚠️ IGNORED since 7 Dec — the job takes the CUSTOMER's "Induction required"
+     * setting (`Account.inductionRequired`). Still accepted so an older client
+     * does not fail validation.
+     */
+    inductionRequired: z.boolean().default(false),
     craneAvailable: z.boolean(),
     siteContactName: z.string().trim().max(80, 'Keep the contact name under 80 characters'),
     siteContactMobile: SiteContactMobileSchema,

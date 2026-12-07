@@ -152,6 +152,16 @@ export const queryKeys = {
   },
 
   /**
+   * Client, 7 Dec — "Confirm before you book": the Super Admin's wording, and
+   * the box as the signed-in customer reads it (their own fees filled in).
+   */
+  bookingConfirmations: {
+    all: ['booking-confirmations'] as const,
+    settings: () => [...queryKeys.bookingConfirmations.all, 'settings'] as const,
+    portal: () => [...queryKeys.bookingConfirmations.all, 'portal'] as const,
+  },
+
+  /**
    * I1 · M7.8 — the Xero connection's state.
    *
    * Its own domain rather than a key under `settings`, for the same reason as
@@ -238,6 +248,8 @@ export const queryKeys = {
       [...queryKeys.portal.all, 'purchase-orders', 'awaiting', query] as const,
     job: (id: string) => [...queryKeys.portal.all, 'job', id] as const,
     quote: (draft: unknown) => [...queryKeys.portal.all, 'quote', draft] as const,
+    outOfArea: (placeId: string, address: string) =>
+      [...queryKeys.portal.all, 'out-of-area', placeId, address] as const,
     invoices: (query: ListQuery) => [...queryKeys.portal.all, 'invoices', query] as const,
     report: (filters: unknown) => [...queryKeys.portal.all, 'report', filters] as const,
     certificates: (query: ListQuery) => [...queryKeys.portal.all, 'certificates', query] as const,

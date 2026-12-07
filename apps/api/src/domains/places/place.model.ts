@@ -13,9 +13,20 @@ export const PLACES_COLLECTION = 'places';
  * "Sydney" into a Wollongong address is not a bug anyone notices until the
  * month-end reconciliation.
  *
- * ⚠️ Absence is a real answer. PlastaGo services three zones, and a suburb that
- * is not in here means "we do not go there" — which the form has to be able to
- * say. It must never fall back to a nearby zone.
+ * ⚠️ Absence was a real answer until 7 Dec, and is still one outside NSW. A
+ * suburb that is not in here used to mean "we do not go there", full stop —
+ * and Matt could not book a job in Scone. Since 7 Dec an UNLISTED NSW suburb
+ * picked from a street address is ADDED here automatically, under the zone
+ * nearest its geocoded pin, flagged `addedFromBooking` (see
+ * `placeService.lookUpAddress`). It books at that zone's price plus the out-of-
+ * area charge per km, and the Suburbs screen tags it until somebody in the
+ * office checks it. So the fallback to a nearby zone now exists — but only as
+ * a row written here, visible and correctable, never as a guess made at
+ * pricing time. Everything downstream still reads only this table.
+ *
+ * What is still refused: a suburb outside NSW, a suburb with no pinned zone to
+ * fall under, and an ARCHIVED suburb — retiring one is the office saying "we
+ * do not go there", and a booking must not quietly undo it.
  *
  * The `_id` is an ordinary ObjectId. It was a slug of the suburb alone, which
  * cannot be unique: suburb names repeat across postcodes, so "Richmond" could
@@ -51,6 +62,17 @@ const placeSchema = new Schema(
      * futile pickup in a suburb the business has since left must still resolve.
      */
     archived: { type: Boolean, required: true, default: false },
+
+    /**
+     * Added by the SYSTEM from a booking's address (Matt, 7 Dec), not by the
+     * office — see the note on absence above.
+     *
+     * ⚠️ Not `required`: every row written before 7 Dec lacks it, and the
+     * repository reads a missing value as `false` (the office added those). An
+     * office save of the suburb clears it — that save is the check the tag on
+     * the Suburbs screen asks for.
+     */
+    addedFromBooking: { type: Boolean, default: false },
   },
   { collection: PLACES_COLLECTION, timestamps: true, versionKey: false },
 );

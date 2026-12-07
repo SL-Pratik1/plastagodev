@@ -33,6 +33,7 @@ import { DetailList } from '@/components/detail-list';
 import { PageHeader } from '@/components/page-header';
 import { AgeBadge } from '@/components/queues/age-badge';
 import { EvidenceGrid } from '@/components/queues/evidence-grid';
+import { feePhrase } from '@/features/booking-confirmations/fee-wording';
 import { useAccountOptions, useDriverOptions, useZoneOptions } from '@/features/lookups/queries';
 import { useFutileDecide, useFutileList, useFutileReview } from '@/features/queues/queries';
 import { reasonLabel } from '@/features/settings/driver-list-labels';
@@ -272,7 +273,8 @@ export function AdminQueueFutilePage() {
     <div className="space-y-6">
       <PageHeader
         title="Futile review"
-        description="Every pickup a driver could not complete lands here with its reason, photos and GPS fix. Reschedule it or cancel it — the $120 futile fee applies either way."
+        // No amount here (7 Dec): each customer's card can price the fee differently — the Fee column says each one's.
+        description="Every pickup a driver could not complete lands here with its reason, photos and GPS fix. Reschedule it or cancel it — the futile fee applies either way."
         badge={
           data && data.meta.total > 0 ? (
             <Badge variant={pending > 0 ? 'warning' : 'secondary'}>
@@ -334,13 +336,13 @@ export function AdminQueueFutilePage() {
         onClose={() => {
           setReviewingId(null);
         }}
-        onDecided={(outcome, jobNumber) => {
+        onDecided={(outcome, jobNumber, feeExGst) => {
           setReviewingId(null);
           toast.success(
             outcome === 'rescheduled'
               ? `Job #${String(jobNumber)} rescheduled`
               : `Job #${String(jobNumber)} cancelled`,
-            'The $120 futile fee stays on the job and will be invoiced with it.',
+            `${feePhrase('The', feeExGst, 'futile fee')} stays on the job and will be invoiced with it.`,
           );
         }}
       />
@@ -353,7 +355,8 @@ export function AdminQueueFutilePage() {
 interface FutileDecisionDialogProps {
   id: string | null;
   onClose: () => void;
-  onDecided: (outcome: 'rescheduled' | 'cancelled', jobNumber: number) => void;
+  /** `feeExGst` — this job's own futile fee, for the toast. */
+  onDecided: (outcome: 'rescheduled' | 'cancelled', jobNumber: number, feeExGst: string) => void;
 }
 
 /**
@@ -431,7 +434,7 @@ function FutileDecisionDialog({ id, onClose, onDecided }: FutileDecisionDialogPr
       });
       const jobNumber = review.jobNumber;
       reset();
-      onDecided(outcome, jobNumber);
+      onDecided(outcome, jobNumber, review.feeExGst);
     } catch (caught) {
       const described = describeError(caught);
       toast.error(described.title, described.detail);
@@ -523,7 +526,10 @@ function FutileDecisionDialog({ id, onClose, onDecided }: FutileDecisionDialogPr
             </Alert>
           ) : (
             <div className="space-y-4 rounded-lg border border-border p-4">
-              <Alert variant="warning" title="The $120 futile fee applies either way">
+              <Alert
+                variant="warning"
+                title={`${feePhrase('The', review.feeExGst, 'futile fee')} applies either way`}
+              >
                 Rescheduling books a new pickup. Cancelling closes the job. Neither removes the
                 charge — the truck already attended.
               </Alert>

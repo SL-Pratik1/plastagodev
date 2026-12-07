@@ -6,6 +6,10 @@ import { brandRouter } from './domains/brands/brand.router.js';
 import { freightItemRouter } from './domains/freight-items/freight-item.router.js';
 import { emailTemplateRouter } from './domains/email-templates/email-template.router.js';
 import { smsTemplateRouter } from './domains/sms-templates/sms-template.router.js';
+import {
+  bookingConfirmationSettingsRouter,
+  portalBookingConfirmationRouter,
+} from './domains/booking-confirmations/booking-confirmation.router.js';
 import { publicRouter } from './domains/photo-links/photo-link.router.js';
 import { dashboardRouter } from './domains/dashboard/dashboard.router.js';
 import { dispatchRouter } from './domains/dispatch/dispatch.router.js';
@@ -55,6 +59,9 @@ export function mountRoutes(app: Express): void {
 
   // M2.4 · M6 · W7 — platform settings, and the pricing preview that lives with
   // them because a quote is a settings lookup, not a job.
+  // Client, 7 Dec — the wording of "Confirm before you book". Super Admin only;
+  // mounted ahead of `/settings` so that router's gates never see it.
+  v1.use('/settings/booking-confirmations', bookingConfirmationSettingsRouter);
   v1.use('/settings', settingsRouter);
 
   // Brands (2 Nov) — the letterhead, bank, prefix and terms each document is
@@ -145,6 +152,9 @@ export function mountRoutes(app: Express): void {
 
   // M5 — the customer portal. Scoped entirely from the session; no route here
   // takes an account id, so no URL can widen what a customer sees.
+  // Client, 7 Dec — that box as the signed-in customer reads it, their own fees
+  // filled in. Ahead of `/portal`, whose customer-only gate would refuse the office.
+  v1.use('/portal/booking-confirmations', portalBookingConfirmationRouter);
   v1.use('/portal', portalRouter);
 
   // M1.5 — who can get into the system. Gated to operations and super-admins;

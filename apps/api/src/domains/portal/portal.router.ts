@@ -24,6 +24,7 @@ import { termsController } from '../terms/terms.controller.js';
 import { requireSignedTerms } from '../terms/terms.gate.js';
 import {
   PortalAwaitingQuerySchema,
+  PortalOutOfAreaQuerySchema,
   PortalInvoiceIdsSchema,
   PortalCertificateIdParamsSchema,
   PortalInvoicesQuerySchema,
@@ -132,6 +133,17 @@ portalRouter.post(
   '/jobs/quote',
   validate({ body: PortalBookingDraftSchema }),
   asyncHandler(portalController.quote),
+);
+
+/*
+ * 7 Dec — the plain out-of-area note on the booking form. No figure, so a site
+ * supervisor may ask too (the quote above is refused to them). Not under
+ * `/jobs/`: `GET /jobs/:id` above would take "out-of-area" for a job id.
+ */
+portalRouter.get(
+  '/out-of-area',
+  validate({ query: PortalOutOfAreaQuerySchema }),
+  asyncHandler(portalController.outOfArea),
 );
 
 /* ── M5.4 · changing a booking ───────────────────────────────────────────── */
@@ -281,6 +293,12 @@ portalRouter.post(
  */
 portalRouter.get(
   '/report/monthly',
+  /*
+   * The account's whole report — every site, with charges. A site supervisor's
+   * screen never offered it, but the API answered them (found in QA, 7 Dec), so
+   * one supervisor could read every other site's money and tonnage.
+   */
+  requireRole('customer-administrator'),
   validate({ query: ReportFiltersQuerySchema }),
   asyncHandler(portalCertificateController.monthlyReport),
 );

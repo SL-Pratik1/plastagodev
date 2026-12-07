@@ -72,7 +72,7 @@ const FIELDS: Record<string, { label: string; inputId: string }> = {
   brandId: { label: 'Brand', inputId: 'convert-brand' },
   rateCardId: { label: 'Rate card', inputId: 'convert-rate-card' },
   poPolicy: { label: 'Purchase orders', inputId: 'convert-po-policy' },
-  captureMode: { label: 'What the driver captures', inputId: 'convert-capture' },
+  captureMode: { label: 'What the customer sees', inputId: 'convert-capture' },
   paymentTermsDays: { label: 'Payment terms', inputId: 'convert-terms' },
   primaryZoneId: { label: 'Primary zone', inputId: 'convert-zone' },
   accountsContactName: { label: 'Accounts contact', inputId: 'convert-contact-name' },
@@ -375,7 +375,7 @@ export function ConvertLeadDialog({
     const certificateEmails = parsedEmails.success ? parsedEmails.data : [];
     if (form.receivesCertificates && form.captureMode !== 'area-and-weight') {
       next.captureMode =
-        'Certificates need m² and kg — choose m² + kg, or untick Receives certificates.';
+        'Certificates need m² and kg — choose m² and kg under What the customer sees, or untick Receives certificates.';
     }
     if (!parsedEmails.success) {
       next.certificateEmails = parsedEmails.error.issues[0]?.message ?? 'Check the addresses.';
@@ -771,9 +771,9 @@ export function ConvertLeadDialog({
 
             <Field
               id="convert-capture"
-              label="What gets captured"
+              label="What the customer sees"
               error={errors.captureMode}
-              hint="m² is priced; kg is recovered weight. Two different quantities."
+              hint="Drivers weigh every bagged job. m² and kg shows those weights to this customer, and certificates need it. A job charged per kg always shows its kg."
             >
               {(control) => (
                 <Select

@@ -82,8 +82,8 @@ const FILTERS: readonly FilterDefinition[] = [
   },
   {
     key: 'captureMode',
-    label: 'Capture',
-    allLabel: 'Any capture',
+    label: 'Customer sees',
+    allLabel: 'Any m² / kg view',
     options: CAPTURE_MODES.map((mode) => ({ value: mode, label: CAPTURE_MODE_LABELS[mode] })),
   },
   {
@@ -196,7 +196,7 @@ function columnsWith(
     },
     {
       id: 'captureMode',
-      header: 'Capture',
+      header: 'Customer sees',
       priority: 'detail',
       cell: (row) => (
         <span className="text-muted-foreground">{CAPTURE_MODE_LABELS[row.captureMode]}</span>

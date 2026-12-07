@@ -63,6 +63,7 @@ import {
 } from '@/features/settings/queries';
 import { EmailTemplatesSection } from '@/features/email-templates/components/email-templates-section';
 import { SmsTemplatesSection } from '@/features/sms-templates/components/sms-templates-section';
+import { BookingConfirmationsSection } from '@/features/booking-confirmations/components/booking-confirmations-section';
 import { FreightItemsSection } from '@/features/freight-items/components/freight-items-section';
 import { ZonesAndSuburbs } from '@/features/zones/components/zones-and-suburbs';
 import { PricingSetup } from '@/features/settings/components/pricing-setup';
@@ -81,6 +82,7 @@ const TABS = [
   'invoicing',
   'emails',
   'sms',
+  'booking-form',
   'terms',
   'driver-lists',
 ] as const;
@@ -286,6 +288,8 @@ export function AdminSettingsPage() {
           <TabsTrigger value="emails">Email templates</TabsTrigger>
           {/* Matt, 5 Nov: "edit/customize outgoing SMS Templates too". */}
           <TabsTrigger value="sms">SMS templates</TabsTrigger>
+          {/* Client, 7 Dec — "Confirm before you book" "needs to be edited/editable". */}
+          <TabsTrigger value="booking-form">Booking form</TabsTrigger>
           <TabsTrigger value="terms">Terms &amp; conditions</TabsTrigger>
           <TabsTrigger value="driver-lists">Driver lists</TabsTrigger>
         </TabsList>
@@ -327,6 +331,9 @@ export function AdminSettingsPage() {
         </TabsPanel>
         <TabsPanel value="sms">
           <SmsTemplatesSection />
+        </TabsPanel>
+        <TabsPanel value="booking-form">
+          <BookingConfirmationsSection />
         </TabsPanel>
 
         <TabsPanel value="driver-lists">
@@ -1318,7 +1325,8 @@ function InvoiceTemplateDialog({
           <label htmlFor="template-weight" className="text-sm">
             Print kilograms alongside square metres
             <span className="block text-xs text-muted-foreground">
-              For accounts whose capture mode records weight. An m²-only account has none to print.
+              Printed for customers shown m² and kg, and on any job charged per kg. Other customers
+              see m² only.
             </span>
           </label>
         </div>

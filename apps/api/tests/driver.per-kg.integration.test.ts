@@ -77,7 +77,11 @@ describe('asking the driver for kilograms', () => {
     const jobId = await insertJob({ accountId, appliedRate: perKg });
 
     const stop = await driverRepository.findJobForDriver(jobId, DRIVER.toHexString());
-    expect(stop).toMatchObject({ chargedPerKg: true, capturesWeight: true });
+    expect(stop).toMatchObject({
+      chargedPerKg: true,
+      capturesWeight: true,
+      accountRecordsWeight: false,
+    });
   });
 
   it('carries the kg the job was booked at, for the weights screen (30 Nov)', async (context) => {
@@ -89,13 +93,22 @@ describe('asking the driver for kilograms', () => {
     expect(stop).toMatchObject({ chargedPerKg: true, expectedWeightKg: 300 });
   });
 
-  it('still asks nothing on an m²-priced job for an m²-only account', async (context) => {
+  /*
+   * 7 Dec — Matt: "Bag weights should be recorded on all jobs for our own
+   * data." An m²-priced job on an m²-only account is weighed too; the account
+   * setting now only decides what the customer is shown.
+   */
+  it('asks on an m²-priced job for an m²-only account too (7 Dec)', async (context) => {
     if (!reachable) context.skip();
     const accountId = await insertAccount('area-only');
     const jobId = await insertJob({ accountId, appliedRate: perM2 });
 
     const stop = await driverRepository.findJobForDriver(jobId, DRIVER.toHexString());
-    expect(stop).toMatchObject({ chargedPerKg: false, capturesWeight: false });
+    expect(stop).toMatchObject({
+      chargedPerKg: false,
+      capturesWeight: true,
+      accountRecordsWeight: false,
+    });
   });
 
   it('reads a job priced before snapshots existed as not per kg', async (context) => {
@@ -104,7 +117,11 @@ describe('asking the driver for kilograms', () => {
     const jobId = await insertJob({ accountId, appliedRate: null });
 
     const stop = await driverRepository.findJobForDriver(jobId, DRIVER.toHexString());
-    expect(stop).toMatchObject({ chargedPerKg: false, capturesWeight: true });
+    expect(stop).toMatchObject({
+      chargedPerKg: false,
+      capturesWeight: true,
+      accountRecordsWeight: true,
+    });
   });
 });
 

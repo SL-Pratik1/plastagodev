@@ -1,11 +1,57 @@
 import type { ErrorRequestHandler } from 'express';
 import type { ApiError, ErrorCode, FieldIssue } from '@plastago/shared';
+import { stdSerializers } from 'pino';
 import * as z from 'zod';
 import { isProduction } from '../config/env.js';
-import { isAppError } from '../lib/app-error.js';
+import { isAppError, type AppError } from '../lib/app-error.js';
 import { logger } from '../lib/logger.js';
+import { issueForLog, RequestValidationError, type LoggedIssue } from './validate.js';
 
-const log = logger.child({ module: 'error-handler' });
+/**
+ * The error as the log records it — WITHOUT its issues (7 Dec).
+ *
+ * Pino's standard serializer copies every field of an error, so an AppError's
+ * `issues` went to the log with their messages, and a ZodError's message is
+ * its issues, messages and all. A message can repeat what was sent, and
+ * request values never reach the log: the line carries the issues itself, as
+ * paths and codes (`issuesForLog`).
+ */
+export function errorForLog(error: unknown): unknown {
+  if (error instanceof z.ZodError) {
+    return {
+      type: 'ZodError',
+      message: 'Validation failed',
+      // The stack opens with the message; keep the frames only.
+      stack: (error.stack ?? '')
+        .split('\n')
+        .filter((line) => /^\s+at /.test(line))
+        .join('\n'),
+    };
+  }
+  // Hands back anything that is not error-like (a thrown string) as it came.
+  const serialized: unknown = stdSerializers.err(error as Error);
+  if (serialized !== null && typeof serialized === 'object') {
+    const record = serialized as Record<string, unknown>;
+    delete record.issues;
+    delete record.loggedIssues;
+  }
+  return serialized;
+}
+
+/**
+ * Which fields failed, for the log: path, zod code and the type sent when the
+ * request was validated here; the path alone for a service's own issues, whose
+ * message is ours but may carry a figure the driver typed.
+ */
+export function issuesForLog(error: AppError): { issues?: LoggedIssue[] } {
+  if (error instanceof RequestValidationError) return { issues: error.loggedIssues };
+  if (error.issues && error.issues.length > 0) {
+    return { issues: error.issues.map(({ path }) => ({ path })) };
+  }
+  return {};
+}
+
+const log = logger.child({ module: 'error-handler' }, { serializers: { err: errorForLog } });
 
 /**
  * The single exit point for every error in the service (§6A.7).
@@ -30,7 +76,7 @@ export const errorHandler: ErrorRequestHandler = (error, req, res, _next) => {
     code = error.code;
     message = error.message;
     issues = error.issues;
-    log.warn({ requestId, code, status, err: error }, 'handled error');
+    log.warn({ requestId, code, status, ...issuesForLog(error), err: error }, 'handled error');
   } else if (error instanceof z.ZodError) {
     // A schema used outside `validate()` — still return a clean 422.
     status = 422;
@@ -40,7 +86,10 @@ export const errorHandler: ErrorRequestHandler = (error, req, res, _next) => {
       path: issue.path.map(String).join('.'),
       message: issue.message,
     }));
-    log.warn({ requestId, err: error }, 'unwrapped ZodError');
+    log.warn(
+      { requestId, issues: error.issues.map((issue) => issueForLog(issue)), err: error },
+      'unwrapped ZodError',
+    );
   } else if (isBodyParserError(error)) {
     status = 400;
     code = 'BAD_REQUEST';

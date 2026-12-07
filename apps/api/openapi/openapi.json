@@ -12,7 +12,7 @@
     },
     {
       "url": "https://api.plastago.com.au",
-      "description": "Production (placeholder)"
+      "description": "Production"
     }
   ],
   "tags": [
@@ -26,7 +26,7 @@
     },
     {
       "name": "Driver",
-      "description": "The driver's own day (M4). Every route is scoped to the signed-in driver by the session alone — no path or query anywhere under /driver identifies a driver, so there is no parameter to change to read someone else's run.\n\nTwo things apply to the whole tag:\n\n1. **Every mutation carries `occurredAt` and `position`.** The app is built to work with no signal, so a payload must say when the DRIVER acted rather than when the server heard about it. A run that syncs at 17:00 otherwise collapses into one timestamp and the on-site durations — which an Extra Load Time charge is computed from — become fiction. `position` is nullable: a driver in a basement car park must still be able to complete a job.\n\n2. **Send an `idempotency-key` header on every mutation** (UUID v4, one per queued operation, kept across retries). A phone replaying its outbox must not raise a second $120 futile charge. This IS enforced: a repeat of a key already seen replays the original response verbatim, carrying `idempotent-replay: true`, without running the handler again. A key reused with a DIFFERENT body is refused with 409 — so generate one key per queued operation and keep it across that operation’s retries. Keys are scoped per driver and kept for 7 days, so a phone out of coverage for a weekend is still protected."
+      "description": "The driver's own day (M4). Every route is scoped to the signed-in driver by the session alone — no path or query anywhere under /driver identifies a driver, so there is no parameter to change to read someone else's run.\n\nTwo things apply to the whole tag:\n\n1. **Every mutation carries `occurredAt` and `position`.** The app is built to work with no signal, so a payload must say when the DRIVER acted rather than when the server heard about it. A run that syncs at 17:00 otherwise collapses into one timestamp and the on-site durations — which an Extra Load Time charge is computed from — become fiction. `position` is nullable: a driver in a basement car park must still be able to complete a job. While a run is started, an action's `position` also moves the driver on the office's live map (see `sendLocation`).\n\n2. **Send an `idempotency-key` header on every mutation** (UUID v4, one per queued operation, kept across retries). A phone replaying its outbox must not raise a second $120 futile charge. This IS enforced: a repeat of a key already seen replays the original response verbatim, carrying `idempotent-replay: true`, without running the handler again. A key reused with a DIFFERENT body is refused with 409 — so generate one key per queued operation and keep it across that operation’s retries. Keys are scoped per driver and kept for 7 days, so a phone out of coverage for a weekend is still protected."
     }
   ],
   "paths": {
@@ -527,7 +527,7 @@
         ],
         "operationId": "getDriverJob",
         "summary": "One job, in full",
-        "description": "Everything the driver reads before getting out of the truck — access notes, gate hours, site contact — plus what has been captured so far, the photos and their required slots, the risk assessment and its PDF state, and the office thread.\n\n`requiredPhotos[]` arrives as DATA rather than being fixed in the app: the prompts are configurable per site and per job, so a client that hard-codes the five standard slots will be wrong on the first site that differs.\n\n404 rather than 403 for a job on another driver's run: whether it exists is not this driver's business either.",
+        "description": "Everything the driver reads before getting out of the truck — access notes, gate hours, site contact — plus what has been captured so far, the photos and their required slots, the risk assessment and its PDF state, and the office thread.\n\n`requiredPhotos[]` arrives as DATA rather than being fixed in the app: the prompts are configurable per site and per job, so a client that hard-codes the five standard slots will be wrong on the first site that differs.\n\nSlots that share a non-null `oneOfGroup` need only ONE uploaded photo between them; list the group as one item. Every slot in a group is `required: false`, so an app that predates groups is never blocked. Today `site-closed` and `cars-on-site` share `leaving-site` — \"Site closed\", or \"Cars on site\" if the site could not be closed; not both.\n\n404 rather than 403 for a job on another driver's run: whether it exists is not this driver's business either.",
         "security": [
           {
             "sessionCookie": []
@@ -817,7 +817,7 @@
         ],
         "operationId": "completeJob",
         "summary": "Finish the job",
-        "description": "Carries the optional \"anything worth recording?\" note. The client should keep the button disabled until the weights, the required photos and any mandatory risk assessment are done — but the server enforces it too, and answers 409 when something is missing.",
+        "description": "Carries the optional \"anything worth recording?\" note. The app must keep the button disabled until the weights, the photo checklist and any mandatory risk assessment are done.\n\nThe server answers 409 only for a missing mandatory risk assessment (or a job the office cancelled). It does NOT refuse a completion for missing photos or weights — a driver on site is never stuck — but the job's automatic invoice is held and the office is told what is missing.",
         "security": [
           {
             "sessionCookie": []
@@ -918,7 +918,7 @@
         ],
         "operationId": "captureWeights",
         "summary": "What was collected",
-        "description": "⚠️ There is deliberately **no `areaM2` field**. The square metres are what the job is priced on, they come off the builder's order, and the office sets them before the truck leaves. A driver looking at a pile cannot tell its area, and a guess typed to get past a field would be a guess that got invoiced.\n\n`craneScaleKg` must be **null** on a hand load, never 0. There is no bag to lift, so no measurement exists — and a zero enters the tip-off reconciliation as \"we collected nothing\", skewing every imputed weight on the run.",
+        "description": "⚠️ There is deliberately **no `areaM2` field**. The square metres are what the job is priced on, they come off the builder's order, and the office sets them before the truck leaves. A driver looking at a pile cannot tell its area, and a guess typed to get past a field would be a guess that got invoiced.\n\n`craneScaleKg` must be **null** on a hand load, never 0. There is no bag to lift, so no measurement exists — and a zero enters the tip-off reconciliation as \"we collected nothing\", skewing every imputed weight on the run.\n\n`capturesWeight` is now true on every job: on a bagged job, record a weight for every bag, and require it in the app before Save. The server still accepts an empty `bagWeights` for a customer shown m² only (older apps, saves already queued). For a customer shown m² and kg, and on a `chargedPerKg` job, a bagged save is refused with 422 until every bag is weighed. The app cannot tell these customers apart, so block Save on every bagged job. Hand load is unchanged.",
         "security": [
           {
             "sessionCookie": []
@@ -1019,7 +1019,7 @@
         ],
         "operationId": "registerJobPhoto",
         "summary": "Register a photo and get somewhere to put it",
-        "description": "**The image bytes never travel through this API.** This call creates the photo RECORD and returns a presigned URL; the phone then PUTs the bytes straight to object storage, sending exactly the headers in `upload.headers` — they are signed into the URL, so an altered or missing one fails at the bucket.\n\nThe record is written before the bytes arrive on purpose: it is what lets the photos screen show a pending shot with the cloud-arrow badge. `DriverPhoto.uploaded` stays false until the phone calls `confirmJobPhotoUpload` — the bucket does not report back to this API, so only the caller can say the PUT landed.\n\n`contentLength` is declared up front and signed in, so a phone that asks for a 4 MB slot cannot then push 2 GB. `slot` matches a `RequiredPhoto.key`, or is null for a free-form extra.",
+        "description": "**The image bytes never travel through this API.** This call creates the photo RECORD and returns a presigned URL; the phone then PUTs the bytes straight to object storage, sending exactly the headers in `upload.headers` — they are signed into the URL, so an altered or missing one fails at the bucket.\n\nThe record is written before the bytes arrive on purpose: it is what lets the photos screen show a pending shot with the cloud-arrow badge. `DriverPhoto.uploaded` stays false until the phone calls `confirmJobPhotoUpload` — the bucket does not report back to this API, so only the caller can say the PUT landed.\n\n`contentLength` is declared up front and signed in, so a phone that asks for a 4 MB slot cannot then push 2 GB. `slot` matches a `RequiredPhoto.key`, or is null for a free-form extra. For a slot in a `oneOfGroup`, one photo in any slot of the group covers the group — send the slot the driver actually took.",
         "security": [
           {
             "sessionCookie": []
@@ -2073,7 +2073,7 @@
         ],
         "operationId": "recordTipOff",
         "summary": "Commit the weighbridge docket",
-        "description": "⚠️ **Keyed by `runId`, not by date.** A driver with a morning trip and an afternoon one produces two dockets on one date; keyed by date the second would overwrite the first or the two would be summed, and either way the remainder could no longer be apportioned because the jobs it belongs to are no longer identifiable. `date` is carried as a denormalised convenience for the day's reports — the run is the key.\n\nSo the Tip-off screen is per run: a second run on the same day gets its own empty form, and \"already recorded\" is a property of the run, not the day.",
+        "description": "⚠️ **Keyed by `runId`, not by date.** A driver with a morning trip and an afternoon one produces two dockets on one date; keyed by date the second would overwrite the first or the two would be summed, and either way the remainder could no longer be apportioned because the jobs it belongs to are no longer identifiable. The server files the docket under the RUN's date; the `date` sent is still accepted but no longer used — the run is the key.\n\nSo the Tip-off screen is per run: a second run on the same day gets its own empty form, and \"already recorded\" is a property of the run, not the day.",
         "security": [
           {
             "sessionCookie": []
@@ -2441,7 +2441,7 @@
         ],
         "operationId": "sendLocation",
         "summary": "Where the truck is now — every 30 seconds while a run is started",
-        "description": "Feeds the office's live driver map. Send one every 30 seconds **only while a run is started**, and never otherwise.\n\nA run is started when at least one of its stops is `in-transit`, `arrived`, `completed` or `futile`, and still under way while at least one is `booked`, `assigned`, `in-transit` or `arrived`. So sharing begins at the first \"Start driving\" of the day and ends when the last stop is done.\n\n**409** when the driver has no started run today — nothing is stored. Stop sending until a stop is started again. A 409 just after \"Start driving\" can mean that status is still queued on the phone; carry on and the next ping lands once it has synced.\n\n**Do not queue these offline.** A failed ping is dropped; the next one replaces it. A ping older than 30 minutes is refused with 422. **429** above 12 a minute.\n\nPositions are deleted 7 days after they were recorded.",
+        "description": "Feeds the office's live driver map. Send one every 30 seconds **only while a run is started**, and never otherwise.\n\nA run is started when at least one of its stops is `in-transit`, `arrived`, `completed` or `futile`, and still under way while at least one is `booked`, `assigned`, `in-transit` or `arrived`. So sharing begins at the first \"Start driving\" of the day and ends when the last stop is done.\n\n**409** when the driver has no started run today — nothing is stored. Stop sending until a stop is started again. A 409 just after \"Start driving\" means that status has not reached the server yet (still queued on the phone, or held behind a refused action); carry on and the next ping lands once it has.\n\n**Do not queue these offline.** A failed ping is dropped; the next one replaces it — send the current position. A ping older than 30 minutes is refused with 422. **429** above 12 a minute.\n\nOn Android, keep pinging while the app is in the background: background location needs a foreground service with its notification, and \"Allow all the time\".\n\nThe `position` every job action carries (Start driving, Arrived, a photo, Complete…) also moves the driver on the map, under the same rule: only while a run is started, and only if under 30 minutes old. It is no substitute for the ping — between actions the map has nothing else.\n\nPositions are deleted 7 days after they were recorded.",
         "security": [
           {
             "sessionCookie": []
@@ -3863,7 +3863,23 @@
             "$ref": "#/components/schemas/LoadType"
           },
           "capturesWeight": {
+            "type": "boolean",
+            "description": "Always true: weigh every bag on every bagged job. Kept for older apps. Whether the customer sees the kg is decided by the server."
+          },
+          "chargedPerKg": {
             "type": "boolean"
+          },
+          "expectedWeightKg": {
+            "default": null,
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "poNumber": {
             "type": [
@@ -3924,6 +3940,8 @@
           "setPriceItem",
           "loadType",
           "capturesWeight",
+          "chargedPerKg",
+          "expectedWeightKg",
           "poNumber",
           "urgent",
           "riskAssessmentRequired",
@@ -4056,7 +4074,23 @@
             "$ref": "#/components/schemas/LoadType"
           },
           "capturesWeight": {
+            "type": "boolean",
+            "description": "Always true: weigh every bag on every bagged job. Kept for older apps. Whether the customer sees the kg is decided by the server."
+          },
+          "chargedPerKg": {
             "type": "boolean"
+          },
+          "expectedWeightKg": {
+            "default": null,
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "poNumber": {
             "type": [
@@ -4304,6 +4338,8 @@
           "setPriceItem",
           "loadType",
           "capturesWeight",
+          "chargedPerKg",
+          "expectedWeightKg",
           "poNumber",
           "urgent",
           "riskAssessmentRequired",
@@ -4402,14 +4438,24 @@
             "type": "string"
           },
           "required": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "True when this slot must be filled on its own. Always false for a slot in a `oneOfGroup`: the group decides what is needed, and a client that ignores groups is never blocked by one."
+          },
+          "oneOfGroup": {
+            "default": null,
+            "description": "Null for an ordinary slot. Slots that share a non-null `oneOfGroup` form a group, and at least ONE photo from the group must reach storage (`DriverPhoto.uploaded`) before the job counts as photographed — e.g. \"Site closed\" or \"Cars on site\", not both. Every slot in a group has `required: false`. Clients should list the group as one item (\"Site closed or Cars on site\") and stop asking for the others once one is taken.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
           "key",
           "label",
           "hint",
-          "required"
+          "required",
+          "oneOfGroup"
         ],
         "additionalProperties": false
       },
@@ -4807,6 +4853,9 @@
                   ]
                 },
                 "wholeLoad": {
+                  "type": "boolean"
+                },
+                "keepsBookedKg": {
                   "type": "boolean"
                 }
               },

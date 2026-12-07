@@ -1,5 +1,6 @@
 import {
   MAX_PIN_SUBURBS,
+  PlaceWriteSchema,
   type AddressDetails,
   type AddressSuggestions,
   type Locality,
@@ -15,9 +16,10 @@ import {
   type ZonePinPreviewRequest,
   type ZonePinResult,
 } from '@plastago/shared';
-import { getMapsProvider } from '../../integrations/maps.js';
+import { getMapsProvider, type AddressParts } from '../../integrations/maps.js';
 import { AppError } from '../../lib/app-error.js';
 import { logger } from '../../lib/logger.js';
+import { pinnedZones, zoneFor, type PinnedZone } from '../jobs/out-of-area.js';
 import { settingsRepository } from '../settings/settings.repository.js';
 import { localityRepository } from '../localities/locality.repository.js';
 import { placeRepository } from './place.repository.js';
@@ -65,17 +67,64 @@ export const placeService = {
    *
    * ⚠️ The suburb is matched against the register, exactly like the picker —
    * never trusted from Google — because the place carries the zone and the
-   * zone the price. A retired suburb counts as not serviced, as it does for
-   * any new booking (see `require`). Null when it cannot be looked up.
+   * zone the price. Null when the address cannot be looked up.
+   *
+   * ── An unlisted NSW suburb is ADDED, not refused (Matt, 7 Dec) ────────────
+   * "I have been unable to book an out-of-area job." An address in Scone came
+   * back with no place, and with no place there is no booking. So an unlisted
+   * suburb in NSW is now put in the register on the spot, under the zone
+   * nearest its pin and flagged `addedFromBooking` — see `addFromBooking`
+   * below. It is then an ordinary row: the estimate, the booking, the out-of-
+   * area charge per km and any futile rebook all read it like any other, so
+   * the estimate and the saved job agree by construction rather than by two
+   * code paths being kept in step.
+   *
+   * Still refused (place null, the form's "not a suburb we service"):
+   *  • a RETIRED suburb — retiring one is the office saying "we do not go
+   *    there", and a booking must not quietly undo it (see `require`);
+   *  • outside NSW — the business does not work interstate;
+   *  • no zone has a pin to measure from, or the suburb cannot be placed on
+   *    the map at all.
+   *
+   * ⚠️ Only when a BOOKING form asks (`forBooking`). The zone-pin dialog looks
+   * addresses up too, to drop a pin, and must never add a suburb as a side
+   * effect of doing so — without the flag an unlisted suburb is null as before.
+   *
+   * ── `outOfArea` ───────────────────────────────────────────────────────────
+   * Whether the ADDRESS lies outside every zone's circle, listed suburb or
+   * not — a straight-line check, no Google call. A site supervisor sees no
+   * prices, so this is what lets their form say "outside our usual area"
+   * where the office's estimate shows the per-km line.
    */
-  async lookUpAddress(id: string, sessionToken: string): Promise<AddressDetails | null> {
+  async lookUpAddress(
+    id: string,
+    sessionToken: string,
+    options: { forBooking?: boolean } = {},
+  ): Promise<AddressDetails | null> {
     const parts = await getMapsProvider().lookUpAddress({ id, sessionToken });
     if (!parts) return null;
 
-    const match = await placeRepository.findBySuburb(parts.suburb, parts.postcode);
-    const place = match && !(await placeRepository.isArchived(match.id)) ? match : null;
+    const zones = await pinnedZonesOrNone();
 
-    return { ...parts, place };
+    const match = await placeRepository.findBySuburb(parts.suburb, parts.postcode);
+    const place = match
+      ? (await placeRepository.isArchived(match.id))
+        ? null
+        : match
+      : options.forBooking === true
+        ? await addFromBooking(parts, zones)
+        : null;
+
+    // The address's own point where Google gave one; else the suburb's pin.
+    const point =
+      parts.latitude !== null && parts.longitude !== null
+        ? { latitude: parts.latitude, longitude: parts.longitude }
+        : place
+          ? { latitude: place.latitude, longitude: place.longitude }
+          : null;
+    const chosen = point ? zoneFor(point, zones) : null;
+
+    return { ...parts, place, outOfArea: chosen !== null && !chosen.inside };
   },
 
   /**
@@ -171,6 +220,10 @@ export const placeService = {
    * Wollongong to a new South Coast zone reprices the next booking and never a
    * job on the board — let alone one already invoiced. That freeze is what makes
    * this safe to expose at all.
+   *
+   * ⚠️ Clears `addedFromBooking` (7 Dec): a suburb the system added from a
+   * booking's address is checked the moment somebody in the office saves it,
+   * so the "Added from a booking" tag comes off with that save.
    */
   async update(id: string, input: PlaceWrite, caller: Caller): Promise<Place> {
     assertPlaceWriter(caller);
@@ -365,6 +418,129 @@ async function circleFor(input: ZonePinPreviewRequest): Promise<{
   });
 
   return { rows, localities: new Map(inside.map((locality) => [locality.id, locality])) };
+}
+
+/* ── An unlisted suburb, added from a booking's address (Matt, 7 Dec) ───── */
+
+/**
+ * The states a suburb is added automatically in. NSW only (7 Dec): the
+ * business does not work interstate, so an address in Wodonga, across the
+ * river from Albury, is still "not a suburb we service".
+ */
+const AUTO_ADD_STATES = new Set(['NSW']);
+
+/**
+ * The pinned zones, or none when they cannot be read.
+ *
+ * ⚠️ A lookup feeds a booking form somebody is filling in. A hiccup reading
+ * the zones may cost them the out-of-area note and the automatic suburb —
+ * never the address they picked.
+ */
+async function pinnedZonesOrNone(): Promise<PinnedZone[]> {
+  try {
+    return await pinnedZones();
+  } catch (error) {
+    log.warn({ err: error }, 'zones could not be read for an address lookup');
+    return [];
+  }
+}
+
+/**
+ * Put an unlisted suburb in the register from a booking's address (Matt, 7 Dec).
+ *
+ * ── The steps, and why each may say no ────────────────────────────────────
+ * 1. Google must have named a suburb AND a postcode, in NSW. A row is
+ *    identified by both (the unique index), and interstate is still refused.
+ * 2. Some zone must have a pin. Without one there is no "nearest zone" to
+ *    price it under and no edge to count the out-of-area km from.
+ * 3. The pin is the SUBURB's centre (`geocodeSuburb`, as the office's own "Add
+ *    suburb" uses), else the address's own point. It is what every later job
+ *    in this suburb is plotted at when its street cannot be geocoded, so the
+ *    centre is right and one street address is the fallback.
+ * 4. The zone is the one `zoneFor` chooses — the rule the out-of-area charge
+ *    measures from — so the zone that prices the job and the zone its km are
+ *    counted from start out the same.
+ * 5. Normalised through `PlaceWriteSchema`, the office form's own schema, so a
+ *    row the system writes cannot differ from one the office would: trimmed,
+ *    state in capitals, a four-digit postcode, a pin inside Australia. The
+ *    label is built by the repository, as it is for every row.
+ *
+ * ⚠️ Never throws. Google, the database, a duplicate that cannot be read back
+ * — each logs and answers null, which the form shows as today's "not a suburb
+ * we service". An address lookup must never 500 because of this.
+ */
+async function addFromBooking(
+  parts: AddressParts,
+  zones: readonly PinnedZone[],
+): Promise<Place | null> {
+  const suburb = parts.suburb.trim();
+  const postcode = parts.postcode.trim();
+  const state = parts.state.trim().toUpperCase();
+  if (suburb === '' || postcode === '' || !AUTO_ADD_STATES.has(state)) return null;
+  if (zones.length === 0) return null;
+
+  try {
+    const centre = await getMapsProvider().geocodeSuburb({ suburb, postcode, state });
+    const pin =
+      centre ??
+      (parts.latitude !== null && parts.longitude !== null
+        ? { latitude: parts.latitude, longitude: parts.longitude }
+        : null);
+    if (!pin) {
+      log.warn(
+        { suburb, postcode },
+        'unlisted suburb not added — it could not be placed on the map',
+      );
+      return null;
+    }
+
+    const chosen = zoneFor(pin, zones);
+    if (!chosen) return null;
+
+    const parsed = PlaceWriteSchema.safeParse({
+      suburb,
+      postcode,
+      state,
+      zoneId: chosen.zone.id,
+      latitude: pin.latitude,
+      longitude: pin.longitude,
+    });
+    if (!parsed.success) {
+      log.warn(
+        { suburb, postcode, issues: parsed.error.issues.map((issue) => issue.path.join('.')) },
+        'unlisted suburb not added — Google’s answer is not a suburb the register can hold',
+      );
+      return null;
+    }
+
+    const place = await placeRepository.insertFromBooking({
+      ...parsed.data,
+      latitude: pin.latitude,
+      longitude: pin.longitude,
+    });
+    // Only after a race that found a row somebody had retired meanwhile.
+    if (place.archived) return null;
+
+    log.info(
+      {
+        placeId: place.id,
+        suburb: place.suburb,
+        postcode: place.postcode,
+        zoneId: place.zoneId,
+        zone: place.zoneLabel,
+        insideZone: chosen.inside,
+        pinFrom: centre ? 'suburb' : 'address',
+      },
+      'unlisted suburb added automatically from a booking address',
+    );
+    return place;
+  } catch (error) {
+    log.warn(
+      { err: error, suburb, postcode },
+      'unlisted suburb could not be added — the form will say it is not serviced',
+    );
+    return null;
+  }
 }
 
 /**

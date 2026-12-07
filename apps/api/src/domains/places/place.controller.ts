@@ -50,6 +50,7 @@ export const placeController = {
     const address = await placeService.lookUpAddress(
       req.validated.params.id,
       req.validated.query.session,
+      { forBooking: req.validated.query.forBooking === true },
     );
     // The form keeps what was typed; this only says there is nothing to fill in.
     if (!address) throw AppError.notFound('That address could not be looked up — type it in');

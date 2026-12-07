@@ -15,6 +15,7 @@ import { createHttpPortalService } from './portal.http.js';
 import { createHttpQueueService } from './queues.http.js';
 import { createHttpSupportService } from './sortd.http.js';
 import { createHttpTermsService } from './terms.http.js';
+import { createHttpBookingConfirmationService } from './booking-confirmations.http.js';
 import { createHttpXeroService } from './xero.http.js';
 import {
   createHttpDashboardService,
@@ -65,6 +66,7 @@ export function createHttpServices(api: ApiClient): Services {
     freightItems: createHttpFreightItemService(api),
     emailTemplates: createHttpEmailTemplateService(api),
     smsTemplates: createHttpSmsTemplateService(api),
+    bookingConfirmations: createHttpBookingConfirmationService(api),
     publicPhotos: createHttpPublicPhotoService(api),
     extractor: createHttpExtractorService(api),
     support: createHttpSupportService(api),

@@ -142,6 +142,9 @@ import type {
   SmsTemplateKey,
   SmsTemplateWrite,
   SmsTestResult,
+  BookingConfirmationSettings,
+  BookingConfirmationWrite,
+  PortalBookingConfirmations,
   AddressDetails,
   AddressSuggestions,
   PlaceWrite,
@@ -322,7 +325,8 @@ export interface LookupService {
    */
   addressSuggestions: (query: string, session: string) => Promise<AddressSuggestions>;
   /** A picked suggestion in pieces, with the serviced suburb it is in. */
-  address: (id: string, session: string) => Promise<AddressDetails>;
+  /** `forBooking`: a booking form — an unlisted NSW suburb may be added as out of area. */
+  address: (id: string, session: string, forBooking?: boolean) => Promise<AddressDetails>;
 }
 
 /** M1.5 · W1, W2, W16. */
@@ -403,6 +407,13 @@ export interface CustomerService {
    * tick.
    */
   setRiskAssessmentRequired: (accountId: string, required: boolean) => Promise<Account>;
+  /**
+   * Matt, 7 Dec — whether this customer's sites need a driver induction. A
+   * customer setting now, no longer a tick on each booking; the server carries
+   * it onto the customer's open jobs. Returns the updated account for the same
+   * reason as the switch above.
+   */
+  setInductionRequired: (accountId: string, required: boolean) => Promise<Account>;
   /**
    * M7.5 — which invoice template this account's invoices are drawn with.
    *
@@ -788,6 +799,19 @@ export interface SmsTemplateService {
   sendTest: (key: SmsTemplateKey, input: SmsTemplateWrite) => Promise<SmsTestResult>;
 }
 
+/**
+ * "Confirm before you book" (client, 7 Dec) — the wording of the three ticks
+ * on the customer's booking form. The Settings half is Super Admin only;
+ * `portal` is the box as the signed-in customer reads it, their fees filled in.
+ */
+export interface BookingConfirmationService {
+  get: () => Promise<BookingConfirmationSettings>;
+  save: (input: BookingConfirmationWrite) => Promise<BookingConfirmationSettings>;
+  /** Every piece back on the shipped wording. */
+  reset: () => Promise<BookingConfirmationSettings>;
+  portal: () => Promise<PortalBookingConfirmations>;
+}
+
 export interface FreightItemService {
   /** Every item, switched-off ones included. */
   list: () => Promise<FreightItem[]>;
@@ -973,6 +997,8 @@ export interface CustomerPortalService {
    * Server-resolved like every other price (Risk 1).
    */
   quote: (draft: PortalBookingDraft) => Promise<PricePreview>;
+  /** 7 Dec — whether a booking here carries the out-of-area charge; no figure, any portal role. */
+  outOfArea: (placeId: string, address: string) => Promise<{ outOfArea: boolean }>;
 
   /* ── M2.12b · orders waiting for a date ─────────────────────────────── */
 
@@ -1360,6 +1386,8 @@ export interface Services {
   readonly freightItems: FreightItemService;
   readonly emailTemplates: EmailTemplateService;
   readonly smsTemplates: SmsTemplateService;
+  /** Client, 7 Dec — the booking form's "Confirm before you book" box. */
+  readonly bookingConfirmations: BookingConfirmationService;
   readonly publicPhotos: PublicPhotoService;
   readonly extractor: ExtractorService;
   readonly support: SupportService;

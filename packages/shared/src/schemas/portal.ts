@@ -66,7 +66,10 @@ export const PortalScopeSchema = z
      * (22:53).
      */
     accountType: AccountTypeSchema,
-    /** Whether this account records recovered weight as well as area (M2.3). */
+    /**
+     * Whether this customer is shown recovered weight as well as area (M2.3) —
+     * on every job. False still shows the kg on a job charged per kg (7 Dec).
+     */
     capturesWeight: z.boolean(),
     /** M2.10 — whether their invoices need a PO. Changes the booking form. */
     poRequired: z.boolean(),
@@ -370,6 +373,16 @@ export const ReadinessCertificationSchema = z
  * already knows them, and the account name being a free-text field is exactly
  * why leads currently arrive disguised as jobs.
  */
+/**
+ * Whether a booking at a suburb + street will carry the out-of-area charge
+ * (7 Dec) — no figure, so a site supervisor can be told too.
+ */
+export const PortalOutOfAreaSchema = z
+  .object({ outOfArea: z.boolean() })
+  .meta({ id: 'PortalOutOfArea' });
+
+export type PortalOutOfArea = z.infer<typeof PortalOutOfAreaSchema>;
+
 export const PortalBookingDraftSchema = z
   .object({
     /* ── Where the pickup is ──────────────────────────────────────────
@@ -390,8 +403,10 @@ export const PortalBookingDraftSchema = z
 
     /* ── Getting a truck in ───────────────────────────────────────────── */
     accessNotes: z.string().trim().max(1000),
-    gateHours: z.string().trim().max(120),
-    inductionRequired: z.boolean(),
+    /** Matt, 7 Dec: off the form. Still accepted so an older client keeps working. */
+    gateHours: z.string().trim().max(120).default(''),
+    /** ⚠️ IGNORED since 7 Dec — the job takes the customer's own setting. */
+    inductionRequired: z.boolean().default(false),
     craneAvailable: z.boolean(),
     siteContactName: z.string().trim().max(80),
     siteContactMobile: SiteContactMobileSchema,

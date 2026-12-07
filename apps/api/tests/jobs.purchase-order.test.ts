@@ -39,6 +39,8 @@ const account = {
   rateCardId: '6a000000000000000000c1d0' as const,
   status: 'active' as 'active' | 'inactive',
   riskAssessmentRequired: false,
+  // Matt, 7 Dec — the job copies the customer's.
+  inductionRequired: false,
 };
 
 /**

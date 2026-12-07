@@ -214,6 +214,25 @@ vi.mock('../src/domains/jobs/job.repository.js', () => ({
   },
 }));
 
+/**
+ * The live map (7 Dec): every action's position also goes to tracking. Mocked
+ * because the real service queries Mongo, which these tests do not have — the
+ * rules it applies are covered in `tracking.service.test.ts`.
+ */
+const plotted: Array<{ driverId: string; position: unknown; occurredAt: string | Date }> = [];
+vi.mock('../src/domains/tracking/tracking.service.js', () => ({
+  trackingService: {
+    recordActionPosition: (input: {
+      driverId: string;
+      position: unknown;
+      occurredAt: string | Date;
+    }) => {
+      plotted.push(input);
+      return Promise.resolve();
+    },
+  },
+}));
+
 const { driverService } = await import('../src/domains/driver/driver.service.js');
 const { setMessagingProvidersForTests } = await import('../src/integrations/messaging.js');
 
@@ -234,6 +253,48 @@ beforeEach(() => {
   futileReviews.length = 0;
   urgentAlerts.length = 0;
   invoicedOnCompletion.length = 0;
+  plotted.length = 0;
+});
+
+describe('the live map hears about every action (7 Dec)', () => {
+  it('sends the position of Start driving, after the status is written', async () => {
+    const stop = driver.addStop({ jobNumber: 61301 });
+    const action = { ...envelope('2026-09-10T07:30:00.000Z'), transition: 'in-transit' as const };
+
+    await driverService.updateStatus(stop.id, action, CALLER);
+
+    expect(plotted).toEqual([
+      {
+        driverId: DRIVER,
+        position: action.position,
+        occurredAt: new Date('2026-09-10T07:30:00.000Z'),
+      },
+    ]);
+    // Written first, so the tracking rule ("a started run") can see it.
+    expect(driver.stop(stop.id)?.status).toBe('in-transit');
+  });
+
+  it('does not plot a replayed action twice', async () => {
+    const stop = driver.addStop({ jobNumber: 61301 });
+    const action = { ...envelope(), transition: 'arrived' as const };
+
+    await driverService.updateStatus(stop.id, action, CALLER);
+    await driverService.updateStatus(stop.id, action, CALLER);
+
+    expect(plotted).toHaveLength(1);
+  });
+
+  it('passes a missing fix on as null, which the map ignores', async () => {
+    const stop = driver.addStop({ jobNumber: 61301 });
+
+    await driverService.updateStatus(
+      stop.id,
+      { occurredAt: '2026-09-10T08:00:00.000Z', position: null, transition: 'arrived' },
+      CALLER,
+    );
+
+    expect(plotted[0]?.position).toBeNull();
+  });
 });
 
 describe('seeing only your own work', () => {
@@ -600,18 +661,139 @@ describe('weights (M4.3)', () => {
       ),
     ).rejects.toMatchObject({ status: 422 });
   });
+});
 
-  /* M2.3 — an m²-only account must never have a weight recorded against it. */
-  it('refuses a weight for an account that records square metres only', async () => {
-    const stop = driver.addStop({ jobNumber: 61301, capturesWeight: false, craneAvailable: true });
+/*
+ * 7 Dec — Matt: "Bag weights should be recorded on all jobs for our own data.
+ * If the customer does not need the data, then they won't receive it." An
+ * m²-only account's bags are weighed too; what its customer is shown is
+ * decided where the figure leaves the building, not here.
+ *
+ * The phone insists on a weight per bag. The SERVER stays lenient where it
+ * always was: phones queue their saves offline, and a refusal it did not make
+ * yesterday would strand a save already in a driver's outbox.
+ */
+describe('bag weights on every bagged job (7 Dec)', () => {
+  it('asks the phone for kg on an m²-only account', async () => {
+    const stop = driver.addStop({ jobNumber: 63101, accountRecordsWeight: false });
+
+    expect((await driverService.job(stop.id, CALLER)).capturesWeight).toBe(true);
+  });
+
+  it('keeps the account setting off the phone', async () => {
+    const stop = driver.addStop({ jobNumber: 63102, accountRecordsWeight: false });
+
+    expect(await driverService.job(stop.id, CALLER)).not.toHaveProperty('accountRecordsWeight');
+  });
+
+  it('saves every bag weighed on an m²-only account', async () => {
+    const stop = driver.addStop({ jobNumber: 63103, accountRecordsWeight: false });
+
+    await driverService.captureWeights(
+      stop.id,
+      { ...envelope(), bagCount: 2, loadType: 'bagged', bagWeights: [120, 95], craneScaleKg: null },
+      CALLER,
+    );
+
+    expect(driver.stop(stop.id)).toMatchObject({
+      bagWeights: [120, 95],
+      recoveredWeightKg: 215,
+      recoveredWeightBasis: 'actual',
+    });
+  });
+
+  it('still accepts an empty list on an m²-only bagged job — what an older phone sends', async () => {
+    const stop = driver.addStop({ jobNumber: 63104, accountRecordsWeight: false });
+
+    await driverService.captureWeights(
+      stop.id,
+      { ...envelope(), bagCount: 2, loadType: 'bagged', bagWeights: [], craneScaleKg: null },
+      CALLER,
+    );
+
+    expect(driver.stop(stop.id)).toMatchObject({
+      collectedBagCount: 2,
+      recoveredWeightKg: null,
+      recoveredWeightBasis: null,
+    });
+    expect(driver.stop(stop.id)?.weightsRecordedAt).not.toBeNull();
+  });
+
+  it('refuses some bags weighed and some not, on an m²-only account', async () => {
+    const stop = driver.addStop({ jobNumber: 63105, accountRecordsWeight: false });
 
     await expect(
       driverService.captureWeights(
         stop.id,
-        { ...envelope(), bagCount: 2, loadType: 'bagged', craneScaleKg: 400 },
+        { ...envelope(), bagCount: 3, loadType: 'bagged', bagWeights: [110], craneScaleKg: null },
+        CALLER,
+      ),
+    ).rejects.toMatchObject({
+      status: 422,
+      issues: [expect.objectContaining({ path: 'bagWeights' })],
+    });
+    expect(driver.stop(stop.id)?.weightsRecordedAt).toBeNull();
+  });
+
+  it('still refuses an empty list where the account records weight', async () => {
+    const stop = driver.addStop({ jobNumber: 63106, accountRecordsWeight: true });
+
+    await expect(
+      driverService.captureWeights(
+        stop.id,
+        { ...envelope(), bagCount: 2, loadType: 'bagged', bagWeights: [], craneScaleKg: null },
+        CALLER,
+      ),
+    ).rejects.toMatchObject({
+      status: 422,
+      issues: [expect.objectContaining({ path: 'bagWeights' })],
+    });
+  });
+
+  it('accepts the older total-only shape on an m²-only account', async () => {
+    const stop = driver.addStop({ jobNumber: 63107, accountRecordsWeight: false });
+
+    await driverService.captureWeights(
+      stop.id,
+      { ...envelope(), bagCount: 2, loadType: 'bagged', craneScaleKg: 400 },
+      CALLER,
+    );
+
+    expect(driver.stop(stop.id)).toMatchObject({
+      recoveredWeightKg: 400,
+      recoveredWeightBasis: 'actual',
+    });
+  });
+
+  it('still refuses a weight on a hand load, m²-only or not', async () => {
+    const stop = driver.addStop({ jobNumber: 63108, accountRecordsWeight: false });
+
+    await expect(
+      driverService.captureWeights(
+        stop.id,
+        { ...envelope(), bagCount: 0, loadType: 'hand-load', bagWeights: [80], craneScaleKg: null },
         CALLER,
       ),
     ).rejects.toMatchObject({ status: 422 });
+  });
+
+  it('keeps the per-kg rule on an m²-only account: every bag weighed', async () => {
+    const stop = driver.addStop({
+      jobNumber: 63109,
+      accountRecordsWeight: false,
+      chargedPerKg: true,
+    });
+
+    await expect(
+      driverService.captureWeights(
+        stop.id,
+        { ...envelope(), bagCount: 2, loadType: 'bagged', bagWeights: [], craneScaleKg: null },
+        CALLER,
+      ),
+    ).rejects.toMatchObject({
+      status: 422,
+      issues: [expect.objectContaining({ path: 'bagWeights' })],
+    });
   });
 });
 
@@ -713,7 +895,7 @@ describe('a job charged per kg (27 Nov)', () => {
   });
 
   it('leaves a job not charged per kg as it was — no bags, no weight, no refusal', async () => {
-    const stop = driver.addStop({ jobNumber: 62707, capturesWeight: false });
+    const stop = driver.addStop({ jobNumber: 62707, accountRecordsWeight: false });
 
     await driverService.captureWeights(
       stop.id,
@@ -890,22 +1072,27 @@ describe('a reading per bag (M4.3, Matt 06:34)', () => {
     ).rejects.toMatchObject({ status: 422 });
   });
 
-  it('refuses per-bag readings for an account that records square metres only', async () => {
-    const stop = driver.addStop({ jobNumber: 61306, capturesWeight: false, craneAvailable: true });
+  // 7 Dec: an m²-only account's bags are weighed too — see "bag weights on every bagged job".
+  it('takes per-bag readings for an account that shows its customer square metres only', async () => {
+    const stop = driver.addStop({
+      jobNumber: 61306,
+      accountRecordsWeight: false,
+      craneAvailable: true,
+    });
 
-    await expect(
-      driverService.captureWeights(
-        stop.id,
-        {
-          ...envelope(),
-          bagCount: 1,
-          loadType: 'bagged',
-          bagWeights: [400],
-          craneScaleKg: null,
-        },
-        CALLER,
-      ),
-    ).rejects.toMatchObject({ status: 422 });
+    await driverService.captureWeights(
+      stop.id,
+      {
+        ...envelope(),
+        bagCount: 1,
+        loadType: 'bagged',
+        bagWeights: [400],
+        craneScaleKg: null,
+      },
+      CALLER,
+    );
+
+    expect(driver.stop(stop.id)?.recoveredWeightKg).toBe(400);
   });
 
   it('refuses a breakdown heavier than the truck can carry', async () => {
@@ -1837,6 +2024,31 @@ describe('tip-off (M4.4)', () => {
     expect(driver.imputed.map((line) => line.imputedKg).sort((a, b) => a - b)).toEqual([
       1000, 2000,
     ]);
+  });
+
+  /*
+   * 7 Dec — the docket is stamped with the RUN's day. A tip-off entered after
+   * midnight, or replayed from the outbox the next morning, sends tomorrow's
+   * date; it must still land on the run it weighs.
+   */
+  it("stamps the run's date on the docket, not the date the phone sent", async () => {
+    driver.addStop({ jobNumber: 61305, expectedAreaM2: 800, status: 'completed' });
+
+    await driverService.recordTipOff(
+      {
+        ...envelope(),
+        runId: 'run1',
+        // The run is on 10 Sept (see the fake); the phone says the 11th.
+        date: '2026-09-11',
+        totalKg: 1200,
+        docketReference: 'WB-8840',
+        docketPhotoId: null,
+      },
+      CALLER,
+    );
+
+    expect(driver.tipOffs).toHaveLength(1);
+    expect(driver.tipOffs[0]?.date).toBe('2026-09-10');
   });
 
   /* 27 Nov — the docket's figures go to billing, with which stops are per kg. */

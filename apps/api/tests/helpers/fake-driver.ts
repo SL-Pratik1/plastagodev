@@ -66,8 +66,13 @@ export interface StoredStop {
   expectedWeightKg?: number | null;
   bagCount: number;
   loadType: LoadType;
-  capturesWeight: boolean;
-  /** Priced per kg (27 Nov). The real repository also turns `capturesWeight` on. */
+  /**
+   * The account records weight — `captureMode` 'area-and-weight'. The phone is
+   * asked for kg on every job regardless (7 Dec); this only decides whether
+   * the server still insists on one reading per bag.
+   */
+  accountRecordsWeight: boolean;
+  /** Priced per kg (27 Nov). */
   chargedPerKg: boolean;
   /** Which scale weighed an actual figure (16 Nov). */
   weighingMethod: WeighingMethod | null;
@@ -157,6 +162,8 @@ export function createFakeDriverRepository(driverId: string) {
   }> = [];
   const tipOffs: Array<{
     runId: string;
+    /** The day the service stamped on it — the run's (7 Dec). */
+    date: string;
     totalKg: number;
     docketReference: string;
     vehicleId: string | null;
@@ -223,7 +230,9 @@ export function createFakeDriverRepository(driverId: string) {
       driverId: objectId(stop.driverId),
       arrivedAt: stop.arrivedAt,
       completedAt: stop.completedAt,
-      capturesWeight: stop.capturesWeight,
+      // As the real repository since 7 Dec: every job asks for kg.
+      capturesWeight: true,
+      accountRecordsWeight: stop.accountRecordsWeight,
       chargedPerKg: stop.chargedPerKg,
       loadType: stop.loadType,
       photoCount: [...photos.values()].filter((photo) => photo.jobId === stop.id).length,
@@ -242,7 +251,7 @@ export function createFakeDriverRepository(driverId: string) {
         expectedAreaM2: 500,
         bagCount: 0,
         loadType: 'hand-load',
-        capturesWeight: true,
+        accountRecordsWeight: true,
         chargedPerKg: false,
         weighingMethod: null,
         craneAvailable: false,
@@ -521,6 +530,7 @@ export function createFakeDriverRepository(driverId: string) {
 
       recordTipOff(input: {
         runId: string;
+        date: string;
         totalKg: number;
         docketReference: string;
         vehicleId: string | null;

@@ -75,6 +75,13 @@ export interface InvoicePdfInput {
     collectedOn: string | null;
     recoveredWeightKg: number | null;
     expectedAreaM2: number | null;
+    /**
+     * Whether this customer is shown the job's kg (7 Dec) — `customerSeesWeight`.
+     * Every bagged job is weighed now, so a template that prints weight must
+     * still leave it off for a customer shown square metres only. Left out
+     * only by the office's sample preview, which shows what the layout prints.
+     */
+    weightShown?: boolean;
   } | null;
 }
 
@@ -244,9 +251,9 @@ function drawJobContext(ctx: Ctx, input: InvoicePdfInput): void {
   const measured: string[] = [];
   if (job.collectedOn) measured.push(`Collected ${formatDate(job.collectedOn)}`);
   if (job.expectedAreaM2 !== null) measured.push(`${String(job.expectedAreaM2)} m²`);
-  // Only where the template prints weight — an account on m²-only capture has
-  // no weight worth quoting, and a blank "0 kg" invites a query.
-  if (input.template.showsWeight && job.recoveredWeightKg !== null) {
+  // Only where the template prints weight AND this customer is shown the kg
+  // (7 Dec) — and a blank "0 kg" invites a query.
+  if (input.template.showsWeight && job.weightShown !== false && job.recoveredWeightKg !== null) {
     measured.push(`${String(job.recoveredWeightKg)} kg recovered`);
   }
 

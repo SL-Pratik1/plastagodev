@@ -42,7 +42,15 @@ export const AddressIdParamsSchema = z
   .meta({ id: 'AddressIdParams' });
 
 export const AddressSessionQuerySchema = z
-  .object({ session: AddressSessionSchema })
+  .object({
+    session: AddressSessionSchema,
+    /**
+     * Set by the two BOOKING forms only (Matt, 7 Dec): an unlisted NSW suburb
+     * may then be added to the register as out of area. Anything else that
+     * looks an address up — the zone-pin dialog — must not add a suburb.
+     */
+    forBooking: z.stringbool().optional(),
+  })
   .meta({ id: 'AddressSessionQuery' });
 
 /** One suburb, by id, for the admin routes. */

@@ -13,6 +13,7 @@ import mongoose from 'mongoose';
 import { startOfSydneyDay, todayInSydney } from '../../lib/business-day.js';
 import { UNKNOWN_ZONE_LABEL, orderedZones, toObjectId } from '../settings/zone-lookup.js';
 import { RunTipOffModel } from '../dispatch/run.model.js';
+import type { WeightShown } from '../driver/weight-readings.js';
 import { JobChargeModel, JobModel } from '../jobs/job.model.js';
 import { CertificateModel } from './certificate.model.js';
 
@@ -94,6 +95,22 @@ export interface FinancialAggregate {
 export type CreatedCertificate = { id: string } | { taken: 'reference' | 'job' };
 
 /**
+ * `recoveredWeightKg` where it may be shown, else null — as an aggregation
+ * expression, so a hidden figure is never summed into a shown total.
+ *
+ * Every bagged job is weighed since 7 Dec and every hand load takes a share
+ * of the tip-off, but a customer shown square metres only sees kg on a job
+ * charged per kg alone — see `WeightShown` and `customerSeesWeight`.
+ */
+function shownWeightKg(shown: WeightShown): unknown {
+  return shown === 'every'
+    ? '$recoveredWeightKg'
+    : {
+        $cond: [{ $eq: ['$appliedRate.weightChargeKind', 'per-kg'] }, '$recoveredWeightKg', null],
+      };
+}
+
+/**
  * Turns report filters into a match stage.
  *
  * `completedAt` is the date axis, not `readyDate` or `createdAt`: a report of
@@ -138,8 +155,9 @@ export const reportRepository = {
    * once you have picked one. A single report that always grouped by account
    * would answer the first well and the second not at all.
    */
-  async volume(filters: ReportFilters): Promise<VolumeAggregate[]> {
+  async volume(filters: ReportFilters, shown: WeightShown = 'every'): Promise<VolumeAggregate[]> {
     const groupBySite = Boolean(filters.accountId);
+    const weightKg = shownWeightKg(shown);
 
     const rows = await JobModel.aggregate<{
       _id: string;
@@ -159,14 +177,15 @@ export const reportRepository = {
           // `$ifNull` to 0 for the SUM only: a job with no area contributes
           // nothing rather than making the whole total null.
           areaM2: { $sum: { $ifNull: ['$expectedAreaM2', 0] } },
-          weightKg: { $sum: { $ifNull: ['$recoveredWeightKg', 0] } },
+          // Only the kg this reader may see (7 Dec) — see `WeightShown`.
+          weightKg: { $sum: { $ifNull: [weightKg, 0] } },
           /*
            * How many jobs actually carried a weight. Used below to tell "this
            * account records no weight" from "this account recovered zero" —
            * see the note on `weightKg`.
            */
           weighedJobs: {
-            $sum: { $cond: [{ $ne: ['$recoveredWeightKg', null] }, 1, 0] },
+            $sum: { $cond: [{ $ne: [weightKg, null] }, 1, 0] },
           },
           /*
            * Collected, not ordered — this sits beside `weightKg` and answers
@@ -321,7 +340,10 @@ export const reportRepository = {
    * and the totals together. The series and totals cover EVERY matching job,
    * so a capped table never makes the charts lie.
    */
-  async pickupVolumes(filters: PickupVolumeFilters): Promise<PickupVolumeAggregate> {
+  async pickupVolumes(
+    filters: PickupVolumeFilters,
+    shown: WeightShown = 'every',
+  ): Promise<PickupVolumeAggregate> {
     const match: Record<string, unknown> = {
       status: { $in: COMPLETED },
       completedAt: {
@@ -348,9 +370,11 @@ export const reportRepository = {
     const sydneyDay = {
       $dateToString: { format: '%Y-%m-%d', date: '$completedAt', timezone: 'Australia/Sydney' },
     };
+    // Only the kg this reader may see (7 Dec) — see `WeightShown`.
+    const shownKg = shownWeightKg(shown);
     // `$isNumber` rather than `$ne: null`: a field that was never written is
     // "missing", not null, and `$ne` counts it as weighed.
-    const weight = { $cond: [{ $isNumber: '$recoveredWeightKg' }, '$recoveredWeightKg', 0] };
+    const weight = { $cond: [{ $isNumber: shownKg }, shownKg, 0] };
 
     const [[result], zones] = await Promise.all([
       JobModel.aggregate<{
@@ -386,7 +410,7 @@ export const reportRepository = {
                   addressLine: 1,
                   suburb: 1,
                   expectedAreaM2: 1,
-                  recoveredWeightKg: 1,
+                  recoveredWeightKg: shownKg,
                   day: sydneyDay,
                 },
               },
@@ -404,7 +428,7 @@ export const reportRepository = {
                   areaM2: { $sum: { $ifNull: ['$expectedAreaM2', 0] } },
                   weightKg: { $sum: weight },
                   weighedJobs: {
-                    $sum: { $cond: [{ $isNumber: '$recoveredWeightKg' }, 1, 0] },
+                    $sum: { $cond: [{ $isNumber: shownKg }, 1, 0] },
                   },
                 },
               },
@@ -602,6 +626,40 @@ export const reportRepository = {
     };
   },
 
+  /**
+   * What a certificate covers, as it was asked for — the inputs to
+   * `certificateFigures`. Read at issue to check the draft still only counts kg
+   * the customer may see (7 Dec).
+   */
+  async certificateCoverage(id: string): Promise<{
+    accountId: string;
+    from: string;
+    to: string;
+    jobId: string | null;
+    siteName: string | null;
+  } | null> {
+    if (!mongoose.isValidObjectId(id)) return null;
+    const row = await CertificateModel.findById(id)
+      .select({ accountId: 1, periodFrom: 1, periodTo: 1, jobId: 1, siteName: 1, scope: 1 })
+      .lean<{
+        accountId: mongoose.Types.ObjectId;
+        periodFrom: string;
+        periodTo: string;
+        jobId?: mongoose.Types.ObjectId | null;
+        siteName?: string | null;
+        scope: string;
+      }>();
+    if (!row) return null;
+    return {
+      accountId: row.accountId.toHexString(),
+      from: row.periodFrom,
+      to: row.periodTo,
+      jobId: row.jobId ? row.jobId.toHexString() : null,
+      // Only a site-scoped certificate narrows by site; a job's site name is a label.
+      siteName: row.scope === 'site' ? (row.siteName ?? null) : null,
+    };
+  },
+
   async findCertificate(id: string, accountId: string | null): Promise<Certificate | null> {
     if (!mongoose.isValidObjectId(id)) return null;
 
@@ -625,6 +683,8 @@ export const reportRepository = {
     to: string;
     jobId?: string | null;
     siteName?: string | null;
+    /** Whose kg the customer is shown (7 Dec). Left out = every job's. */
+    shown?: WeightShown;
   }): Promise<{
     jobs: number;
     areaM2: number | null;
@@ -681,6 +741,16 @@ export const reportRepository = {
      * prepared from a job count that includes work its tonnage does not.
      */
     match.recoveredWeightBasis = 'actual';
+
+    /*
+     * ⚠️ And only jobs whose kg the customer is SHOWN (7 Dec). Every bagged job
+     * is crane-weighed now, m²-only accounts included — an "actual" figure
+     * this customer never received must not reach them on a certificate.
+     * Before 7 Dec an m²-only account's crane weights were only ever taken on
+     * a per-kg job, so those stay certifiable. (Only the office could certify
+     * one anyway: "Receives certificates" needs m² and kg.)
+     */
+    if (input.shown === 'per-kg') match['appliedRate.weightChargeKind'] = 'per-kg';
 
     const rows = await JobModel.aggregate<{
       jobs: number;

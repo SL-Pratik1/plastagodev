@@ -1,5 +1,6 @@
 import {
   LIVE_DRIVER_STALE_AFTER_SECONDS,
+  type GeoFix,
   type LiveDriver,
   type LiveDriverMap,
   type LiveRoutePoint,
@@ -7,7 +8,11 @@ import {
 } from '@plastago/shared';
 import { AppError } from '../../lib/app-error.js';
 import { startOfToday, todayInSydney } from '../../lib/business-day.js';
+import { logger } from '../../lib/logger.js';
+import type { LocationSource } from './tracking.model.js';
 import { trackingRepository, type LocationRow } from './tracking.repository.js';
+
+const log = logger.child({ module: 'tracking' });
 
 /**
  * The live driver map (25 Nov).
@@ -18,6 +23,12 @@ import { trackingRepository, type LocationRow } from './tracking.repository.js';
  * runs for today, and one sent with no started run is refused and not stored.
  * A subcontractor's evening drive home must never reach this collection, and
  * a buggy or old app build must not be able to put it there.
+ *
+ * ── Two ways in (7 Dec) ───────────────────────────────────────────────────
+ * The 30-second ping, and the position every job action already carries
+ * (Start driving, Arrived, a photo, Complete…). A phone that stops pinging in
+ * the background still moves its dot each time the driver does something, and
+ * the dot is where they were when they did it.
  */
 
 /** A position older than this is not live; it was queued, and is refused. */
@@ -31,6 +42,55 @@ const PARKED_METRES = 15;
 
 export interface TrackingCaller {
   userId: string;
+}
+
+/** What a job action brings to the live map. */
+export interface ActionPosition {
+  driverId: string;
+  /** The action's fix. Null when the phone had none — then there is nothing to store. */
+  position: GeoFix | null;
+  /** When the driver did it — the action's `occurredAt` (a photo's `takenAt`). */
+  occurredAt: string | Date;
+}
+
+/**
+ * Whether a fix from a job action can go on the map.
+ *
+ * A ping's range is checked by its schema; an action's GeoFix is not, because
+ * a bad fix must never block the action itself. And 0, 0 is the "no fix yet"
+ * a phone sends by mistake — a dot off the coast of Africa helps nobody.
+ */
+function isPlottable(position: GeoFix): boolean {
+  const { latitude, longitude } = position;
+  return (
+    Number.isFinite(latitude) &&
+    Number.isFinite(longitude) &&
+    Math.abs(latitude) <= 90 &&
+    Math.abs(longitude) <= 180 &&
+    !(latitude === 0 && longitude === 0)
+  );
+}
+
+/** One position as stored: a phone clock that runs fast is pulled back to ours. */
+function locationRow(input: {
+  driverId: string;
+  runId: string;
+  position: GeoFix;
+  occurredAt: Date;
+  now: Date;
+  source: LocationSource;
+}): LocationRow {
+  const { position, occurredAt, now } = input;
+  return {
+    driverId: input.driverId,
+    runId: input.runId,
+    latitude: position.latitude,
+    longitude: position.longitude,
+    accuracyMetres: position.accuracyMetres === null ? null : Math.round(position.accuracyMetres),
+    recordedAt: occurredAt > now ? now : occurredAt,
+    receivedAt: now,
+    source: input.source,
+  };
 }
 
 /** Great-circle distance in metres — good to a metre at these scales. */
@@ -98,16 +158,53 @@ export const trackingService = {
       );
     }
 
-    await trackingRepository.record({
-      driverId: caller.userId,
-      runId: run.id,
-      latitude: ping.position.latitude,
-      longitude: ping.position.longitude,
-      accuracyMetres:
-        ping.position.accuracyMetres === null ? null : Math.round(ping.position.accuracyMetres),
-      recordedAt: occurredAt > now ? now : occurredAt,
-      receivedAt: now,
-    });
+    await trackingRepository.record(
+      locationRow({
+        driverId: caller.userId,
+        runId: run.id,
+        position: ping.position,
+        occurredAt,
+        now,
+        source: 'ping',
+      }),
+    );
+  },
+
+  /**
+   * The position a job action carried, onto the live map (7 Dec) — so the dot
+   * moves at Start driving, Arrived, a photo or Complete even when the phone
+   * has stopped pinging in the background.
+   *
+   * The ping's rules, quietly: stored only while the driver has a started run
+   * today, never older than 30 minutes, a fast clock pulled back. Call it AFTER
+   * the action is written, so "Start driving" itself starts the run it is
+   * checked against. (Completing the LAST stop ends the run, so that one is not
+   * stored — the same moment the phone stops pinging.)
+   *
+   * ⚠️ Never throws. The action is already saved; a driver must never see it
+   * fail because the map could not take its position.
+   */
+  async recordActionPosition(action: ActionPosition, now = new Date()): Promise<void> {
+    const { driverId, position } = action;
+    if (!position) return;
+
+    try {
+      if (!isPlottable(position)) return;
+
+      const occurredAt = new Date(action.occurredAt);
+      if (Number.isNaN(occurredAt.getTime())) return;
+      // Replayed from the phone's queue — where the truck WAS, not where it is.
+      if (now.getTime() - occurredAt.getTime() > MAX_PING_AGE_MS) return;
+
+      const run = await trackingRepository.startedRunFor(driverId, todayInSydney(now));
+      if (!run) return;
+
+      await trackingRepository.record(
+        locationRow({ driverId, runId: run.id, position, occurredAt, now, source: 'action' }),
+      );
+    } catch (error) {
+      log.warn({ driverId, err: error }, 'a job action position could not go on the live map');
+    }
   },
 
   /**

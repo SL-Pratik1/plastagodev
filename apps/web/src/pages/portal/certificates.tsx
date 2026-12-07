@@ -270,12 +270,12 @@ export function PortalCertificatesPage() {
         <Alert variant="warning" title="Your account does not have certificates yet">
           A certificate can only be issued for a pickup we <strong>weighed</strong> — an estimated
           weight does not meet the compliance standard these documents are used under, so we do not
-          issue one rather than issue one you cannot rely on. Your account currently records square
+          issue one rather than issue one you cannot rely on. Your account currently shows square
           metres only. To start receiving certificates, call the office on{' '}
           <a href="tel:1300395438" className="font-medium underline underline-offset-4">
             1300 395 438
           </a>{' '}
-          and we will record weight at the tip for your pickups.
+          and we will add weight to your pickups.
         </Alert>
       )}
     </div>

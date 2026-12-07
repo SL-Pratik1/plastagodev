@@ -154,6 +154,13 @@ export const PlaceSchema = z
      * like a live one.
      */
     archived: z.boolean(),
+    /**
+     * Added by the system from a booking's address (Matt, 7 Dec), not by the
+     * office: an unlisted NSW suburb books as out of area under the nearest
+     * zone. The Suburbs screen tags it so somebody checks it; an office save
+     * of the suburb clears it.
+     */
+    addedFromBooking: z.boolean().default(false),
   })
   .meta({ id: 'Place' });
 
@@ -241,6 +248,12 @@ export const AddressDetailsSchema = z
      * service it (or has stopped) — the form says so rather than guessing.
      */
     place: PlaceSchema.nullable(),
+    /**
+     * The address lies outside every zone's circle (Matt, 7 Dec) — a straight-
+     * line check, no road distance. What a site supervisor, who sees no price,
+     * is told instead of the estimate's out-of-area line.
+     */
+    outOfArea: z.boolean().default(false),
     /**
      * Where the address is (Matt, 16 Nov) — a zone pin can be dropped by
      * typing an address. Null when Google gave no point. The booking forms do
@@ -330,11 +343,17 @@ export type PlaceWrite = z.infer<typeof PlaceWriteSchema>;
 export type LocatedPlaceWrite = PlaceWrite & { latitude: number; longitude: number };
 
 /**
- * M2.3 / M4.3 — per-account capture configuration.
+ * M2.3 / M4.3 — what the CUSTOMER is shown: m² only, or m² and kg.
  *
  * m² and kg are two different quantities, not two units: m² is the board
- * installed (and what gets priced), kg is the waste actually recovered. Some
- * accounts record only the first.
+ * installed (and what gets priced), kg is the waste actually recovered.
+ *
+ * Since 7 Dec every bagged job is weighed whatever this says — Matt: "Bag
+ * weights should be recorded on all jobs for our own data. If the customer
+ * does not need the data, then they won't receive it." So `area-only` now
+ * means the customer is not shown kg (except on a job charged per kg), not
+ * that none is recorded. The name and values stay, for stored accounts and
+ * older clients.
  */
 export const CAPTURE_MODES = ['area-only', 'area-and-weight'] as const;
 export const CaptureModeSchema = z.enum(CAPTURE_MODES).meta({ id: 'CaptureMode' });
@@ -714,6 +733,14 @@ export const AccountSchema = AccountListItemSchema.extend({
    * readings without forcing the decision now, and without a migration later.
    */
   riskAssessmentRequired: z.boolean(),
+  /**
+   * Matt, 7 Dec: drivers need a site induction for this customer's jobs — a
+   * CUSTOMER option, no longer ticked per booking. Copied onto each job at
+   * booking (`Job.inductionRequired`, which the driver and dispatch board read)
+   * and, like the risk assessment, carried onto open jobs when it changes.
+   * Shown as a badge only — nothing stops a driver starting.
+   */
+  inductionRequired: z.boolean().default(false),
   /**
    * Where this customer's diversion certificates are emailed.
    *

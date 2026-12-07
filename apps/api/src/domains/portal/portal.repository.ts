@@ -20,6 +20,8 @@ import { RunModel } from '../dispatch/run.model.js';
 import { CertificateModel } from '../reports/certificate.model.js';
 import { freightItemRepository } from '../freight-items/freight-item.repository.js';
 import { brandRepository } from '../brands/brand.repository.js';
+import { AccountModel } from '../accounts/account.model.js';
+import { customerSeesWeight, isChargedPerKg } from '../driver/weight-readings.js';
 import { ChangeRequestModel, ReadinessCertificationModel } from './portal.model.js';
 
 /**
@@ -267,17 +269,28 @@ export const portalRepository = {
     ]);
 
     const jobIds = rows.map((row) => row._id);
-    const [photoCounts, certifications, plannedDates, items, totals] = await Promise.all([
-      countPhotos(jobIds),
-      latestCertifications(jobIds),
-      runDates(rows),
-      freightItemRepository.labelsByIds(rows.map((row) => String(row.freightItemId))),
-      canSeePricing ? chargeTotals(rows) : new Map<string, string>(),
-    ]);
+    const [photoCounts, certifications, plannedDates, items, totals, captureMode] =
+      await Promise.all([
+        countPhotos(jobIds),
+        latestCertifications(jobIds),
+        runDates(rows),
+        freightItemRepository.labelsByIds(rows.map((row) => String(row.freightItemId))),
+        canSeePricing ? chargeTotals(rows) : new Map<string, string>(),
+        captureModeOf(scope.accountId),
+      ]);
 
     return {
       data: rows.map((row) =>
-        toListItem(row, canSeePricing, photoCounts, certifications, plannedDates, items, totals),
+        toListItem(
+          row,
+          canSeePricing,
+          photoCounts,
+          certifications,
+          plannedDates,
+          items,
+          totals,
+          captureMode,
+        ),
       ),
       meta: {
         page: query.page,
@@ -333,9 +346,19 @@ export const portalRepository = {
     const plannedDates = await runDates([row]);
     const items = await freightItemRepository.labelsByIds([String(row.freightItemId)]);
     const totals = canSeePricing ? await chargeTotals([row]) : new Map<string, string>();
+    const captureMode = await captureModeOf(scope.accountId);
 
     return {
-      ...toListItem(row, canSeePricing, photoCounts, certifications, plannedDates, items, totals),
+      ...toListItem(
+        row,
+        canSeePricing,
+        photoCounts,
+        certifications,
+        plannedDates,
+        items,
+        totals,
+        captureMode,
+      ),
       builderName: row.builderName,
       zoneId: row.zoneId.toString(),
       /*
@@ -661,6 +684,13 @@ const DRIVER_ONLY_STEPS: ReadonlySet<string> = new Set(['Weights captured', 'Ext
 const OFFICE_CORRECTION_STEPS: ReadonlySet<string> = new Set(Object.values(CHARGE_CHANGE_LABELS));
 
 /**
+ * The office's own housekeeping (7 Dec): "Suburb added automatically" tells
+ * staff to check a suburb the system added from a booking. Nothing for the
+ * customer to act on, so it is not on their timeline.
+ */
+const OFFICE_HOUSEKEEPING_STEPS: ReadonlySet<string> = new Set(['Suburb added automatically']);
+
+/**
  * The timeline as the customer sees it: driver-only steps left out, and the
  * same step twice in a row shown once.
  */
@@ -669,8 +699,22 @@ function customerSteps<T extends { label: string }>(events: readonly T[]): T[] {
     (event, index) =>
       !DRIVER_ONLY_STEPS.has(event.label) &&
       !OFFICE_CORRECTION_STEPS.has(event.label) &&
+      !OFFICE_HOUSEKEEPING_STEPS.has(event.label) &&
       event.label !== events[index - 1]?.label,
   );
+}
+
+/**
+ * The account's `captureMode` — what its customer is shown (7 Dec), read here
+ * so no portal read of a job can forget to apply it. Null when the account
+ * cannot be read, which shows kg only on a per-kg job: fail closed.
+ */
+async function captureModeOf(accountId: string): Promise<string | null> {
+  if (!mongoose.isValidObjectId(accountId)) return null;
+  const account = await AccountModel.findById(accountId)
+    .select({ captureMode: 1 })
+    .lean<{ captureMode?: string | null }>();
+  return account?.captureMode ?? null;
 }
 
 function isEditable(status: JobStatus, runId: mongoose.Types.ObjectId | null): boolean {
@@ -688,6 +732,8 @@ function toListItem(
   items: ReadonlyMap<string, { name: string; setPrice: boolean }>,
   /** What each job comes to from its charges, inc GST — see `chargeTotals`. */
   totals: ReadonlyMap<string, string>,
+  /** The account's `captureMode` — what its customer is shown (7 Dec). */
+  captureMode: string | null,
 ): PortalJobListItem {
   const certification = certifications.get(row._id.toHexString());
   const item = items.get(String(row.freightItemId));
@@ -711,7 +757,15 @@ function toListItem(
     expectedAreaM2: row.expectedAreaM2,
     weightPriced: row.appliedRate?.weightChargeKind === 'per-kg',
     expectedWeightKg: row.expectedWeightKg ?? null,
-    recoveredWeightKg: row.recoveredWeightKg,
+    /*
+     * ⚠️ Nulled by the SERVER for a customer who is not shown weights (7 Dec),
+     * for the supervisor's reason below. Every bagged job is weighed now, and a
+     * hand load always took a share of the tip-off; an m²-only customer sees
+     * kg only on a job charged per kg. See `customerSeesWeight`.
+     */
+    recoveredWeightKg: customerSeesWeight(captureMode, isChargedPerKg(row))
+      ? row.recoveredWeightKg
+      : null,
     bagCount: row.bagCount,
     freightItemName: item?.name ?? 'Unknown freight item',
     // A job boot has not reached yet held one of it.

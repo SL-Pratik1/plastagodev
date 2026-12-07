@@ -41,18 +41,18 @@ import { formatWeight } from '@/lib/format';
  * offcuts and read its area off, so an editable box only ever collected a number
  * invented to get past it, and that number was what got invoiced.
  *
- * ── Why the kg field disappears rather than greying out ───────────────────
- * Two separate reasons, and they compound:
+ * ── Every bagged job is weighed (7 Dec) ───────────────────────────────────
+ * Matt: *"Bag weights should be recorded on all jobs for our own data. If the
+ * customer does not need the data, then they won't receive it."* So a bagged
+ * job asks for a weight per bag whoever the customer is, and Save is refused
+ * until each one has it — as a per-kg job always was. Whether the customer is
+ * SHOWN those kilograms is the server's business, not the driver's.
  *
- *  1. **Per-customer capture config (M2.3).** iPlasta, Fornari and Wisdom record
- *     m² only. Asking for a figure nobody will use trains the driver to type
- *     something to get past the field.
- *  2. **Hand loads cannot be weighed at all.** There is no bag to lift onto the
- *     crane scale. A zero here would enter the tip-off reconciliation (M4.4) as
- *     "we collected nothing" and skew the imputed weight of every other
- *     hand-load job on the run.
- *
- * So the field is absent, and the reason is on screen.
+ * ── Why the kg field disappears on a hand load ────────────────────────────
+ * Hand loads cannot be weighed at all. There is no bag to lift onto the crane
+ * scale. A zero here would enter the tip-off reconciliation (M4.4) as "we
+ * collected nothing" and skew the imputed weight of every other hand-load job
+ * on the run. So the field is absent, and the reason is on screen.
  *
  * ── Why there is a box per bag, not one total ─────────────────────────────
  * Matt, 06:34: *"bag one, my way 320, bag 2, my way 290, bag 3, you know what I
@@ -106,7 +106,12 @@ function WeightsForm({ job }: { job: NonNullable<ReturnType<typeof useDriverJob>
   const [weights, setWeights] = useState<string[]>(() => job.bagWeights.map(String));
   const [errors, setErrors] = useState<Record<string, string>>({});
 
-  const weighable = loadType === 'bagged' && job.capturesWeight;
+  /*
+   * Every bagged job (7 Dec). Not gated on `job.capturesWeight` any more: the
+   * API sends true on every job, and an m²-only customer's bags are weighed
+   * for our own records too.
+   */
+  const weighable = loadType === 'bagged';
 
   /*
    * The bag count drives how many readings are asked for, derived rather than
@@ -384,13 +389,6 @@ function WeightsForm({ job }: { job: NonNullable<ReturnType<typeof useDriverJob>
           There is no bag to lift onto the scale. This job&rsquo;s weight gets worked out at the end
           of the run from the tip-off figure, shared out by job size — so it will be recorded as an
           estimate, not a measurement.
-        </Alert>
-      )}
-
-      {loadType === 'bagged' && !job.capturesWeight && (
-        <Alert variant="info" title="This customer records square metres only">
-          {job.accountName} do not have us record weight, so there is nothing to enter. The tip-off
-          figure still covers the whole load.
         </Alert>
       )}
 

@@ -12,6 +12,7 @@ import type { ValidatedRequest } from '../../middleware/validate.js';
 import { portalService, type Caller } from './portal.service.js';
 import type {
   PortalAwaitingQuerySchema,
+  PortalOutOfAreaQuerySchema,
   PortalJobIdParamsSchema,
   PortalJobsQuerySchema,
   PortalPurchaseOrderIdParamsSchema,
@@ -60,6 +61,14 @@ export const portalController = {
     res: Response,
   ): Promise<void> => {
     res.status(201).json(await portalService.book(req.validated.body, callerFrom(req)));
+  },
+
+  /** 7 Dec — whether the booking will carry the out-of-area charge; no figure. */
+  outOfArea: async (
+    req: ValidatedRequest<{ query: typeof PortalOutOfAreaQuerySchema }>,
+    res: Response,
+  ): Promise<void> => {
+    res.json(await portalService.outOfArea(req.validated.query, callerFrom(req)));
   },
 
   quote: async (

@@ -36,6 +36,7 @@ import {
 } from '@plastago/ui';
 import {
   BriefcaseIcon,
+  HardHatIcon,
   MailIcon,
   PencilIcon,
   ReceiptIcon,
@@ -63,6 +64,7 @@ import {
   useCustomerInvoices,
   useCustomerJobs,
   useSetAccountType,
+  useSetInductionRequired,
   useSetInvoiceTemplate,
   useSetRiskAssessmentRequired,
 } from '@/features/customers/queries';
@@ -390,7 +392,7 @@ export function AdminCustomerDetailPage() {
                     },
                     { label: 'Primary zone', value: account.primaryZoneLabel },
                     { label: 'PO policy', value: PO_POLICY_LABELS[account.poPolicy] },
-                    { label: 'Capture', value: CAPTURE_MODE_LABELS[account.captureMode] },
+                    { label: 'Customer sees', value: CAPTURE_MODE_LABELS[account.captureMode] },
                     {
                       /*
                        * Certificates go somewhere different from invoices.
@@ -480,7 +482,8 @@ export function AdminCustomerDetailPage() {
 
               {account.captureMode === 'area-only' && (
                 <Alert variant="info" title="m² only">
-                  Drivers are not asked for a weight on this account’s jobs.
+                  Drivers still weigh every bagged job for our records, but this customer is not
+                  shown the weights — except on a job charged per kg.
                 </Alert>
               )}
             </div>
@@ -677,7 +680,7 @@ export function AdminCustomerDetailPage() {
                   { label: 'Payment terms', value: `${String(account.paymentTermsDays)} days` },
                   { label: 'PO policy', value: PO_POLICY_LABELS[account.poPolicy] },
                   {
-                    label: 'Capture configuration',
+                    label: 'What the customer sees',
                     value: CAPTURE_MODE_LABELS[account.captureMode],
                   },
                 ]}
@@ -782,8 +785,66 @@ function RiskAssessmentCard({ account }: { account: Account }) {
             aria-label="Site Risk Assessment required"
           />
         </div>
+
+        <InductionRow account={account} />
       </CardContent>
     </Card>
+  );
+}
+
+/**
+ * Matt, 7 Dec — the customer's induction rule, the second switch in "Site
+ * safety".
+ *
+ * ── Why it moved here ─────────────────────────────────────────────────────
+ * *"Induction required option can be removed as this should be a customer
+ * option, not a per-site option."* It was a tick on each booking, so whether a
+ * driver was warned depended on who filled the form in that day. Set once
+ * here, every new job copies it, and switching it reaches the open jobs too.
+ *
+ * ⚠️ The copy promises a badge and nothing more. Nothing stops a driver
+ * starting a job without an induction, so the switch must not say it does.
+ */
+function InductionRow({ account }: { account: Account }) {
+  const toast = useToast();
+  const setRequired = useSetInductionRequired(account.id);
+
+  const toggle = async (next: boolean) => {
+    try {
+      await setRequired.mutateAsync(next);
+      toast.success(
+        next ? 'Induction now required' : 'Induction no longer required',
+        next
+          ? 'Drivers see it on this customer’s jobs. Their open jobs are updated too.'
+          : 'Their open jobs are updated too. Finished jobs keep the rule they were done under.',
+      );
+    } catch (error) {
+      toast.error(describeError(error).title, describeError(error).detail);
+    }
+  };
+
+  return (
+    <div className="mt-4 flex items-start justify-between gap-4 border-t pt-4">
+      <div className="flex min-w-0 gap-3">
+        <span className="mt-0.5 grid size-9 shrink-0 place-items-center rounded-full bg-accent text-accent-foreground">
+          <HardHatIcon aria-hidden className="size-5" />
+        </span>
+        <div className="min-w-0">
+          <p className="text-sm font-medium">Induction required</p>
+          <p className="text-sm text-muted-foreground">
+            Drivers and the run sheet show an “Induction” badge on this customer’s jobs. Changing it
+            also updates their jobs that are not finished yet.
+          </p>
+        </div>
+      </div>
+
+      <Switch
+        checked={account.inductionRequired}
+        disabled={setRequired.isPending}
+        onCheckedChange={(next) => void toggle(next)}
+        aria-label="Induction required"
+      />
+    </div>
   );
 }
 

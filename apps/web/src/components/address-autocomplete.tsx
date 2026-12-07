@@ -36,6 +36,12 @@ export interface AddressAutocompleteProps {
   onPick: (address: AddressDetails) => void;
   /** A suggestion was picked but could not be looked up. Optional: the booking forms keep the typing. */
   onPickFailed?: () => void;
+  /**
+   * A booking form (Matt, 7 Dec): an address in an unlisted NSW suburb adds
+   * that suburb as out of area. Left off everywhere else, so looking an
+   * address up to drop a zone pin never adds a suburb.
+   */
+  forBooking?: boolean;
   name?: string;
   placeholder?: string;
   disabled?: boolean;
@@ -52,6 +58,7 @@ export function AddressAutocomplete({
   onBlur,
   onPick,
   onPickFailed,
+  forBooking = false,
   name,
   placeholder,
   disabled,
@@ -90,7 +97,7 @@ export function AddressAutocomplete({
     // The first line straight away; the looked-up address replaces it a moment later.
     onChange(suggestion.mainText);
     lookup.mutate(
-      { id: suggestion.id, session },
+      { id: suggestion.id, session, forBooking },
       {
         onSuccess: (address) => {
           onPick(address);

@@ -7,6 +7,19 @@ export const DRIVER_LOCATIONS_COLLECTION = 'driverlocations';
 export const LOCATION_RETENTION_SECONDS = DRIVER_LOCATION_RETENTION_DAYS * 24 * 60 * 60;
 
 /**
+ * Where a position came from (7 Dec):
+ * - `ping` — the phone's 30-second location ping (`POST /driver/location`);
+ * - `action` — the position a job action carried (Start driving, Arrived, a
+ *   photo, Complete…).
+ *
+ * The map treats both alike. Kept so "the dot only moves at actions" can be
+ * answered from the data: a run whose points are all `action` is a phone that
+ * is not pinging.
+ */
+export const LOCATION_SOURCES = ['ping', 'action'] as const;
+export type LocationSource = (typeof LOCATION_SOURCES)[number];
+
+/**
  * One position a driver's phone sent (25 Nov) — the live driver map.
  *
  * ── One collection for the latest position AND the route ─────────────────
@@ -36,6 +49,8 @@ const driverLocationSchema = new Schema(
     recordedAt: { type: Date, required: true },
     /** When the server got it — "last seen" and the greying go by this. */
     receivedAt: { type: Date, required: true },
+    /** A ping or a job action's position. Rows from before 7 Dec are pings. */
+    source: { type: String, enum: LOCATION_SOURCES, default: 'ping' },
   },
   { collection: DRIVER_LOCATIONS_COLLECTION, versionKey: false },
 );

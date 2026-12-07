@@ -241,6 +241,83 @@ describe('the Pickup Volumes report', () => {
   });
 });
 
+/*
+ * 7 Dec — every bagged job is weighed now, m²-only customers' included, and a
+ * hand load always took a share of the tip-off. A customer shown square
+ * metres only sees kg on a job charged per kg alone — in the rows, the daily
+ * and zone figures and the total. The office still sees every kg.
+ */
+describe('the kg a customer is shown (7 Dec)', () => {
+  const perKg = { weightChargeKind: 'per-kg' };
+  const perM2 = { weightChargeKind: 'per-m2' };
+
+  async function seed() {
+    await JobModel.collection.insertMany([
+      // Crane-weighed bagged job on an m²-priced rate — hidden.
+      pickup({ appliedRate: perM2, recoveredWeightKg: 616 }),
+      // A hand load's estimated share — hidden.
+      pickup({ appliedRate: perM2, recoveredWeightKg: 383, zoneId: NEWCASTLE }),
+      // Charged per kg — always shown.
+      pickup({ appliedRate: perKg, recoveredWeightKg: 240 }),
+    ]);
+  }
+
+  it('shows and adds up only the per-kg job for a customer shown m² only', async ({ skip }) => {
+    if (!reachable) skip();
+    await seed();
+
+    const report = await reportRepository.pickupVolumes({ ...AUGUST, accountIds: [] }, 'per-kg');
+
+    expect(report.rows.map((row) => row.weightKg).sort()).toEqual([240, null, null]);
+    expect(report.totalWeightKg).toBe(240);
+    expect(report.byDay).toEqual([{ date: '2026-08-13', jobs: 3, weightKg: 240 }]);
+    expect(report.byZone.map((zone) => [zone.label, zone.weightKg])).toEqual([
+      ['Sydney', 240],
+      ['Newcastle', 0],
+    ]);
+    // Jobs and m² are not weight: every pickup still counts.
+    expect(report.totalJobs).toBe(3);
+  });
+
+  it('reports no kg at all when nothing shown was weighed', async ({ skip }) => {
+    if (!reachable) skip();
+    await JobModel.collection.insertMany([pickup({ appliedRate: perM2 }), pickup()]);
+
+    const report = await reportRepository.pickupVolumes({ ...AUGUST, accountIds: [] }, 'per-kg');
+
+    expect(report.rows.map((row) => row.weightKg)).toEqual([null, null]);
+    expect(report.totalWeightKg).toBeNull();
+  });
+
+  it('shows every kg to the office, and to a customer shown m² and kg', async ({ skip }) => {
+    if (!reachable) skip();
+    await seed();
+
+    const report = await reportRepository.pickupVolumes({ ...AUGUST, accountIds: [] });
+
+    expect(report.totalWeightKg).toBe(616 + 383 + 240);
+  });
+
+  it('applies the same rule to the portal’s by-site report', async ({ skip }) => {
+    if (!reachable) skip();
+    await seed();
+    const filters = {
+      from: AUGUST.from,
+      to: AUGUST.to,
+      accountId: CLARENDON.toHexString(),
+      suburb: null,
+      zoneId: null,
+      driverId: null,
+    };
+
+    const hidden = await reportRepository.volume(filters, 'per-kg');
+    const all = await reportRepository.volume(filters, 'every');
+
+    expect(hidden.map((row) => row.weightKg)).toEqual([240]);
+    expect(all.map((row) => row.weightKg)).toEqual([616 + 383 + 240]);
+  });
+});
+
 describe('the report’s address', () => {
   const id = () => new mongoose.Types.ObjectId().toHexString();
 

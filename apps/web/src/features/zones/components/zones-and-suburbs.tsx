@@ -826,6 +826,16 @@ function SuburbRow({ place, onOpen }: { place: Place; onOpen: (dialog: Dialog) =
         <span className="ml-2 text-xs text-muted-foreground">
           {place.state} {place.postcode}
         </span>
+        {/* Matt, 7 Dec: the system added it from a booking; saving it clears the tag. */}
+        {place.addedFromBooking && (
+          <Badge
+            variant="warning"
+            className="ml-2"
+            title="Added automatically when a booking’s address was outside our suburbs — check its zone, then save it to clear this tag."
+          >
+            Added from a booking
+          </Badge>
+        )}
       </td>
       <td className="hidden px-3 py-2 text-xs text-muted-foreground sm:table-cell">
         <span className="inline-flex items-center gap-1">

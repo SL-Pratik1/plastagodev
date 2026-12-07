@@ -88,6 +88,14 @@ export function PortalReportsPage() {
    */
   const suburbs = [...new Set((report.data?.rows ?? []).map((row) => row.label))].sort();
   const capturesWeight = scope.data?.capturesWeight ?? false;
+  /*
+   * A customer shown m² only still sees the kg of a job charged per kg (7 Dec):
+   * that kg is their bill. The server sends null for every kg they may not see,
+   * so any figure that arrives is one to show.
+   */
+  const perKgOnly =
+    !capturesWeight && (report.data?.rows ?? []).some((row) => row.weightKg !== null);
+  const showsWeight = capturesWeight || perKgOnly;
 
   const totalWeightKg = (report.data?.rows ?? []).reduce(
     (sum, row) => sum + (row.weightKg ?? 0),
@@ -184,12 +192,16 @@ export function PortalReportsPage() {
               value={formatArea(report.data.totalAreaM2)}
               hint="Square metres collected"
             />
-            {capturesWeight ? (
+            {showsWeight ? (
               <StatCard
                 label="Diverted from landfill"
                 // Always kg, so it reads the same as the dashboard and the certificates.
                 value={totalWeightKg > 0 ? formatKilograms(totalWeightKg) : '—'}
-                hint="Recovered weight, measured at the tip"
+                hint={
+                  perKgOnly
+                    ? 'Pickups charged per kg only'
+                    : 'Recovered weight, measured at the tip'
+                }
                 tone="positive"
               />
             ) : (
@@ -233,7 +245,7 @@ export function PortalReportsPage() {
                           <TableHead>Site</TableHead>
                           <TableHead numeric>Pickups</TableHead>
                           <TableHead numeric>m²</TableHead>
-                          {capturesWeight && <TableHead numeric>Recovered</TableHead>}
+                          {showsWeight && <TableHead numeric>Recovered</TableHead>}
                           <TableHead numeric>Bags</TableHead>
                           <TableHead numeric>Charges ex GST</TableHead>
                         </TableRow>
@@ -244,7 +256,7 @@ export function PortalReportsPage() {
                             <TableCell>{row.label}</TableCell>
                             <TableCell numeric>{row.jobs}</TableCell>
                             <TableCell numeric>{row.areaM2.toLocaleString('en-AU')}</TableCell>
-                            {capturesWeight && (
+                            {showsWeight && (
                               <TableCell numeric>
                                 {row.weightKg === null ? '—' : formatWeight(row.weightKg)}
                               </TableCell>
@@ -261,11 +273,10 @@ export function PortalReportsPage() {
             </CardContent>
           </Card>
 
-          {!capturesWeight && (
-            <Alert variant="info" title="Your account records square metres, not weight">
-              We measure the board we collect in m². If you need recovered tonnage for ESG or Green
-              Star reporting, we can switch your account to record weight at the tip as well — call
-              the office on 1300 395 438.
+          {!showsWeight && (
+            <Alert variant="info" title="Your reports show square metres, not weight">
+              We report the board we collect in m². If you need recovered tonnage for ESG or Green
+              Star reporting, we can add weight to your reports — call the office on 1300 395 438.
             </Alert>
           )}
         </>

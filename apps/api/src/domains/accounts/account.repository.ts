@@ -147,6 +147,8 @@ interface RawAccount {
   primaryZoneId: mongoose.Types.ObjectId;
   invoiceTemplateId: mongoose.Types.ObjectId | null;
   riskAssessmentRequired: boolean;
+  /** Absent on accounts written before 7 Dec — read as off. */
+  inductionRequired?: boolean;
   /** Absent until the 2 Nov migration has run — read as none. */
   certificateEmails?: string[];
   /** Absent on accounts written before 21 Oct — read as not ticked. */
@@ -300,6 +302,7 @@ export const accountRepository = {
       // M7.5 — null means "follow the brand", resolved when the PDF renders.
       invoiceTemplateId: account.invoiceTemplateId ? String(account.invoiceTemplateId) : null,
       riskAssessmentRequired: account.riskAssessmentRequired,
+      inductionRequired: account.inductionRequired ?? false,
       certificateEmails: resolveCertificateEmails(account, contacts),
       receivesCertificates: account.receivesCertificates ?? false,
       certificateDelivery: account.certificateDelivery ?? 'email',
@@ -443,6 +446,9 @@ export const accountRepository = {
               // demand, not a PlastaGo policy. Defaulting it on would make
               // every driver on a new account fill in an unrequested form.
               riskAssessmentRequired: false,
+              // Off for the same reason (Matt, 7 Dec): an induction is the
+              // customer's requirement, set on their page once they say so.
+              inductionRequired: false,
               certificateEmails: input.certificateEmails,
               receivesCertificates: input.receivesCertificates,
               certificateDelivery: input.certificateDelivery,
@@ -629,6 +635,20 @@ export const accountRepository = {
     const result = await AccountModel.updateOne(
       { _id: id },
       { $set: { riskAssessmentRequired: required } },
+    );
+    return result.matchedCount > 0;
+  },
+
+  /**
+   * Matt, 7 Dec — the customer's induction rule. A targeted `$set` like the
+   * risk assessment above, for the same reason. `matchedCount`, not
+   * `modifiedCount`: re-sending the value already stored is a success.
+   */
+  async setInductionRequired(id: string, required: boolean): Promise<boolean> {
+    if (!mongoose.isValidObjectId(id)) return false;
+    const result = await AccountModel.updateOne(
+      { _id: id },
+      { $set: { inductionRequired: required } },
     );
     return result.matchedCount > 0;
   },

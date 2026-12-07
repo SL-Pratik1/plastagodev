@@ -20,6 +20,7 @@ import { buildMonthlyPickupReportEmail, monthName } from '../../integrations/not
 import { getStorage } from '../../integrations/storage.js';
 import { accountRepository } from '../accounts/account.repository.js';
 import { brandRepository } from '../brands/brand.repository.js';
+import { weightShownTo } from '../driver/weight-readings.js';
 import { freightItemRepository } from '../freight-items/freight-item.repository.js';
 import { pickupReportRepository, type FinishedStatus } from './pickup-report-email.repository.js';
 import { buildPickupVolumeReport, type Caller } from './report.service.js';
@@ -230,15 +231,22 @@ async function deliver(
   recipients: readonly string[],
 ): Promise<DeliveryOutcome> {
   const { from, to } = monthRange(month);
-  const report = await buildPickupVolumeReport({
-    from,
-    to,
-    accountIds: [account.id],
-    freightItemIds: [...freightItemIds],
-    suburb: null,
-    zoneId: null,
-    driverId: null,
-  });
+  const report = await buildPickupVolumeReport(
+    {
+      from,
+      to,
+      accountIds: [account.id],
+      freightItemIds: [...freightItemIds],
+      suburb: null,
+      zoneId: null,
+      driverId: null,
+    },
+    /*
+     * The customer's kg only (7 Dec): every job's for one shown m² and kg,
+     * else per-kg jobs' alone — in the email, the file and every total in it.
+     */
+    weightShownTo(account.captureMode),
+  );
 
   if (report.totalJobs === 0) {
     return {
@@ -262,6 +270,7 @@ async function deliver(
     month,
     pickups: report.totalJobs,
     weightKg: report.totalWeightKg,
+    weightPerKgOnly: weightShownTo(account.captureMode) === 'per-kg',
     areaM2: report.totalAreaM2,
     items,
   };

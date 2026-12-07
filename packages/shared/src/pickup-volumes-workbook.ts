@@ -168,7 +168,7 @@ export async function buildPickupVolumesWorkbook(
   row += 2;
 
   /* ── The two charts ────────────────────────────────────────────────── */
-  const charts = [
+  const kgCharts = [
     {
       picture: pictures.dailyChart,
       title: 'Daily Pickup Volume (kgs)',
@@ -182,6 +182,12 @@ export async function buildPickupVolumesWorkbook(
       points: report.byZone.map((zone) => ({ label: zone.label, kg: zone.weightKg })),
     },
   ];
+  /*
+   * Both charts are kg, so both are left out when no kg is shown at all
+   * (7 Dec) — a customer shown square metres only, whose file would otherwise
+   * list a "0" against every day and zone.
+   */
+  const charts = report.totalWeightKg === null ? [] : kgCharts;
   for (const chart of charts) {
     if (chart.picture) {
       /*
