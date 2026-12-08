@@ -339,7 +339,8 @@ export const portalAccountService = {
     const account = await accountRepository.findById(accountId, { accountId });
     if (!account) throw AppError.forbidden('Your customer account could not be found');
 
-    const accounts = account.contacts.find((contact) => contact.role === 'accounts');
+    // The first person their invoices go to — what this form calls the accounts contact.
+    const accounts = account.contacts.find((contact) => contact.receivesInvoices);
 
     return {
       accountId: account.id,

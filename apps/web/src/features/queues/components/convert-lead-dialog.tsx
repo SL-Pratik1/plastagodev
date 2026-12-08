@@ -845,8 +845,8 @@ export function ConvertLeadDialog({
           <div>
             <h3 className="text-sm font-semibold">Accounts contact</h3>
             <p className="text-xs text-muted-foreground">
-              Where their invoices and recycling certificates go. Taken from the lead — change it if
-              somebody else handles their accounts.
+              Where their invoices go. Taken from the lead — change it if somebody else handles
+              their accounts. More people can be added on the customer’s Contacts tab.
             </p>
           </div>
 

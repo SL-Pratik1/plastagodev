@@ -26,7 +26,12 @@ import { jobRepository } from '../jobs/job.repository.js';
 import { photoLinkService } from '../photo-links/photo-link.service.js';
 import { settingsRepository } from '../settings/settings.repository.js';
 import { notificationService } from './notification.service.js';
-import { outboundService, type NoticeRecipient, type NoticeResult } from './outbound.service.js';
+import {
+  outboundService,
+  type NoticeRecipient,
+  type NoticeRequest,
+  type NoticeResult,
+} from './outbound.service.js';
 
 const log = logger.child({ module: 'job-notices' });
 
@@ -49,10 +54,9 @@ const log = logger.child({ module: 'job-notices' });
  * those who can open the pickup: the account's administrators and the
  * supervisor who booked it (`notificationService.notifyJobAudience`).
  *
- * Where the job carries no site contact, `recipientFor` falls back to the
- * account's own contacts rather than sending nothing. See the note there: with
- * no fallback these notices silently reached nobody, which is the failure they
- * exist to prevent.
+ * Every customer contact ticked "Pickup emails" gets an email copy too, and
+ * stands in for the site contact on a job that has none (Matt, 7 Dec). See
+ * `pickupAudience`.
  *
  * ⚠️ Every function here is best-effort and never throws. A booking, a status
  * update from a phone on a building site, and a completed job are all things
@@ -138,10 +142,9 @@ export const jobNotices = {
     return quietly('job-booked', async () => {
       const context = contextFor(job);
 
-      await outboundService.send({
+      await sendPickupNotice(job, {
         event: 'job-booked',
         subjectKey: `job-booked:${job.id}`,
-        recipient: await recipientFor(job),
         email: (to) => buildJobBookedEmail(to, context),
         sms: (to) => buildJobBookedSms(to, context),
         accountId: job.accountId,
@@ -186,10 +189,9 @@ export const jobNotices = {
 
       const context = contextFor(job);
 
-      await outboundService.send({
+      await sendPickupNotice(job, {
         event: 'job-en-route',
         subjectKey: `job-en-route:${job.id}`,
-        recipient: await recipientFor(job),
         email: (to) => buildJobEnRouteEmail(to, context),
         sms: (to) => buildJobEnRouteSms(to, context),
         accountId: job.accountId,
@@ -226,10 +228,9 @@ export const jobNotices = {
         photoCount: job.photos.length,
       };
 
-      await outboundService.send({
+      await sendPickupNotice(job, {
         event: 'job-completed',
         subjectKey: `job-completed:${job.id}`,
-        recipient: await recipientFor(job),
         email: (to) => buildJobCompletedEmail(to, context),
         sms: (to) => buildJobCompletedSms(to, context),
         accountId: job.accountId,
@@ -264,13 +265,15 @@ export const jobNotices = {
     // `when` is the RUN's day — the day the truck is coming — not the deadline.
     const context = { ...contextFor(job), when: formatDay(job.runDate), jobId: job.id };
 
-    const result = await outboundService.send({
+    const result = await sendPickupNotice(job, {
       event: 'pickup-reminder',
       // Keyed on the truck's DATE as well as the job: a job moved to another
       // run is a new ask, and the once-only guard must not silence it because
       // one went out for a day that has since changed.
       subjectKey: `pickup-reminder:${job.id}:${job.runDate}`,
-      recipient: await recipientFor(job),
+      // The site's own question ("ready for tomorrow?"), so no copies: a
+      // project manager ticked "Pickup emails" is not the one clearing the pile.
+      copies: false,
       email: (to) => buildReadinessEmail(to, context),
       sms: (to) => buildReadinessSms(to, context),
       accountId: job.accountId,
@@ -340,10 +343,9 @@ export const jobNotices = {
 
       const context = { ...contextFor(job), jobId: job.id, reason };
 
-      await outboundService.send({
+      await sendPickupNotice(job, {
         event: 'job-futile',
         subjectKey: `job-futile:${job.id}`,
-        recipient: await recipientFor(job),
         email: (to) => buildJobFutileEmail(to, context),
         sms: (to) => buildJobFutileSms(to, context),
         accountId: job.accountId,
@@ -380,10 +382,9 @@ export const jobNotices = {
 
       const context = contextFor(job);
 
-      await outboundService.send({
+      await sendPickupNotice(job, {
         event: 'job-cancelled',
         subjectKey: `job-cancelled:${job.id}`,
-        recipient: await recipientFor(job),
         email: (to) => buildJobCancelledEmail(to, context),
         sms: (to) => buildJobCancelledSms(to, context),
         accountId: job.accountId,
@@ -420,10 +421,9 @@ export const jobNotices = {
       const readyDate = job.readyDate ?? job.targetDate;
       const subjectKey = `job-moved:${job.id}:${readyDate}`;
 
-      await outboundService.send({
+      await sendPickupNotice(job, {
         event: 'job-moved',
         subjectKey,
-        recipient: await recipientFor(job),
         email: (to) => buildJobMovedEmail(to, context),
         sms: (to) => buildJobMovedSms(to, context),
         accountId: job.accountId,
@@ -559,32 +559,20 @@ async function sendChargeEmail(
   const build =
     charge.code === 'contamination' ? buildContaminationChargeEmail : buildExtraBagsChargeEmail;
 
-  return outboundService.send({
+  /*
+   * A pickup email like the others (Matt, 7 Dec): the job's site contact and
+   * every contact ticked "Pickup emails". Email only — it has no SMS form, so a
+   * site contact with only a mobile is reached through the ticked contacts.
+   * It used to fall back to the ACCOUNTS contact, which is the wrong desk.
+   */
+  return sendPickupNotice(job, {
     event: `${charge.code}-charge`,
     subjectKey: `charge-email:${charge.id}`,
-    recipient: await emailRecipientFor(job),
     email: (to) => build(to, context),
     accountId: job.accountId,
     jobId: job.id,
     force,
   });
-}
-
-/**
- * Who a charge email goes to: the job's own contact, as every job notice —
- * and, where that contact has only a mobile, the customer's contacts with an
- * email (accounts first), because this one is an email.
- */
-async function emailRecipientFor(job: Job): Promise<NoticeRecipient> {
-  const usual = await recipientFor(job);
-  if (usual.email) return { email: usual.email, mobile: null, notifyByEmail: usual.notifyByEmail };
-
-  const account = await accountRepository.findById(job.accountId, { accountId: null });
-  const rank = { accounts: 0, site: 1, sustainability: 2 } as const;
-  const contact = (account?.contacts ?? [])
-    .filter((candidate) => candidate.email && candidate.notifyByEmail !== false)
-    .sort((a, b) => rank[a.role] - rank[b.role])[0];
-  return { email: contact?.email ?? null, mobile: null };
 }
 
 /** The whole job, charges included — for the charge emails. Unscoped: the system telling a customer. */
@@ -616,75 +604,139 @@ async function loadJob(jobId: string, event: string): Promise<CompletedJob | nul
 }
 
 /**
- * Who to tell, preferring the person standing on the site.
+ * Who a pickup email reaches (Matt, 7 Dec: *"pickup emails to site contacts,
+ * with editable recipients"*).
  *
- * Email is preferred by `outboundService`; the mobile is what reaches a
- * supervisor who has no email, which on a building site is most of them.
+ * ── The main recipient: the person standing on the site ───────────────────
+ * The site contact typed on the job (the office can change it after booking),
+ * by email or SMS — the mobile is what reaches a supervisor with no email,
+ * which on a building site is most of them. With no site contact on the job,
+ * the first customer contact ticked "Pickup emails" takes its place, so a job
+ * booked without one still tells somebody.
  *
- * ── Why there is a fallback at all ────────────────────────────────────────
- * ⚠️ This used to return the job's site contact and nothing else, so a job
- * booked without one sent NOTHING — logged as `skipped: no email or mobile on
- * file`, in a place nobody reads. It was not an edge case: no booking form
- * could set a site contact until recently, so in practice every pickup booked
- * through the product told the customer nothing, while the account sat there
- * with an accounts contact and a site contact on file.
+ * ── The copies: everyone else ticked "Pickup emails" ──────────────────────
+ * One email each (never an SMS), skipping an address that already has it and
+ * anyone who switched email off in the portal.
  *
- * The account's own contacts are the right fallback, and the invoice path
- * already resolves recipients this way. Order matters: the SITE contact is
- * preferred over the accounts contact, because "your pickup is booked" is
- * operational news for whoever is on site, not for whoever pays.
+ * ⚠️ Nobody ticked only for invoices is ever chosen. This used to fall back to
+ * ANY contact, so the accounts person got "your driver is on the way" — the
+ * wrong place Matt said stops him using the system.
  *
  * ── Why the contact's preferences travel with it (M8.4) ────────────────────
- * ⚠️ They used to be dropped here, so a customer who switched email off on the
- * portal's Account page — which promises "notifications will follow these
- * settings" — kept receiving every pickup email. A contact who has switched
- * every channel off is passed over for one who has not; if nobody is left, the
- * first reachable contact is returned WITH its preferences, so the send log
- * says "turned off" rather than "no email or mobile on file".
+ * A customer who switched a channel off in the portal is not sent on it. A
+ * ticked contact who switched every channel off is passed over for one who has
+ * not; if nobody is left, the first one is returned WITH its preferences, so
+ * the send log says "turned off" rather than "no email or mobile on file".
  */
-async function recipientFor(job: NoticeJob): Promise<NoticeRecipient> {
-  if (job.siteContactEmail || job.siteContactMobile) {
-    /*
-     * ⚠️ A failed read must not cost the site its notice. The job already
-     * names who to tell; the account is only consulted for their switches, so
-     * losing it means "no preference known" — which defaults to sending.
-     */
-    const contacts = await accountRepository
-      .findById(job.accountId, { accountId: null })
-      .then((account) => account?.contacts ?? [])
-      .catch((error: unknown) => {
-        log.warn({ err: error, jobId: job.id }, 'contact switches unavailable — sending anyway');
-        return [];
-      });
+export async function pickupAudience(job: NoticeJob): Promise<PickupAudience> {
+  const onJob = Boolean(job.siteContactEmail || job.siteContactMobile);
 
-    return {
+  /*
+   * ⚠️ A failed read must not cost the site its notice. Where the job names who
+   * to tell, the account only adds switches and copies, so losing it means "no
+   * preference known, no copies" — which still sends to the site.
+   */
+  const contacts = await accountRepository
+    .findById(job.accountId, { accountId: null })
+    .then((account) => account?.contacts ?? [])
+    .catch((error: unknown) => {
+      if (!onJob) throw error;
+      log.warn({ err: error, jobId: job.id }, 'contacts unavailable — sending to the site only');
+      return [];
+    });
+
+  const ticked = contacts.filter((contact) => contact.receivesPickupEmails);
+
+  let primary: NoticeRecipient = { email: null, mobile: null };
+  let others = ticked;
+
+  if (onJob) {
+    primary = {
       email: job.siteContactEmail,
       mobile: job.siteContactMobile,
       ...preferencesFor(contacts, job.siteContactEmail, job.siteContactMobile),
     };
+  } else {
+    const allowed = (contact: (typeof ticked)[number]) =>
+      (contact.email !== null && contact.notifyByEmail !== false) ||
+      (contact.mobile !== null && contact.notifyBySms !== false);
+    const stand =
+      ticked.find(allowed) ?? ticked.find((contact) => contact.email ?? contact.mobile);
+
+    if (stand) {
+      primary = {
+        email: stand.email,
+        mobile: stand.mobile,
+        notifyByEmail: stand.notifyByEmail,
+        notifyBySms: stand.notifyBySms,
+      };
+      others = ticked.filter((contact) => contact.id !== stand.id);
+    }
   }
 
-  const account = await accountRepository.findById(job.accountId, { accountId: null });
-  const contacts = account?.contacts ?? [];
+  const reached = new Set<string>();
+  if (primary.email) reached.add(primary.email.trim().toLowerCase());
 
-  const reachable = (contact: (typeof contacts)[number]) => contact.email ?? contact.mobile;
-  const allowed = (contact: (typeof contacts)[number]) =>
-    (contact.email !== null && contact.notifyByEmail !== false) ||
-    (contact.mobile !== null && contact.notifyBySms !== false);
+  const copies: PickupAudience['copies'] = [];
+  for (const contact of others) {
+    const email = contact.email?.trim().toLowerCase();
+    if (!email || reached.has(email) || contact.notifyByEmail === false) continue;
+    reached.add(email);
+    copies.push({ contactId: contact.id, email });
+  }
 
-  const fallback =
-    contacts.find((contact) => contact.role === 'site' && allowed(contact)) ??
-    contacts.find(allowed) ??
-    contacts.find(reachable);
+  return { primary, copies };
+}
 
-  if (!fallback) return { email: null, mobile: null };
+/** See `pickupAudience`. */
+export interface PickupAudience {
+  /** The job's site contact — or, with none, the first contact ticked "Pickup emails". */
+  primary: NoticeRecipient;
+  /** Every other contact ticked "Pickup emails", each sent an email copy. */
+  copies: Array<{ contactId: string; email: string }>;
+}
 
-  return {
-    email: fallback.email,
-    mobile: fallback.mobile,
-    notifyByEmail: fallback.notifyByEmail,
-    notifyBySms: fallback.notifyBySms,
-  };
+/**
+ * Send one pickup email to its whole audience: the main recipient as before,
+ * then an email copy to each ticked contact.
+ *
+ * Each copy has its own once-only key (`…:copy:<contact>`), so a resend or a
+ * retried sweep cannot double anyone's inbox, and each is its own row in the
+ * send log. Returns the main recipient's result — or, when that did not go
+ * (a site contact with only a mobile, on an email-only message), the first
+ * copy that did, so "Resend email" names somebody it reached.
+ */
+async function sendPickupNotice(
+  job: NoticeJob,
+  request: Omit<NoticeRequest, 'recipient'> & { copies?: boolean },
+): Promise<NoticeResult> {
+  const { copies: withCopies = true, ...notice } = request;
+  const audience = await pickupAudience(job);
+
+  const result = await outboundService.send({
+    ...notice,
+    recipient: audience.primary,
+    accountId: notice.accountId ?? job.accountId,
+    jobId: notice.jobId ?? job.id,
+  });
+  if (!withCopies) return result;
+
+  let firstCopySent: NoticeResult | null = null;
+  for (const copy of audience.copies) {
+    const sent = await outboundService.send({
+      ...notice,
+      sms: undefined,
+      subjectKey: `${notice.subjectKey}:copy:${copy.contactId}`,
+      recipient: { email: copy.email, mobile: null },
+      accountId: notice.accountId ?? job.accountId,
+      jobId: notice.jobId ?? job.id,
+    });
+    if (!firstCopySent && sent.outcome === 'sent') firstCopySent = sent;
+  }
+
+  return result.outcome === 'sent' || result.outcome === 'duplicate'
+    ? result
+    : (firstCopySent ?? result);
 }
 
 /**

@@ -166,6 +166,13 @@ export interface CreateJobInput {
   riskAssessmentRequired: boolean;
 }
 
+/** The site contact on a job — blanks stored as null, as a booking stores them. */
+export interface JobSiteContact {
+  siteContactName: string | null;
+  siteContactMobile: string | null;
+  siteContactEmail: string | null;
+}
+
 export interface AppendEventInput {
   jobId: string;
   label: string;
@@ -1111,6 +1118,24 @@ export const jobRepository = {
     ).lean<{ readyDate: string; targetDate: string; accountName: string }>();
 
     return previous;
+  },
+
+  /**
+   * "Edit site contact" (8 Dec) — returns THE CONTACT IT REPLACED, from the
+   * update itself, for the same reason as `reschedule`: the job's trail says
+   * who it was before, and a separate read could name the wrong person.
+   */
+  async setSiteContact(id: string, contact: JobSiteContact): Promise<JobSiteContact | null> {
+    if (!mongoose.isValidObjectId(id)) return null;
+
+    return JobModel.findOneAndUpdate(
+      { _id: new mongoose.Types.ObjectId(id) },
+      { $set: contact },
+      {
+        returnDocument: 'before',
+        projection: { _id: 0, siteContactName: 1, siteContactMobile: 1, siteContactEmail: 1 },
+      },
+    ).lean<JobSiteContact>();
   },
 
   /**

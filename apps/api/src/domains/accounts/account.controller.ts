@@ -3,12 +3,14 @@ import type {
   AccountInvoiceTemplateBodySchema,
   AccountDraftSchema,
   AccountUpdateSchema,
+  ContactDraftSchema,
 } from '@plastago/shared';
 import type { Request, Response } from 'express';
 import type { ValidatedRequest } from '../../middleware/validate.js';
 import { AppError } from '../../lib/app-error.js';
 import { accountService, type Caller } from './account.service.js';
 import type {
+  AccountContactParamsSchema,
   AccountIdParamsSchema,
   AccountTypeBodySchema,
   InductionBodySchema,
@@ -152,6 +154,48 @@ export const accountController = {
       callerOf(req),
     );
     res.json(account);
+  },
+
+  /* Contacts (8 Dec). Each answers with the customer's whole list. */
+
+  addContact: async (
+    req: ValidatedRequest<{ params: typeof AccountIdParamsSchema; body: typeof ContactDraftSchema }>,
+    res: Response,
+  ): Promise<void> => {
+    const contacts = await accountService.addContact(
+      req.validated.params.id,
+      req.validated.body,
+      callerOf(req),
+    );
+    res.status(201).json(contacts);
+  },
+
+  updateContact: async (
+    req: ValidatedRequest<{
+      params: typeof AccountContactParamsSchema;
+      body: typeof ContactDraftSchema;
+    }>,
+    res: Response,
+  ): Promise<void> => {
+    const contacts = await accountService.updateContact(
+      req.validated.params.id,
+      req.validated.params.contactId,
+      req.validated.body,
+      callerOf(req),
+    );
+    res.json(contacts);
+  },
+
+  removeContact: async (
+    req: ValidatedRequest<{ params: typeof AccountContactParamsSchema }>,
+    res: Response,
+  ): Promise<void> => {
+    const contacts = await accountService.removeContact(
+      req.validated.params.id,
+      req.validated.params.contactId,
+      callerOf(req),
+    );
+    res.json(contacts);
   },
 };
 

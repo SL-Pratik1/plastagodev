@@ -25,7 +25,10 @@ interface SendRequest {
 
 let sent: SendRequest[] = [];
 let contacts: Array<{
+  id: string;
   role: string;
+  receivesInvoices: boolean;
+  receivesPickupEmails: boolean;
   email: string | null;
   mobile: string | null;
   notifyByEmail?: boolean;
@@ -94,8 +97,24 @@ beforeEach(() => {
   sent = [];
   typeNames = { contamination: 'Contamination charge' };
   contacts = [
-    { role: 'site', email: 'site@clarendon.com.au', mobile: null },
-    { role: 'accounts', email: 'accounts@clarendon.com.au', mobile: null },
+    // Nobody ticked "Pickup emails" here, so each charge is one email to the
+    // job's site contact; the copies are tested under "who it goes to".
+    {
+      id: 'c-site',
+      role: 'site',
+      receivesInvoices: false,
+      receivesPickupEmails: false,
+      email: 'site@clarendon.com.au',
+      mobile: null,
+    },
+    {
+      id: 'c-acc',
+      role: 'accounts',
+      receivesInvoices: true,
+      receivesPickupEmails: false,
+      email: 'accounts@clarendon.com.au',
+      mobile: null,
+    },
   ];
   job = {
     id: 'job1',
@@ -197,13 +216,28 @@ describe('when the office approves', () => {
   });
 });
 
-describe('who it goes to', () => {
-  it('falls back to the customer’s accounts contact when the job’s contact has only a mobile', async () => {
+describe('who it goes to (Matt, 7 Dec: pickup emails to site contacts)', () => {
+  it('copies every contact ticked "Pickup emails", and never one ticked only for invoices', async () => {
+    contacts = contacts.map((contact) =>
+      contact.id === 'c-site' ? { ...contact, receivesPickupEmails: true } : contact,
+    );
+
+    await jobNotices.chargesApproved(['job1'], ['chg-contam']);
+
+    expect(sent.map((request) => [request.subjectKey, request.recipient.email])).toEqual([
+      ['charge-email:chg-contam', 'boss@thissite.com.au'],
+      ['charge-email:chg-contam:copy:c-site', 'site@clarendon.com.au'],
+    ]);
+  });
+
+  it('no longer falls back to the accounts contact when the job’s contact has only a mobile', async () => {
     job = { ...job, siteContactEmail: null, siteContactMobile: '0430942011' };
 
     await jobNotices.chargesApproved(['job1'], ['chg-contam']);
 
-    expect(sent[0]?.recipient).toEqual({ email: 'accounts@clarendon.com.au', mobile: null });
+    // Tried on the site's mobile (logged "no SMS form"), and nobody else.
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.recipient).toMatchObject({ email: null, mobile: '0430942011' });
   });
 });
 

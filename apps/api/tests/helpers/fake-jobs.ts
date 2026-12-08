@@ -83,6 +83,12 @@ export function createFakeJobRepository() {
     comments: [] as CreateCommentInput[],
     cancels: [] as Array<{ id: string; reason: string; note: string | null }>,
     reschedules: [] as Array<{ id: string; readyDate: string; targetDate: string }>,
+    siteContacts: [] as Array<{
+      id: string;
+      siteContactName: string | null;
+      siteContactMobile: string | null;
+      siteContactEmail: string | null;
+    }>,
     /** Jobs taken off a run because their date moved past it. */
     releases: [] as Array<{ id: string; runId: string }>,
   };
@@ -195,6 +201,26 @@ export function createFakeJobRepository() {
       const job = jobs.get(id);
       if (job) jobs.set(id, { ...job, status: 'cancelled' });
       return Promise.resolve(true);
+    },
+
+    /** Like the real one, hands back the site contact as it was BEFORE (8 Dec). */
+    async setSiteContact(
+      id: string,
+      contact: {
+        siteContactName: string | null;
+        siteContactMobile: string | null;
+        siteContactEmail: string | null;
+      },
+    ) {
+      calls.siteContacts.push({ id, ...contact });
+      const job = jobs.get(id);
+      if (!job) return Promise.resolve(null);
+      jobs.set(id, { ...job, ...contact });
+      return Promise.resolve({
+        siteContactName: (job as { siteContactName?: string | null }).siteContactName ?? null,
+        siteContactMobile: job.siteContactMobile,
+        siteContactEmail: job.siteContactEmail,
+      });
     },
 
     /** Like the real one, hands back the dates as they were BEFORE the move. */

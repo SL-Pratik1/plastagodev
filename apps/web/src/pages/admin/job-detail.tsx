@@ -75,6 +75,7 @@ import { SetAreaDialog } from '@/features/jobs/components/set-area-dialog';
 import { SetWeightDialog } from '@/features/jobs/components/set-weight-dialog';
 import { weightBillingSentence } from '@/features/jobs/weight-billing';
 import { SetQuantityDialog } from '@/features/jobs/components/set-quantity-dialog';
+import { SiteContactDialog } from '@/features/jobs/components/site-contact-dialog';
 import { useRaiseInvoiceForJob } from '@/features/invoices/queries';
 import { useCancelJob, useJob, useRescheduleJob, useUnarriveJob } from '@/features/jobs/queries';
 import { reasonLabel } from '@/features/settings/driver-list-labels';
@@ -87,6 +88,7 @@ import {
   formatDate,
   formatDateTime,
   formatInvoiceNumber,
+  formatMobile,
   formatMoney,
   formatWeight,
 } from '@/lib/format';
@@ -154,7 +156,7 @@ export function AdminJobDetailPage() {
   const [params, setParams] = useSearchParams();
   const toast = useToast();
 
-  const { can } = useAuth();
+  const { can, user } = useAuth();
   const { data: job, error, isPending, refetch } = useJob(jobId);
   const cancelJob = useCancelJob();
   const rescheduleJob = useRescheduleJob();
@@ -196,6 +198,7 @@ export function AdminJobDetailPage() {
     chargeId: string;
   } | null>(null);
   const [runOpen, setRunOpen] = useState(false);
+  const [siteContactOpen, setSiteContactOpen] = useState(false);
 
   const visibleTabs: readonly TabKey[] = seesPricing
     ? TABS
@@ -296,6 +299,28 @@ export function AdminJobDetailPage() {
     : job.freightItemName;
 
   const isTerminal = (TERMINAL as readonly string[]).includes(job.status);
+  /*
+   * "Edit site contact" (Matt, 7 Dec: editable recipients) — the office roles,
+   * allocators included, as on the server. Not on a cancelled job: nobody is
+   * emailed about one.
+   */
+  const canEditSiteContact =
+    job.status !== 'cancelled' &&
+    (user?.roles.some(
+      (role) =>
+        role === 'super-admin' ||
+        role === 'operations' ||
+        role === 'office-staff' ||
+        role === 'allocator',
+    ) ??
+      false);
+  const siteContactLine = [
+    job.siteContactName,
+    job.siteContactMobile ? formatMobile(job.siteContactMobile) : null,
+    job.siteContactEmail,
+  ]
+    .filter(Boolean)
+    .join(' · ');
   // Matt, 16 Nov — an open job not yet on a run, for whoever runs Dispatch.
   const canPlaceOnRun =
     can('dispatch:manage') &&
@@ -762,6 +787,35 @@ export function AdminJobDetailPage() {
                       ),
                     },
                     { label: 'Builder on site', value: job.builderName },
+                    /*
+                     * Who the pickup emails go to (Matt, 7 Dec). Booked once and
+                     * never shown here before, so a changed supervisor could not
+                     * even be checked, let alone corrected.
+                     */
+                    {
+                      label: 'Site contact',
+                      wide: true,
+                      value: (
+                        <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                          <span>
+                            {siteContactLine ||
+                              'None — pickup emails go to the customer’s contacts ticked Pickup emails'}
+                          </span>
+                          {canEditSiteContact && (
+                            <Button
+                              variant="link"
+                              size="sm"
+                              className="h-auto px-0"
+                              onClick={() => {
+                                setSiteContactOpen(true);
+                              }}
+                            >
+                              {siteContactLine ? 'Edit site contact' : 'Add site contact'}
+                            </Button>
+                          )}
+                        </span>
+                      ),
+                    },
                     { label: 'Site', value: job.siteName },
                     /*
                      * The street address and the lot, which the office types at
@@ -1517,6 +1571,15 @@ export function AdminJobDetailPage() {
         confirmLabel="Unarrive"
         pending={unarriveJob.isPending}
       />
+
+      {siteContactOpen && (
+        <SiteContactDialog
+          job={job}
+          onClose={() => {
+            setSiteContactOpen(false);
+          }}
+        />
+      )}
 
       {/* ── Reschedule ───────────────────────────────────────────────────── */}
       <Dialog

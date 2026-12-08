@@ -1,5 +1,6 @@
 import {
   JobAreaUpdateSchema,
+  JobSiteContactUpdateSchema,
   JobWeightUpdateSchema,
   JobChargeChangeSchema,
   JobChargeDraftSchema,
@@ -171,6 +172,17 @@ jobRouter.post(
   requireRole('super-admin', 'operations', 'office-staff'),
   validate({ params: JobIdParamsSchema, body: JobQuantityUpdateSchema }),
   asyncHandler(jobController.setQuantity),
+);
+
+/*
+ * "Edit site contact" (Matt, 7 Dec: editable recipients). The office only,
+ * allocators included: it moves no money, and the pickup emails follow it.
+ */
+jobRouter.post(
+  '/:id/site-contact',
+  requireRole('super-admin', 'operations', 'office-staff', 'allocator'),
+  validate({ params: JobIdParamsSchema, body: JobSiteContactUpdateSchema }),
+  asyncHandler(jobController.setSiteContact),
 );
 
 jobRouter.post(

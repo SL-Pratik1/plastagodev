@@ -854,6 +854,80 @@ describe('cancelling', () => {
   });
 });
 
+/* Matt, 7 Dec: "editable recipients" — the supervisor changes after booking. */
+describe('Edit site contact (8 Dec)', () => {
+  const ALLOCATOR = { ...OFFICE, roles: ['allocator'] as Role[] };
+  const contact = {
+    siteContactName: '  Dave Smith ',
+    siteContactMobile: '0412 345 678',
+    siteContactEmail: 'dave@site.com.au',
+  };
+
+  it('stores the new contact, blanks as null, and records who it replaced', async () => {
+    const id = repo.seed({ status: 'booked', siteContactEmail: 'old@site.com.au' });
+
+    await jobService.setSiteContact(id, { ...contact, siteContactMobile: '' }, OFFICE);
+
+    expect(repo.calls.siteContacts[0]).toMatchObject({
+      id,
+      siteContactName: 'Dave Smith',
+      siteContactMobile: null,
+      siteContactEmail: 'dave@site.com.au',
+    });
+    expect(repo.calls.events.at(-1)).toMatchObject({
+      label: 'Site contact changed',
+      actor: 'Renee Boyle',
+      detail: 'old@site.com.au → Dave Smith · dave@site.com.au',
+    });
+  });
+
+  it('sends the next pickup email to the new contact', async () => {
+    const id = repo.seed({ status: 'booked', siteContactEmail: 'old@site.com.au' });
+
+    await jobService.setSiteContact(id, contact, OFFICE);
+    await jobService.reschedule(id, '2026-03-02', OFFICE);
+
+    expect(sentMessages.map((message) => message.to)).toEqual(['dave@site.com.au']);
+  });
+
+  it('lets an allocator change it — it moves no money', async () => {
+    const id = repo.seed({ status: 'assigned' });
+
+    await jobService.setSiteContact(id, contact, ALLOCATOR);
+
+    expect(repo.calls.siteContacts).toHaveLength(1);
+  });
+
+  it('refuses the customer roles — the office only', async () => {
+    const id = repo.seed({ status: 'booked' });
+
+    await expect(jobService.setSiteContact(id, contact, CUSTOMER_ADMIN)).rejects.toMatchObject({
+      status: 403,
+    });
+    await expect(jobService.setSiteContact(id, contact, SUPERVISOR)).rejects.toMatchObject({
+      status: 403,
+    });
+    expect(repo.calls.siteContacts).toHaveLength(0);
+  });
+
+  it('refuses a cancelled job, and still allows a completed one (charge emails go after)', async () => {
+    const cancelled = repo.seed({ status: 'cancelled' });
+    const completed = repo.seed({ status: 'completed' });
+
+    await expect(jobService.setSiteContact(cancelled, contact, OFFICE)).rejects.toMatchObject({
+      status: 409,
+    });
+    await jobService.setSiteContact(completed, contact, OFFICE);
+    expect(repo.calls.siteContacts.map((call) => call.id)).toEqual([completed]);
+  });
+
+  it('answers 404 for a job that does not exist', async () => {
+    await expect(
+      jobService.setSiteContact('aaaaaaaaaaaaaaaaaaaaaaaa', contact, OFFICE),
+    ).rejects.toMatchObject({ status: 404 });
+  });
+});
+
 describe('rescheduling', () => {
   it('restarts the SLA clock from the new ready date', async () => {
     const id = repo.seed({ status: 'booked' });

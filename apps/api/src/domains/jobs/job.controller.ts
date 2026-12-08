@@ -1,5 +1,6 @@
 import type {
   JobAreaUpdateSchema,
+  JobSiteContactUpdateSchema,
   JobWeightUpdateSchema,
   JobChargeChangeSchema,
   JobChargeDraftSchema,
@@ -189,6 +190,17 @@ export const jobController = {
       req.validated.body.readyDate,
       callerOf(req),
     );
+    res.status(204).send();
+  },
+
+  setSiteContact: async (
+    req: ValidatedRequest<{
+      params: typeof JobIdParamsSchema;
+      body: typeof JobSiteContactUpdateSchema;
+    }>,
+    res: Response,
+  ): Promise<void> => {
+    await jobService.setSiteContact(req.validated.params.id, req.validated.body, callerOf(req));
     res.status(204).send();
   },
 

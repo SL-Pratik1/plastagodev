@@ -711,7 +711,7 @@ export const invoiceService = {
 
     if (email.noRecipient) {
       throw AppError.conflict(
-        `${invoice.accountName} has no email address for invoices — add an accounts contact on the customer, then resend`,
+        `${invoice.accountName} has nobody ticked for invoices — on the customer’s Contacts tab, tick Invoices on a contact with an email, then resend`,
       );
     }
 
@@ -1679,7 +1679,7 @@ async function sendOnItsOwn(
         category: 'invoice',
         severity: 'action',
         title: `Invoice ${email.invoiceNumber} was not emailed`,
-        body: `${email.noRecipient ? `${email.accountName} has no email address for invoices` : `The email failed: ${email.failed[0]?.reason ?? 'unknown error'}`}. Open it and press Resend invoice.`,
+        body: `${email.noRecipient ? `${email.accountName} has nobody ticked for invoices (customer’s Contacts tab)` : `The email failed: ${email.failed[0]?.reason ?? 'unknown error'}`}. Open it and press Resend invoice.`,
         href: `/admin/invoices/${invoice.id}`,
         subjectKey: `auto-invoice-email-failed:${invoice.id}`,
         jobId: job.id,
@@ -2076,20 +2076,19 @@ async function emailInvoice(invoice: Invoice, options: { resend: boolean }): Pro
   const account = await accountRepository.findById(invoice.accountId, { accountId: null });
 
   /*
-   * Accounts payable, not the site.
+   * Every contact ticked "Invoices", and nobody else (Matt, 7 Dec: *"invoices
+   * to accounts contacts … if the emails don't go to the right place, I am
+   * unable to use the system"*).
    *
-   * M8.4 exists for exactly this: *"today there is exactly one email — the site
-   * contact. The AP person who needs the invoice..."*. A foreman forwarding
-   * invoices to his own accounts department is the delay this removes. The
-   * fallback to any emailable contact is deliberate — an invoice reaching the
-   * wrong desk inside the right company still gets paid; one that goes nowhere
-   * does not.
+   * ⚠️ There used to be a fallback to ANY contact with an email, so an
+   * account with no accounts contact sent its invoices to the site
+   * supervisor. That is the wrong place Matt described, so it is gone: with
+   * nobody ticked the invoice is not emailed, and the invoice page says
+   * nobody is ticked. A contact who switched email off in the portal is still
+   * tried, so the send log says "turned off" rather than nothing at all.
    */
   const contacts = account?.contacts ?? [];
-  const payable = contacts.filter(
-    (contact) => contact.role === 'accounts' && contact.email && contact.notifyByEmail,
-  );
-  const recipients = payable.length > 0 ? payable : contacts.filter((contact) => contact.email);
+  const recipients = contacts.filter((contact) => contact.receivesInvoices && contact.email);
 
   const renderContext = await invoiceRenderService.context();
 

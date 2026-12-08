@@ -632,9 +632,11 @@ export const PortalAccountSchema = z
       z.object({
         id: ObjectIdSchema,
         name: NonEmptyStringSchema,
-        role: z.enum(['site', 'accounts', 'sustainability']),
         email: z.string().nullable(),
         mobile: z.string().nullable(),
+        /** Set by the office (8 Dec) — shown here, not editable. See `ContactSchema`. */
+        receivesInvoices: z.boolean(),
+        receivesPickupEmails: z.boolean(),
         notifyBySms: z.boolean(),
         notifyByEmail: z.boolean(),
       }),

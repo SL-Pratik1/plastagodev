@@ -691,8 +691,6 @@ describe('receives certificates (21 Oct)', () => {
           addressLine: '',
           suburb: '',
           postcode: '',
-          accountsContactName: '',
-          accountsContactEmail: '',
           certificateEmails: ['esg@old.com.au'],
           receivesCertificates: true,
           notes: '',
@@ -715,8 +713,6 @@ describe('what their certificates show', () => {
     addressLine: '',
     suburb: '',
     postcode: '',
-    accountsContactName: '',
-    accountsContactEmail: '',
     certificateEmails: [],
     notes: '',
   };

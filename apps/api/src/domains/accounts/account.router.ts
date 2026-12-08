@@ -3,6 +3,7 @@ import {
   AccountInvoiceTemplateBodySchema,
   AccountDraftSchema,
   AccountUpdateSchema,
+  ContactDraftSchema,
 } from '@plastago/shared';
 import { Router } from 'express';
 import { asyncHandler } from '../../lib/async-handler.js';
@@ -10,6 +11,7 @@ import { requireAuth, requireRole } from '../../middleware/require-auth.js';
 import { validate } from '../../middleware/validate.js';
 import { accountController } from './account.controller.js';
 import {
+  AccountContactParamsSchema,
   AccountIdParamsSchema,
   AccountTypeBodySchema,
   InductionBodySchema,
@@ -109,6 +111,33 @@ accountRouter.patch(
   requireRole('super-admin', 'operations', 'office-staff'),
   validate({ params: AccountIdParamsSchema, body: AccountUpdateSchema }),
   asyncHandler(accountController.update),
+);
+
+/*
+ * A customer's contacts (Matt, 7 Dec: "invoices to accounts contacts, pickup
+ * emails to site contacts, with editable recipients"). The same three roles as
+ * the details above; the customer roles are absent — the portal shows contacts
+ * and their switches, but the office decides who is on the list (agreed 8 Dec).
+ */
+accountRouter.post(
+  '/:id/contacts',
+  requireRole('super-admin', 'operations', 'office-staff'),
+  validate({ params: AccountIdParamsSchema, body: ContactDraftSchema }),
+  asyncHandler(accountController.addContact),
+);
+
+accountRouter.patch(
+  '/:id/contacts/:contactId',
+  requireRole('super-admin', 'operations', 'office-staff'),
+  validate({ params: AccountContactParamsSchema, body: ContactDraftSchema }),
+  asyncHandler(accountController.updateContact),
+);
+
+accountRouter.delete(
+  '/:id/contacts/:contactId',
+  requireRole('super-admin', 'operations', 'office-staff'),
+  validate({ params: AccountContactParamsSchema }),
+  asyncHandler(accountController.removeContact),
 );
 
 /**

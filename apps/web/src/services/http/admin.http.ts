@@ -3,6 +3,9 @@ import {
   AccountListItemSchema,
   AccountSchema,
   AllocationBoardSchema,
+  ContactSchema,
+  type ContactDraft,
+  type JobSiteContactUpdate,
   API_PREFIX,
   BookablePurchaseOrderSchema,
   UnofferedItemsSchema,
@@ -224,6 +227,33 @@ export function createHttpCustomerService(api: ApiClient): CustomerService {
           schema: AccountSchema,
         }),
       ),
+
+    // 8 Dec — the customer's contacts; each answers with the whole list.
+    addContact: (accountId: string, draft: ContactDraft) =>
+      viaService(() =>
+        api.request(`${base}/${accountId}/contacts`, {
+          method: 'POST',
+          body: draft,
+          schema: z.array(ContactSchema),
+        }),
+      ),
+
+    updateContact: (accountId: string, contactId: string, draft: ContactDraft) =>
+      viaService(() =>
+        api.request(`${base}/${accountId}/contacts/${contactId}`, {
+          method: 'PATCH',
+          body: draft,
+          schema: z.array(ContactSchema),
+        }),
+      ),
+
+    removeContact: (accountId: string, contactId: string) =>
+      viaService(() =>
+        api.request(`${base}/${accountId}/contacts/${contactId}`, {
+          method: 'DELETE',
+          schema: z.array(ContactSchema),
+        }),
+      ),
   };
 }
 
@@ -309,6 +339,16 @@ export function createHttpJobService(api: ApiClient): JobService {
           schema: JobAreaResultSchema,
         }),
       ),
+
+    setSiteContact: async (id: string, contact: JobSiteContactUpdate) => {
+      await viaService(() =>
+        api.request(`${base}/${id}/site-contact`, {
+          method: 'POST',
+          body: contact,
+          schema: NoContentSchema,
+        }),
+      );
+    },
 
     setArea: (id: string, expectedAreaM2: number) =>
       viaService(() =>

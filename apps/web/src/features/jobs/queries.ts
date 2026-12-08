@@ -4,6 +4,7 @@ import type {
   JobChargeRemove,
   JobCommentDraft,
   JobDraft,
+  JobSiteContactUpdate,
   OfficeCancelReason,
 } from '@plastago/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -190,6 +191,21 @@ export function useSetJobQuantity() {
   return useMutation({
     mutationFn: ({ id, itemQuantity }: { id: string; itemQuantity: number }) =>
       jobs.setQuantity(id, itemQuantity),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.jobs.all });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.dispatch.all });
+    },
+  });
+}
+
+/** "Edit site contact" (Matt, 7 Dec: editable recipients). */
+export function useSetJobSiteContact() {
+  const { jobs } = useServices();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ id, contact }: { id: string; contact: JobSiteContactUpdate }) =>
+      jobs.setSiteContact(id, contact),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.jobs.all });
       void queryClient.invalidateQueries({ queryKey: queryKeys.dispatch.all });

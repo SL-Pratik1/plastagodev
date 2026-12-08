@@ -65,15 +65,6 @@ export function CustomerEditDialog({
   const toast = useToast();
   const update = useUpdateCustomer(account.id);
 
-  /*
-   * The accounts contact, which is a separate record from the account.
-   *
-   * Read off the contacts list rather than passed in separately: this dialog
-   * shows what the detail page shows, and resolving it twice in two places is
-   * how the form ends up editing a different contact from the one displayed.
-   */
-  const accounts = account.contacts.find((contact) => contact.role === 'accounts');
-
   const {
     register,
     handleSubmit,
@@ -97,8 +88,6 @@ export function CustomerEditDialog({
       addressLine: account.addressLine ?? '',
       suburb: account.suburb ?? '',
       postcode: account.postcode ?? '',
-      accountsContactName: accounts?.name ?? '',
-      accountsContactEmail: accounts?.email ?? '',
       // One box, comma-separated — the schema splits it into the list.
       certificateEmails: account.certificateEmails.join(', '),
       receivesCertificates: account.receivesCertificates,
@@ -119,8 +108,7 @@ export function CustomerEditDialog({
     } catch (caught) {
       /*
        * Field errors go back to their fields. The server owns rules the browser
-       * cannot check — chiefly the ABN checksum and the "an email needs a name"
-       * pairing — and a banner the reader has to map back to a box themselves
+       * cannot check — chiefly the ABN checksum — and a banner the reader has to map back to a box themselves
        * is how a correctable mistake turns into a support call.
        */
       if (isServiceError(caught) && Object.keys(caught.fieldErrors).length > 0) {
@@ -248,39 +236,10 @@ export function CustomerEditDialog({
 
         <section className="space-y-4">
           <div>
-            <h3 className="text-sm font-semibold">Where their paperwork goes</h3>
+            <h3 className="text-sm font-semibold">Certificates</h3>
             <p className="text-xs text-muted-foreground">
-              Invoices and certificates frequently go to different teams.
+              Who gets invoices and pickup emails is set on the Contacts tab.
             </p>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Field
-              id="ce-contact-name"
-              label="Who handles their invoices"
-              error={errors.accountsContactName?.message}
-              hint="Leave blank to keep the contact they already have."
-            >
-              {(aria) => (
-                <Input {...aria} placeholder="Marcus Webb" {...register('accountsContactName')} />
-              )}
-            </Field>
-
-            <Field
-              id="ce-contact-email"
-              label="Invoices emailed to"
-              error={errors.accountsContactEmail?.message}
-            >
-              {(aria) => (
-                <Input
-                  {...aria}
-                  type="email"
-                  inputMode="email"
-                  placeholder="ap@company.com.au"
-                  {...register('accountsContactEmail')}
-                />
-              )}
-            </Field>
           </div>
 
           {/* Matt, 21 Oct — certificates go "only to certain customers". */}

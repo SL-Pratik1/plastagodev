@@ -243,17 +243,29 @@ export const AccountModel = model('Account', accountSchema);
 /**
  * A contact on an account (M8.4) — its own collection, by reference.
  *
- * One row per role per account: who gets invoices, who is on site, who reads
- * the sustainability reports. Each carries its own channel preferences, which
- * is why they are rows rather than fields: the office edits one person's SMS
- * setting without touching the other two.
+ * Any number per account since 8 Dec (Matt: *"invoices to accounts contacts,
+ * pickup emails to site contacts, with editable recipients"*). Each carries
+ * the two ticks that say what it receives, and its own channel preferences.
  */
 const contactSchema = new Schema(
   {
     /** REFERENCE → `accounts._id`. */
     accountId: { type: Schema.Types.ObjectId, required: true, ref: 'Account' },
     name: { type: String, required: true, trim: true },
+    /**
+     * The kind it was created as. Nothing is routed by it any more — see
+     * `CONTACT_ROLES` — except that a row stored before the ticks existed
+     * reads its ticks from it (`toContact`).
+     */
     role: { type: String, required: true, enum: CONTACT_ROLES },
+
+    /**
+     * ⚠️ No default, deliberately. ABSENT means "stored before 8 Dec", and the
+     * read falls back to the role; a default would turn every old accounts
+     * contact into one that gets no invoices.
+     */
+    receivesInvoices: { type: Boolean },
+    receivesPickupEmails: { type: Boolean },
 
     /**
      * Both nullable, and at least one is enforced in the service.
@@ -269,6 +281,18 @@ const contactSchema = new Schema(
   },
   { collection: CONTACTS_COLLECTION, timestamps: true, versionKey: false },
 );
+
+/**
+ * Mongo filter for the contacts who get invoices: ticked "Invoices", or stored
+ * as an accounts contact before the ticks existed (8 Dec) — the query twin of
+ * `toContact` in the repository, for reads that never build a `Contact`.
+ */
+export const RECEIVES_INVOICES_FILTER = {
+  $or: [
+    { receivesInvoices: true },
+    { receivesInvoices: { $exists: false }, role: 'accounts' as const },
+  ],
+};
 
 /** Every read of a contact is "the contacts for this account". */
 contactSchema.index({ accountId: 1, role: 1 }, { name: 'account_role' });

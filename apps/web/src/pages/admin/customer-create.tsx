@@ -19,6 +19,7 @@ import {
   Button,
   Card,
   CardContent,
+  CardDescription,
   CardHeader,
   CardTitle,
   Checkbox,
@@ -621,6 +622,10 @@ export function AdminCustomerCreatePage() {
         <Card>
           <CardHeader>
             <CardTitle>Accounts contact</CardTitle>
+            <CardDescription>
+              Gets their invoices. Add more people, and who gets the pickup emails, on the
+              customer’s Contacts tab afterwards.
+            </CardDescription>
           </CardHeader>
           <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field

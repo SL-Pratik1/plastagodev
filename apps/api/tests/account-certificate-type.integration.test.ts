@@ -83,7 +83,6 @@ const details: UpdateAccountInput = {
   postcode: null,
   certificateEmails: ['esg@clarendon.com.au'],
   notes: '',
-  contact: null,
 };
 
 describe('what a customer’s certificates show (16 Nov, on the customer since 24 Nov)', () => {

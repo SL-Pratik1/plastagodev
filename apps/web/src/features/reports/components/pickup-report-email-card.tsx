@@ -51,7 +51,7 @@ function whoGetsIt(saved: PickupReportEmail): string {
   if (!saved.enabled) return 'Off — nothing is emailed.';
   if (saved.recipients.length === 0) return 'On — but nobody will get it yet.';
   if (saved.emails.length === 0) {
-    return `On — goes to the Accounts contact, ${saved.recipients.join(', ')}, on the 1st.`;
+    return `On — goes to the contacts ticked Invoices, ${saved.recipients.join(', ')}, on the 1st.`;
   }
   return `On — ${saved.recipients.join(', ')} gets it on the 1st.`;
 }
@@ -244,8 +244,8 @@ function PickupReportEmailForm({ account, saved }: { account: Account; saved: Pi
       {/* What is SAVED decides it: a typed but unsaved address still sends nothing. */}
       {saved.enabled && saved.recipients.length === 0 && (
         <Alert variant="warning" title="Nobody will get this report">
-          Add an email address in Send to below, or add an Accounts contact email to this customer
-          (Edit details). Until then, nothing is sent on the 1st.
+          Add an email address in Send to below, or tick Invoices on a contact with an email (Contacts
+          tab). Until then, nothing is sent on the 1st.
         </Alert>
       )}
       {error && <Alert variant="destructive" title={error} />}
@@ -256,8 +256,8 @@ function PickupReportEmailForm({ account, saved }: { account: Account; saved: Pi
           label="Send to"
           hint={
             saved.contactEmails.length > 0
-              ? `Up to ${String(PICKUP_REPORT_MAX_EMAILS)}, separated by commas. Left blank, it goes to the Accounts contact (${saved.contactEmails.join(', ')}).`
-              : `Up to ${String(PICKUP_REPORT_MAX_EMAILS)}, separated by commas. This customer has no Accounts contact email, so add one here.`
+              ? `Up to ${String(PICKUP_REPORT_MAX_EMAILS)}, separated by commas. Left blank, it goes to the contacts ticked Invoices (${saved.contactEmails.join(', ')}).`
+              : `Up to ${String(PICKUP_REPORT_MAX_EMAILS)}, separated by commas. Nobody on this customer is ticked Invoices with an email, so add one here.`
           }
         >
           {(aria) => (

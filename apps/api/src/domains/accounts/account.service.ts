@@ -1,5 +1,7 @@
 import {
+  CONTACTS_PER_ACCOUNT_MAX,
   OPEN_JOB_STATUSES,
+  normaliseMobile,
   type Account,
   type AccountCommercialTerms,
   type AccountDraft,
@@ -12,6 +14,8 @@ import {
   type CertificateType,
   type CommercialTermsImpact,
   type CommercialTermsResult,
+  type Contact,
+  type ContactDraft,
   type InvitationResult,
   type PageMeta,
   type PoPolicy,
@@ -52,6 +56,7 @@ import { userRepository } from '../users/user.repository.js';
 import {
   accountRepository,
   type AccountScope,
+  type ContactWrite,
   type ListAccountsQuery,
 } from './account.repository.js';
 
@@ -448,20 +453,6 @@ export const accountService = {
       throw AppError.forbidden('Only the office can edit an account’s details');
     }
 
-    const contactName = input.accountsContactName.trim();
-    const contactEmail = input.accountsContactEmail.trim();
-
-    /*
-     * The same rule the create path applies. An email with nobody attached to
-     * it is a support call waiting to happen — the office cannot tell later
-     * whose address it was.
-     */
-    if (contactEmail !== '' && contactName === '') {
-      throw AppError.validation('Name the person that email belongs to', [
-        { path: 'accountsContactName', message: 'Who handles their invoices?' },
-      ]);
-    }
-
     // Left out by an older client: keep what is stored, and still check it.
     const before = await this.get(id, caller);
     assertCertificateRule({
@@ -485,15 +476,6 @@ export const accountService = {
       certificateDelivery: input.certificateDelivery,
       certificateType: input.certificateType,
       notes: input.notes.trim(),
-      /*
-       * A blank name leaves the existing contact ALONE rather than deleting it.
-       *
-       * Clearing both fields reads as "I did not want to change the contact",
-       * not "remove the only address their invoices go to" — and an account
-       * with nowhere to send an invoice is not a state a typo should be able to
-       * reach. Removing a contact is the contacts screen's job.
-       */
-      contact: contactName === '' ? null : { name: contactName, email: contactEmail || null },
     });
 
     if (!updated) throw AppError.notFound('That account could not be found');
@@ -503,6 +485,76 @@ export const accountService = {
     // The server's answer, not the caller's optimistic guess — the detail page
     // renders what was actually stored, including the fields it normalised.
     return this.get(id, caller);
+  },
+
+  /* ── Contacts (Matt, 7 Dec: "editable recipients") ───────────────────────
+   * Several people per customer, each ticked for Invoices, Pickup emails, or
+   * both. The office only: a customer sees their contacts in the portal and
+   * switches channels there, but cannot add or remove people (agreed 8 Dec).
+   */
+
+  /** Add a contact. Returns the customer's whole list, as the tab shows it. */
+  async addContact(accountId: string, draft: ContactDraft, caller: Caller): Promise<Contact[]> {
+    assertOfficeEditsContacts(caller);
+    if (!(await accountRepository.exists(accountId))) {
+      throw AppError.notFound('That customer could not be found');
+    }
+
+    const contacts = await accountRepository.contactsOf(accountId);
+    if (contacts.length >= CONTACTS_PER_ACCOUNT_MAX) {
+      throw AppError.conflict(
+        `A customer can have up to ${String(CONTACTS_PER_ACCOUNT_MAX)} contacts — remove one first, or use a shared mailbox`,
+      );
+    }
+
+    const write = contactWrite(draft);
+    assertNoClash(contacts, write, null);
+
+    const added = await accountRepository.addContact(accountId, write);
+    log.info(
+      { accountId, contactId: added.id, by: caller.roles.join(',') },
+      'customer contact added',
+    );
+    return accountRepository.contactsOf(accountId);
+  },
+
+  /** Change a contact. Returns the customer's whole list. */
+  async updateContact(
+    accountId: string,
+    contactId: string,
+    draft: ContactDraft,
+    caller: Caller,
+  ): Promise<Contact[]> {
+    assertOfficeEditsContacts(caller);
+
+    const contacts = await accountRepository.contactsOf(accountId);
+    if (!contacts.some((contact) => contact.id === contactId)) {
+      throw AppError.notFound('That contact could not be found — it may have been removed');
+    }
+
+    const write = contactWrite(draft);
+    assertNoClash(contacts, write, contactId);
+
+    const updated = await accountRepository.updateContact(accountId, contactId, write);
+    if (!updated) {
+      throw AppError.notFound('That contact could not be found — it may have been removed');
+    }
+
+    log.info({ accountId, contactId, by: caller.roles.join(',') }, 'customer contact changed');
+    return accountRepository.contactsOf(accountId);
+  },
+
+  /** Remove a contact. Returns the customer's whole list. */
+  async removeContact(accountId: string, contactId: string, caller: Caller): Promise<Contact[]> {
+    assertOfficeEditsContacts(caller);
+
+    const removed = await accountRepository.removeContact(accountId, contactId);
+    if (!removed) {
+      throw AppError.notFound('That contact could not be found — it may have been removed');
+    }
+
+    log.info({ accountId, contactId, by: caller.roles.join(',') }, 'customer contact removed');
+    return accountRepository.contactsOf(accountId);
   },
 
   /**
@@ -884,6 +936,56 @@ async function ensurePortalLogin(
 
 function isCustomer(caller: Caller): boolean {
   return caller.roles.some((role) => CUSTOMER_ROLES.has(role));
+}
+
+/** The roles that may edit an account's details may edit its contacts. */
+const CONTACT_EDITORS = new Set<Role>(['super-admin', 'operations', 'office-staff']);
+
+/** Refused here as well as on the route: only the service's refusal is a boundary. */
+function assertOfficeEditsContacts(caller: Caller): void {
+  if (!caller.roles.some((role) => CONTACT_EDITORS.has(role))) {
+    throw AppError.forbidden('Only the office can change a customer’s contacts');
+  }
+}
+
+/** The form's blanks become null; the email is lowercased and the mobile normalised. */
+function contactWrite(draft: ContactDraft): ContactWrite {
+  return {
+    name: draft.name.trim(),
+    email: draft.email.trim() === '' ? null : draft.email.trim().toLowerCase(),
+    mobile: draft.mobile.trim() === '' ? null : normaliseMobile(draft.mobile),
+    receivesInvoices: draft.receivesInvoices,
+    receivesPickupEmails: draft.receivesPickupEmails,
+  };
+}
+
+/**
+ * One person, one row. Two contacts with the same email would each be sent
+ * the same invoice, and a mobile on two rows makes "whose SMS switch is this?"
+ * unanswerable (`preferencesFor` in the job notices).
+ */
+function assertNoClash(contacts: readonly Contact[], write: ContactWrite, exceptId: string | null) {
+  const others = contacts.filter((contact) => contact.id !== exceptId);
+
+  if (write.email !== null) {
+    const same = others.find((contact) => contact.email?.toLowerCase() === write.email);
+    if (same) {
+      throw new AppError(409, 'CONFLICT', `${same.name} already has that email — edit them instead`, {
+        issues: [{ path: 'email', message: `Already on this customer, for ${same.name}` }],
+      });
+    }
+  }
+
+  if (write.mobile !== null) {
+    const same = others.find(
+      (contact) => contact.mobile !== null && normaliseMobile(contact.mobile) === write.mobile,
+    );
+    if (same) {
+      throw new AppError(409, 'CONFLICT', `${same.name} already has that mobile — edit them instead`, {
+        issues: [{ path: 'mobile', message: `Already on this customer, for ${same.name}` }],
+      });
+    }
+  }
 }
 
 /**

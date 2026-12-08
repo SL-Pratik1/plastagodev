@@ -47,6 +47,8 @@ const ACCOUNT = {
       id: 'con000000000000000000s1',
       name: 'Dave Nguyen',
       role: 'site' as string,
+      receivesInvoices: false,
+      receivesPickupEmails: true,
       email: 'dave@clarendon.com.au' as string | null,
       mobile: '0466778899' as string | null,
       notifyBySms: true,
@@ -56,6 +58,8 @@ const ACCOUNT = {
       id: 'con000000000000000000a1',
       name: 'Angela Fitzgerald',
       role: 'accounts' as string,
+      receivesInvoices: true,
+      receivesPickupEmails: false,
       email: 'accounts@clarendon.com.au' as string | null,
       mobile: null as string | null,
       notifyBySms: false,
@@ -1546,8 +1550,56 @@ describe('resending an invoice (21 Oct)', () => {
     try {
       await expect(invoiceService.resend(sent.id, OFFICE)).rejects.toMatchObject({
         status: 409,
-        message: expect.stringContaining('has no email address for invoices'),
+        message: expect.stringContaining('has nobody ticked for invoices'),
       });
+    } finally {
+      ACCOUNT.contacts = contacts;
+    }
+  });
+
+  /*
+   * Matt, 7 Dec: invoices to accounts contacts, and the wrong place stops him
+   * using the system. It used to fall back to any contact with an email — the
+   * site foreman here — when nobody was the accounts contact.
+   */
+  it('never sends it to a contact not ticked for invoices', async () => {
+    const sent = invoices.seed({ status: 'sent' });
+    const contacts = ACCOUNT.contacts;
+    ACCOUNT.contacts = contacts.filter((contact) => !contact.receivesInvoices);
+
+    try {
+      await expect(invoiceService.resend(sent.id, OFFICE)).rejects.toMatchObject({ status: 409 });
+      expect(sentMessages).toHaveLength(0);
+    } finally {
+      ACCOUNT.contacts = contacts;
+    }
+  });
+
+  it('sends it to every contact ticked for invoices (8 Dec)', async () => {
+    const sent = invoices.seed({ status: 'sent' });
+    const contacts = ACCOUNT.contacts;
+    ACCOUNT.contacts = [
+      ...contacts,
+      {
+        id: 'con000000000000000000a2',
+        name: 'Second Payables',
+        role: 'site',
+        receivesInvoices: true,
+        receivesPickupEmails: false,
+        email: 'payables@clarendon.com.au',
+        mobile: null,
+        notifyBySms: false,
+        notifyByEmail: true,
+      },
+    ];
+
+    try {
+      const result = await invoiceService.resend(sent.id, OFFICE);
+      expect(result.sentTo).toHaveLength(2);
+      expect(sentMessages.map((message) => message.to).sort()).toEqual([
+        'accounts@clarendon.com.au',
+        'payables@clarendon.com.au',
+      ]);
     } finally {
       ACCOUNT.contacts = contacts;
     }

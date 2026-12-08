@@ -1224,6 +1224,22 @@ export const SiteContactEmailSchema = z
   );
 
 /**
+ * "Edit site contact" on the office job page (Matt, 7 Dec: editable
+ * recipients). The supervisor changes after booking; the pickup emails from
+ * then on go to the new person. All blank clears it, and the emails then go
+ * to the customer's contacts ticked "Pickup emails".
+ */
+export const JobSiteContactUpdateSchema = z
+  .object({
+    siteContactName: z.string().trim().max(80, 'Keep the contact name under 80 characters'),
+    siteContactMobile: SiteContactMobileSchema,
+    siteContactEmail: SiteContactEmailSchema,
+  })
+  .meta({ id: 'JobSiteContactUpdate' });
+
+export type JobSiteContactUpdate = z.infer<typeof JobSiteContactUpdateSchema>;
+
+/**
  * M2.1 — what the create-job form collects.
  *
  * ── The account is an id; the address is typed ────────────────────────────

@@ -24,6 +24,11 @@ export const AccountIdParamsSchema = z
   .object({ id: ObjectIdSchema })
   .meta({ id: 'AccountIdParams' });
 
+/** `:id/contacts/:contactId` — one contact on one customer (8 Dec). */
+export const AccountContactParamsSchema = z
+  .object({ id: ObjectIdSchema, contactId: ObjectIdSchema })
+  .meta({ id: 'AccountContactParams' });
+
 /**
  * The accounts grid, with the facets the office actually filters by.
  *

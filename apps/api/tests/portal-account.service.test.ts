@@ -176,6 +176,8 @@ vi.mock('../src/domains/accounts/account.repository.js', () => ({
             id: 'contact1',
             name: 'Marcus Webb',
             role: 'accounts',
+            receivesInvoices: true,
+            receivesPickupEmails: false,
             email: 'ap@clarendon.com.au',
             mobile: null,
             notifyBySms: false,

@@ -4,7 +4,6 @@ import {
   ACCOUNT_TYPE_LABELS,
   CAPTURE_MODE_LABELS,
   CERTIFICATE_TYPE_LABELS,
-  CONTACT_ROLE_LABELS,
   PO_POLICY_LABELS,
   type Account,
   type AccountType,
@@ -37,12 +36,10 @@ import {
 import {
   BriefcaseIcon,
   HardHatIcon,
-  MailIcon,
   PencilIcon,
   ReceiptIcon,
   RouteIcon,
   ShieldCheckIcon,
-  SmartphoneIcon,
 } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
@@ -58,6 +55,7 @@ import { useAuth } from '@/features/auth/auth-context';
 import { CustomerUsersTab } from '@/features/customers/components/customer-users-tab';
 import { PickupReportEmailCard } from '@/features/reports/components/pickup-report-email-card';
 import { CommercialTermsDialog } from '@/features/customers/components/commercial-terms-dialog';
+import { CustomerContactsCard } from '@/features/customers/components/customer-contacts-card';
 import { CustomerEditDialog } from '@/features/customers/components/customer-edit-dialog';
 import {
   useCustomer,
@@ -73,13 +71,7 @@ import { useBrandLookup } from '@/features/brands/queries';
 import { useSettings } from '@/features/settings/queries';
 import { XeroContactCard } from '@/features/xero/components/xero-contact-card';
 import { describeError } from '@/lib/error-message';
-import {
-  formatDate,
-  formatDateTime,
-  formatInvoiceNumber,
-  formatMobile,
-  formatMoney,
-} from '@/lib/format';
+import { formatDate, formatDateTime, formatInvoiceNumber, formatMoney } from '@/lib/format';
 
 const TABS = ['overview', 'sites', 'contacts', 'users', 'jobs', 'invoices', 'preferences'] as const;
 type TabKey = (typeof TABS)[number];
@@ -178,6 +170,11 @@ export function AdminCustomerDetailPage() {
   const { user } = useAuth();
   const canChangeTerms =
     user?.roles.some((role) => role === 'super-admin' || role === 'operations') ?? false;
+  // The three roles that edit the details edit the contacts (8 Dec), as on the server.
+  const canEditContacts =
+    user?.roles.some(
+      (role) => role === 'super-admin' || role === 'operations' || role === 'office-staff',
+    ) ?? false;
 
   const jobQuery = useListQuery({
     paramPrefix: 'jobs',
@@ -492,55 +489,7 @@ export function AdminCustomerDetailPage() {
 
         {/* ── Contacts ─────────────────────────────────────────────────── */}
         <TabsPanel value="contacts">
-          <Card>
-            <CardHeader>
-              <CardTitle>Contacts and notification preferences</CardTitle>
-            </CardHeader>
-            <CardContent>
-              {account.contacts.length === 0 ? (
-                <p className="text-sm text-muted-foreground">
-                  No contacts recorded. Jobs for this account are booked by the office.
-                </p>
-              ) : (
-                <>
-                  {/*
-                    M8.4 — today there is exactly one email, the site contact, so
-                    the AP person who needs the invoice and the sustainability
-                    manager who needs the diversion data get nothing. Roles are
-                    shown per contact for that reason.
-                  */}
-                  <ul className="divide-y divide-border">
-                    {account.contacts.map((contact) => (
-                      <li key={contact.id} className="flex flex-wrap items-center gap-3 py-3">
-                        <div className="min-w-0 flex-1">
-                          <p className="text-sm font-medium">{contact.name}</p>
-                          <p className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-                            {contact.email && (
-                              <span className="flex items-center gap-1">
-                                <MailIcon aria-hidden className="size-3" />
-                                {contact.email}
-                              </span>
-                            )}
-                            {contact.mobile && (
-                              <span className="flex items-center gap-1">
-                                <SmartphoneIcon aria-hidden className="size-3" />
-                                {formatMobile(contact.mobile)}
-                              </span>
-                            )}
-                          </p>
-                        </div>
-                        <Badge variant="secondary">{CONTACT_ROLE_LABELS[contact.role]}</Badge>
-                        <span className="flex gap-1">
-                          {contact.notifyByEmail && <Badge variant="outline">Email</Badge>}
-                          {contact.notifyBySms && <Badge variant="outline">SMS</Badge>}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                </>
-              )}
-            </CardContent>
-          </Card>
+          <CustomerContactsCard account={account} canEdit={canEditContacts} />
         </TabsPanel>
 
         {/* ── Users (Matt, 16 Nov) ─────────────────────────────────────── */}

@@ -491,9 +491,11 @@ export function AdminInvoiceDetailPage() {
           }
         >
           <p>
-            {latestEmail.outcome === 'skipped'
-              ? 'Add an accounts contact with an email address on the customer, then resend.'
-              : (latestEmail.detail ?? 'The email could not be sent.')}
+            {latestEmail.outcome !== 'skipped'
+              ? (latestEmail.detail ?? 'The email could not be sent.')
+              : latestEmail.detail === 'email notifications turned off'
+                ? 'The customer switched email off for this contact in their portal. Tick Invoices on another contact on the customer’s Contacts tab, or ask them to switch it back on, then resend.'
+                : 'Nobody is ticked for invoices. On the customer’s Contacts tab, tick Invoices on a contact with an email, then resend.'}
           </p>
           <Button
             variant="outline"

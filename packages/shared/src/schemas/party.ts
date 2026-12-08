@@ -5,6 +5,7 @@ import {
   NonEmptyStringSchema,
   ObjectIdSchema,
 } from './primitives.js';
+import { normaliseMobile } from './identity.js';
 import { TermsSignatureSummarySchema } from './terms.js';
 import { XeroLinkStateSchema } from './xero.js';
 
@@ -508,29 +509,105 @@ export function sendsPurchaseOrders(type: AccountType): boolean {
   return type === 'builder';
 }
 
-/** M8.4 — one contact per role, each with its own channel preferences. */
+/**
+ * The kind a contact was STORED as (M8.4). Only the database still knows it.
+ *
+ * ⚠️ Since 8 Dec nothing is routed by it: what a contact receives is the two
+ * ticks on `ContactSchema`. A contact stored before then, with no ticks, reads
+ * as "accounts" → Invoices and "site" → Pickup emails, so older customers keep
+ * working without a migration. "sustainability" still feeds the certificate
+ * fallback (`resolveCertificateEmails`).
+ */
 export const CONTACT_ROLES = ['site', 'accounts', 'sustainability'] as const;
 export const ContactRoleSchema = z.enum(CONTACT_ROLES).meta({ id: 'ContactRole' });
 export type ContactRole = z.infer<typeof ContactRoleSchema>;
 
-export const CONTACT_ROLE_LABELS: Record<ContactRole, string> = {
-  site: 'Site',
-  accounts: 'Accounts',
-  sustainability: 'Sustainability',
-};
+/** Most contacts one customer can hold — a sanity bound, not a business rule. */
+export const CONTACTS_PER_ACCOUNT_MAX = 20;
 
+/**
+ * A person at a customer, and which emails they get (Matt, 7 Dec: *"invoices
+ * to accounts contacts, pickup emails to site contacts, with editable
+ * recipients"*).
+ *
+ * Ticks, not one role per person: at a small builder the same person pays the
+ * invoices and runs the site, and at a large one three people want invoices.
+ */
 export const ContactSchema = z
   .object({
     id: ObjectIdSchema,
     name: NonEmptyStringSchema,
-    role: ContactRoleSchema,
     email: z.email().nullable(),
     mobile: z.string().nullable(),
-    /** M8.4 — per-contact, per-channel preferences. */
+    /** Emailed every invoice for this customer. */
+    receivesInvoices: z.boolean(),
+    /**
+     * Emailed a copy of every pickup email — booked, on the way, completed,
+     * moved, cancelled, futile and the extra-charge emails — on top of the
+     * site contact typed on the job.
+     */
+    receivesPickupEmails: z.boolean(),
+    /**
+     * M8.4 — the customer's own switches, set in the portal. They decide HOW a
+     * contact is reached; the ticks above decide WHAT they get.
+     */
     notifyBySms: z.boolean(),
     notifyByEmail: z.boolean(),
   })
   .meta({ id: 'Contact' });
+
+const CONTACT_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * Add or edit a contact on the office's Contacts tab (8 Dec).
+ *
+ * Email and mobile are each optional, but a contact needs one of them, and
+ * both ticks need an email: invoices and pickup copies are emails.
+ */
+export const ContactDraftSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(1, 'Enter the contact’s name')
+      .max(80, 'Keep the name under 80 characters'),
+    email: z
+      .string()
+      .trim()
+      .max(160, 'Keep the email under 160 characters')
+      .refine(
+        (value) => value === '' || CONTACT_EMAIL_PATTERN.test(value),
+        'Enter a valid email address, or leave it blank',
+      ),
+    mobile: z
+      .string()
+      .trim()
+      .max(20, 'A mobile number is at most 20 characters')
+      .refine(
+        (value) => value === '' || /^0\d{9}$/.test(normaliseMobile(value)),
+        'Enter a 10-digit Australian number, e.g. 0412 345 678',
+      ),
+    receivesInvoices: z.boolean(),
+    receivesPickupEmails: z.boolean(),
+  })
+  .superRefine((draft, ctx) => {
+    if (draft.email === '' && draft.mobile === '') {
+      ctx.addIssue({ code: 'custom', path: ['email'], message: 'Add an email or a mobile' });
+      return;
+    }
+    if (draft.email === '' && (draft.receivesInvoices || draft.receivesPickupEmails)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['email'],
+        message: 'Add an email — invoices and pickup emails are sent by email',
+      });
+    }
+  })
+  .meta({ id: 'ContactDraft' });
+
+export type ContactDraft = z.infer<typeof ContactDraftSchema>;
+/** What the contact form holds before it is parsed. */
+export type ContactDraftInput = z.input<typeof ContactDraftSchema>;
 
 /** Row shape for the accounts grid — enough to filter and scan, no more. */
 export const AccountListItemSchema = z
@@ -671,7 +748,10 @@ export const AccountDraftSchema = z
       .max(90, 'Payment terms are at most 90 days'),
     /** Which zone most of their work is in. Each job is still zoned by its own address. */
     primaryZoneId: ZoneSchema,
-    /** Where their invoices go. The one contact an account cannot trade without. */
+    /**
+     * Where their invoices go: the customer's first contact, ticked Invoices.
+     * More people are added on the customer's Contacts tab.
+     */
     accountsContactName: z.string().trim().max(80, 'Keep the contact name under 80 characters'),
     accountsContactEmail: z
       .string()
@@ -866,16 +946,11 @@ export const AccountUpdateSchema = z
       .string()
       .trim()
       .refine((value) => value === '' || /^\d{4}$/.test(value), 'Four digits, or leave it blank'),
-    /** Where their invoices go. See `AccountDraftSchema` for the pairing rule. */
-    accountsContactName: z.string().trim().max(80, 'Keep the contact name under 80 characters'),
-    accountsContactEmail: z
-      .string()
-      .trim()
-      .max(160, 'Keep the email under 160 characters')
-      .refine(
-        (value) => value === '' || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value),
-        'Enter a valid email address, or leave it blank',
-      ),
+    /*
+     * No contact fields since 8 Dec: a customer can have several contacts, and
+     * the Contacts tab (`ContactDraftSchema`) is the one place they are edited.
+     * An older client that still sends `accountsContactName` has it ignored.
+     */
     /**
      * Where diversion certificates go — often a different team from accounts.
      *

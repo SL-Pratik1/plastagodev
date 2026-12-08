@@ -21,7 +21,7 @@ import mongoose from 'mongoose';
 import { UNKNOWN_ZONE_LABEL, zoneLabels } from '../settings/zone-lookup.js';
 import { startOfToday } from '../../lib/business-day.js';
 import { fromDecimal128 } from '../../lib/money.js';
-import { AccountModel, ContactModel } from '../accounts/account.model.js';
+import { AccountModel, ContactModel, RECEIVES_INVOICES_FILTER } from '../accounts/account.model.js';
 import { InvoiceLineModel, InvoiceModel } from '../invoices/invoice.model.js';
 import { toJobPhotoViews } from '../jobs/job-photo.view.js';
 import {
@@ -1043,9 +1043,10 @@ export const queueRepository = {
     for (const contact of contacts) {
       const key = contact.accountId.toHexString();
       const existing = contactByAccount.get(key);
-      // The 'accounts' contact is the one who issues purchase orders. Falling
-      // back to whoever we saw first beats showing nobody to ring.
-      if (!existing || contact.role === 'accounts') {
+      // Whoever gets their invoices is the one who issues purchase orders
+      // (ticked "Invoices" since 8 Dec). Falling back to whoever we saw first
+      // beats showing nobody to ring.
+      if (!existing || receivesInvoices(contact)) {
         contactByAccount.set(key, { name: contact.name, email: contact.email ?? null });
       }
     }
@@ -1135,7 +1136,8 @@ export const queueRepository = {
         accountId: { $in: [...new Set(rows.map((row) => row.accountId.toHexString()))].map(
           (id) => new mongoose.Types.ObjectId(id),
         ) },
-        role: 'accounts',
+        // Who their invoices go to (8 Dec ticks) — the people who raise the PO.
+        ...RECEIVES_INVOICES_FILTER,
         email: { $nin: [null, ''] },
         notifyByEmail: true,
       }).lean(),
@@ -1497,3 +1499,8 @@ function escapeRegex(value: string): string {
 }
 
 export { AccountModel };
+
+/** A raw contact row receives invoices — see `RECEIVES_INVOICES_FILTER`. */
+function receivesInvoices(contact: { receivesInvoices?: boolean | null; role?: string }): boolean {
+  return contact.receivesInvoices ?? contact.role === 'accounts';
+}

@@ -16,6 +16,7 @@ import type {
   XeroLinkState,
   Zone,
 } from '@plastago/shared';
+import { normaliseMobile } from '@plastago/shared';
 import { zoneLabelFor } from '../settings/zone-lookup.js';
 import mongoose from 'mongoose';
 import { withTransaction } from '../../lib/transaction.js';
@@ -104,13 +105,23 @@ export interface CreateAccountInput {
   termsRequired: boolean;
 }
 
+/** A contact as the service hands it over: blanks already turned into null. */
+export interface ContactWrite {
+  name: string;
+  /** Lowercased. */
+  email: string | null;
+  /** Normalised to `0412345678`. */
+  mobile: string | null;
+  receivesInvoices: boolean;
+  receivesPickupEmails: boolean;
+}
+
 /**
  * What the office may correct afterwards.
  *
- * Mirrors `AccountUpdate` in the contract, plus the resolved contact. Held as
- * its own type rather than reusing `CreateAccountInput` because the two are
- * genuinely different sets: a create settles the commercial terms, an edit
- * deliberately cannot touch them.
+ * Mirrors `AccountUpdate` in the contract. Held as its own type rather than
+ * reusing `CreateAccountInput` because the two are genuinely different sets: a
+ * create settles the commercial terms, an edit deliberately cannot touch them.
  */
 export interface UpdateAccountInput {
   name: string;
@@ -127,7 +138,6 @@ export interface UpdateAccountInput {
   /** Left out keeps what is stored. */
   certificateType?: CertificateType | undefined;
   notes: string;
-  contact: { name: string; email: string | null } | null;
 }
 
 /** Shape of a `.lean()` account document. */
@@ -169,13 +179,16 @@ interface RawAccount {
   createdAt: Date;
 }
 
-interface RawContact {
+export interface RawContact {
   _id: mongoose.Types.ObjectId;
   accountId: mongoose.Types.ObjectId;
   name: string;
   role: ContactRole;
   email: string | null;
   mobile: string | null;
+  /** Absent on a row stored before 8 Dec — see `toContact`. */
+  receivesInvoices?: boolean;
+  receivesPickupEmails?: boolean;
   notifyBySms: boolean;
   notifyByEmail: boolean;
 }
@@ -290,7 +303,7 @@ export const accountRepository = {
 
     const office = scope.accountId === null;
     const [contacts, terms, xeroLinks, stats] = await Promise.all([
-      ContactModel.find({ accountId: account._id }).sort({ role: 1, name: 1 }).lean<RawContact[]>(),
+      ContactModel.find({ accountId: account._id }).sort({ name: 1, _id: 1 }).lean<RawContact[]>(),
       termsOf(account),
       office ? xeroRepository.linkStatesFor([id]) : Promise.resolve(null),
       // The customer page's "Open jobs" card reads this too.
@@ -473,6 +486,10 @@ export const accountRepository = {
                 role: 'accounts',
                 email: input.contact.email,
                 mobile: null,
+                // The person their invoices go to (8 Dec ticks). Pickup emails
+                // are for the site, so that tick starts off.
+                receivesInvoices: input.contact.email !== null,
+                receivesPickupEmails: false,
                 // Only opt them into email if there is an address to send to.
                 notifyBySms: false,
                 notifyByEmail: input.contact.email !== null,
@@ -516,14 +533,9 @@ export const accountRepository = {
   /**
    * Correct an existing account's details.
    *
-   * ── Two collections again, so a transaction again ─────────────────────────
-   * The accounts contact is its own document, and an edit that renamed the
-   * company but left the contact behind — or the reverse — is a half-applied
-   * save the office has no way to see. Same reasoning as `create` (§6A.3 #3).
-   *
-   * ⚠️ The contact is UPSERTED by role, not inserted. An account created with
-   * both contact fields blank has no accounts contact at all, and the whole
-   * point of this endpoint is that such an account can be completed later.
+   * One collection since 8 Dec: the accounts contact left this form for the
+   * Contacts tab (`addContact` / `updateContact` / `removeContact`), because a
+   * customer can now have several and "the" accounts contact no longer exists.
    *
    * ⚠️ `detailsCompletedAt` is deliberately NOT touched. That date means "the
    * customer confirmed this", and the office typing an address is not the
@@ -535,62 +547,127 @@ export const accountRepository = {
   async update(id: string, input: UpdateAccountInput): Promise<boolean> {
     if (!mongoose.isValidObjectId(id)) return false;
 
-    const accountId = new mongoose.Types.ObjectId(id);
-
-    return withTransaction(
-      async (session) => {
-        const options = session ? { session } : {};
-
-        const result = await AccountModel.updateOne(
-          { _id: accountId },
-          {
-            $set: {
-              name: input.name,
-              tradingName: input.tradingName,
-              abn: input.abn,
-              addressLine: input.addressLine,
-              suburb: input.suburb,
-              postcode: input.postcode,
-              certificateEmails: input.certificateEmails,
-              ...(input.receivesCertificates === undefined
-                ? {}
-                : { receivesCertificates: input.receivesCertificates }),
-              ...(input.certificateDelivery === undefined
-                ? {}
-                : { certificateDelivery: input.certificateDelivery }),
-              ...(input.certificateType === undefined
-                ? {}
-                : { certificateType: input.certificateType }),
-              notes: input.notes,
-            },
-          },
-          options,
-        );
-
-        // Checked BEFORE the contact write: an upsert against a missing account
-        // would otherwise mint a contact orphaned from nothing.
-        if (result.matchedCount === 0) return false;
-
-        if (input.contact) {
-          await ContactModel.updateOne(
-            { accountId, role: 'accounts' },
-            {
-              $set: {
-                name: input.contact.name,
-                email: input.contact.email,
-                // Only opt them into email if there is an address to send to.
-                notifyByEmail: input.contact.email !== null,
-              },
-              $setOnInsert: { accountId, role: 'accounts', mobile: null, notifyBySms: false },
-            },
-            { ...options, upsert: true },
-          );
-        }
-
-        return true;
+    const result = await AccountModel.updateOne(
+      { _id: new mongoose.Types.ObjectId(id) },
+      {
+        $set: {
+          name: input.name,
+          tradingName: input.tradingName,
+          abn: input.abn,
+          addressLine: input.addressLine,
+          suburb: input.suburb,
+          postcode: input.postcode,
+          certificateEmails: input.certificateEmails,
+          ...(input.receivesCertificates === undefined
+            ? {}
+            : { receivesCertificates: input.receivesCertificates }),
+          ...(input.certificateDelivery === undefined
+            ? {}
+            : { certificateDelivery: input.certificateDelivery }),
+          ...(input.certificateType === undefined ? {} : { certificateType: input.certificateType }),
+          notes: input.notes,
+        },
       },
-      { label: 'accounts.update' },
     );
+
+    return result.matchedCount === 1;
+  },
+
+  /* ── Contacts (8 Dec — several per customer, edited on the Contacts tab) ── */
+
+  /** One customer's contacts, as everything that routes an email reads them. */
+  async contactsOf(accountId: string): Promise<Contact[]> {
+    if (!mongoose.isValidObjectId(accountId)) return [];
+    const rows = await ContactModel.find({ accountId: new mongoose.Types.ObjectId(accountId) })
+      .sort({ name: 1, _id: 1 })
+      .lean<RawContact[]>();
+    return rows.map(toContact);
+  },
+
+  /** True when the account exists — so a contact is never added to nothing. */
+  async exists(accountId: string): Promise<boolean> {
+    if (!mongoose.isValidObjectId(accountId)) return false;
+    return (await AccountModel.exists({ _id: new mongoose.Types.ObjectId(accountId) })) !== null;
+  },
+
+  /**
+   * A new contact. The channels start ON for whichever address was given, the
+   * same rule account creation uses — an address typed in is one to use.
+   */
+  async addContact(accountId: string, input: ContactWrite): Promise<Contact> {
+    const [row] = await ContactModel.create([
+      {
+        accountId: new mongoose.Types.ObjectId(accountId),
+        name: input.name,
+        // Kept for older readers only; the ticks are what route (see `toContact`).
+        role: input.receivesInvoices ? 'accounts' : 'site',
+        email: input.email,
+        mobile: input.mobile,
+        receivesInvoices: input.receivesInvoices,
+        receivesPickupEmails: input.receivesPickupEmails,
+        notifyByEmail: input.email !== null,
+        notifyBySms: input.mobile !== null,
+      },
+    ]);
+    if (!row) throw new Error('Contact insert returned no document');
+    return toContact(row.toObject<RawContact>());
+  },
+
+  /**
+   * Change one contact. Null when it is not THIS account's contact.
+   *
+   * ⚠️ A channel switch moves only when its ADDRESS changes. The customer may
+   * have switched email off in the portal; the office fixing a typo in the
+   * mobile must not quietly switch it back on. A new or changed address is
+   * one to use, so its switch turns on; a removed one turns off.
+   */
+  async updateContact(
+    accountId: string,
+    contactId: string,
+    input: ContactWrite,
+  ): Promise<Contact | null> {
+    if (!mongoose.isValidObjectId(accountId) || !mongoose.isValidObjectId(contactId)) return null;
+
+    const filter = {
+      _id: new mongoose.Types.ObjectId(contactId),
+      // The account is in the FILTER: another customer's contact id matches nothing.
+      accountId: new mongoose.Types.ObjectId(accountId),
+    };
+    const before = await ContactModel.findOne(filter).lean<RawContact>();
+    if (!before) return null;
+
+    const emailChanged = (before.email ?? null) !== input.email;
+    const mobileChanged =
+      (before.mobile ? normaliseMobile(before.mobile) : null) !==
+      (input.mobile ? normaliseMobile(input.mobile) : null);
+
+    const after = await ContactModel.findOneAndUpdate(
+      filter,
+      {
+        $set: {
+          name: input.name,
+          email: input.email,
+          mobile: input.mobile,
+          receivesInvoices: input.receivesInvoices,
+          receivesPickupEmails: input.receivesPickupEmails,
+          ...(emailChanged ? { notifyByEmail: input.email !== null } : {}),
+          ...(mobileChanged ? { notifyBySms: input.mobile !== null } : {}),
+        },
+      },
+      { new: true },
+    ).lean<RawContact>();
+
+    return after ? toContact(after) : null;
+  },
+
+  /** Remove one contact. False when it is not THIS account's contact. */
+  async removeContact(accountId: string, contactId: string): Promise<boolean> {
+    if (!mongoose.isValidObjectId(accountId) || !mongoose.isValidObjectId(contactId)) return false;
+    const result = await ContactModel.deleteOne({
+      _id: new mongoose.Types.ObjectId(contactId),
+      accountId: new mongoose.Types.ObjectId(accountId),
+    });
+    return result.deletedCount === 1;
   },
 
   /** The commercial terms — a targeted `$set`, like the switches below. */
@@ -840,13 +917,21 @@ function toListItem(
   };
 }
 
-function toContact(contact: RawContact): Contact {
+/**
+ * A stored contact, as the API and every email route read it.
+ *
+ * ⚠️ A row from before 8 Dec has no ticks: it reads them from the role it was
+ * stored as — "accounts" gets invoices, "site" gets pickup emails — which is
+ * exactly who received them before the ticks existed.
+ */
+export function toContact(contact: RawContact): Contact {
   return {
     id: contact._id.toHexString(),
     name: contact.name,
-    role: contact.role,
     email: contact.email,
     mobile: contact.mobile,
+    receivesInvoices: contact.receivesInvoices ?? contact.role === 'accounts',
+    receivesPickupEmails: contact.receivesPickupEmails ?? contact.role === 'site',
     notifyBySms: contact.notifyBySms,
     notifyByEmail: contact.notifyByEmail,
   };

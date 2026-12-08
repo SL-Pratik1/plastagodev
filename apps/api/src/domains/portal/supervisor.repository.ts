@@ -8,6 +8,7 @@ import {
 import mongoose from 'mongoose';
 import { zoneLabelFor } from '../settings/zone-lookup.js';
 import { AccountModel, ContactModel } from '../accounts/account.model.js';
+import { toContact, type RawContact } from '../accounts/account.repository.js';
 import { UserModel } from '../auth/auth.model.js';
 
 /**
@@ -270,7 +271,9 @@ export const portalAccountRepository = {
     const row = await AccountModel.findById(accountId).lean<RawAccount>();
     if (!row) return null;
 
-    const contacts = await ContactModel.find({ accountId: row._id }).sort({ name: 1 }).lean();
+    const contacts = await ContactModel.find({ accountId: row._id })
+      .sort({ name: 1, _id: 1 })
+      .lean<RawContact[]>();
 
     return {
       accountId: row._id.toHexString(),
@@ -292,15 +295,9 @@ export const portalAccountRepository = {
        * so the one zone they are entitled to see arrives already resolved.
        */
       primaryZoneLabel: await zoneLabelFor(row.primaryZoneId),
-      contacts: contacts.map((contact) => ({
-        id: contact._id.toHexString(),
-        name: contact.name,
-        role: contact.role,
-        email: contact.email ?? null,
-        mobile: contact.mobile ?? null,
-        notifyBySms: contact.notifyBySms,
-        notifyByEmail: contact.notifyByEmail,
-      })),
+      // The office's read, so the portal and the office can never disagree
+      // about who gets what — older rows' ticks included.
+      contacts: contacts.map((contact) => toContact(contact)),
       preferredPickupWindow: row.preferredPickupWindow,
       approveNewSupervisors: row.approveNewSupervisors ?? false,
     };
@@ -393,23 +390,47 @@ export const portalAccountRepository = {
     return result.matchedCount === 1;
   },
 
-  /** Ensures the accounts contact the onboarding form supplies exists. */
+  /**
+   * Ensures the accounts contact the onboarding form supplies exists.
+   *
+   * Since 8 Dec a customer can have several contacts, so "the accounts
+   * contact" is the first one ticked Invoices — the same one the form opened
+   * on (`onboardingInvite`). With none, a contact already holding that email
+   * is ticked rather than duplicated; otherwise a new one is added.
+   */
   async upsertAccountsContact(input: {
     accountId: string;
     name: string;
     email: string;
   }): Promise<void> {
-    await ContactModel.updateOne(
-      { accountId: new mongoose.Types.ObjectId(input.accountId), role: 'accounts' },
-      {
-        $set: { name: input.name, email: input.email.toLowerCase(), notifyByEmail: true },
-        $setOnInsert: {
-          accountId: new mongoose.Types.ObjectId(input.accountId),
-          role: 'accounts',
-          notifyBySms: false,
-        },
-      },
-      { upsert: true },
-    );
+    const accountId = new mongoose.Types.ObjectId(input.accountId);
+    const email = input.email.toLowerCase();
+
+    const rows = await ContactModel.find({ accountId })
+      .sort({ name: 1, _id: 1 })
+      .lean<RawContact[]>();
+    const target =
+      rows.find((row) => toContact(row).receivesInvoices) ??
+      rows.find((row) => row.email?.toLowerCase() === email);
+
+    if (target) {
+      await ContactModel.updateOne(
+        { _id: target._id, accountId },
+        { $set: { name: input.name, email, notifyByEmail: true, receivesInvoices: true } },
+      );
+      return;
+    }
+
+    await ContactModel.create({
+      accountId,
+      name: input.name,
+      role: 'accounts',
+      email,
+      mobile: null,
+      receivesInvoices: true,
+      receivesPickupEmails: false,
+      notifyByEmail: true,
+      notifyBySms: false,
+    });
   },
 };

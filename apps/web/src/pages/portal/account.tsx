@@ -49,11 +49,17 @@ import { formatMobile } from '@/lib/format';
  * manager who needs the diversion data get nothing. This grid is where that gets
  * fixed, by the person who actually knows who is who.
  */
-const CONTACT_ROLE_LABELS = {
-  site: 'Site contact',
-  accounts: 'Accounts payable',
-  sustainability: 'Sustainability / ESG',
-} as const;
+/**
+ * What a contact receives, as the office ticked it (8 Dec). Shown, not edited
+ * here: the office decides who is on the list; the customer sets HOW each
+ * person is reached with the switches beside it.
+ */
+function contactRoleLabel(contact: { receivesInvoices: boolean; receivesPickupEmails: boolean }) {
+  if (contact.receivesInvoices && contact.receivesPickupEmails) return 'Invoices and pickup emails';
+  if (contact.receivesInvoices) return 'Invoices';
+  if (contact.receivesPickupEmails) return 'Pickup emails';
+  return 'Contact';
+}
 
 export function PortalAccountPage() {
   const { data: account, error, isPending, refetch } = usePortalAccount();
@@ -238,8 +244,9 @@ function AccountSettings({ account }: { account: PortalAccount }) {
             <CardHeader>
               <CardTitle className="text-base">Who we contact</CardTitle>
               <p className="text-xs text-muted-foreground">
-                Different people need different messages. Invoices go to accounts, diversion data to
-                sustainability, pickup updates to site.
+                Invoices go to the people marked Invoices. Pickup updates go to the site contact on
+                each job, with a copy to the people marked Pickup emails. Call the office to change
+                who is on this list.
               </p>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -263,7 +270,7 @@ function AccountSettings({ account }: { account: PortalAccount }) {
                         <div className="min-w-0">
                           <p className="text-sm font-medium">{contact.name}</p>
                           <p className="text-xs text-muted-foreground">
-                            {CONTACT_ROLE_LABELS[contact.role]}
+                            {contactRoleLabel(contact)}
                           </p>
                           <div className="mt-1 space-y-0.5">
                             {contact.email !== null && (

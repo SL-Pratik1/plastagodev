@@ -43,7 +43,15 @@ vi.mock('../src/domains/accounts/account.repository.js', () => ({
           : {
               id: 'acc1',
               captureMode,
-              contacts: [{ role: 'site', email: 'site@allcastle.com.au', mobile: null }],
+              contacts: [
+                {
+                  role: 'site',
+                  receivesInvoices: false,
+                  receivesPickupEmails: true,
+                  email: 'site@allcastle.com.au',
+                  mobile: null,
+                },
+              ],
             },
       ),
   },

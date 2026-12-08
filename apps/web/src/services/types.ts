@@ -1,6 +1,9 @@
 import type { DriverRunService } from './driver-run.types.js';
 import type {
   Account,
+  Contact,
+  ContactDraft,
+  JobSiteContactUpdate,
   Brand,
   BrandWrite,
   PublicJobPhotos,
@@ -415,6 +418,14 @@ export interface CustomerService {
    */
   setInductionRequired: (accountId: string, required: boolean) => Promise<Account>;
   /**
+   * The customer's contacts (Matt, 7 Dec: "invoices to accounts contacts,
+   * pickup emails to site contacts, with editable recipients"). Each answers
+   * with the customer's whole list, as the Contacts tab shows it.
+   */
+  addContact: (accountId: string, draft: ContactDraft) => Promise<Contact[]>;
+  updateContact: (accountId: string, contactId: string, draft: ContactDraft) => Promise<Contact[]>;
+  removeContact: (accountId: string, contactId: string) => Promise<Contact[]>;
+  /**
    * M7.5 — which invoice template this account's invoices are drawn with.
    *
    * `null` means follow the brand, and it is the right answer for almost every
@@ -502,6 +513,8 @@ export interface JobService {
    * Re-prices the job; refused once it is on an invoice.
    */
   setQuantity: (id: string, itemQuantity: number) => Promise<JobAreaResult>;
+  /** "Edit site contact" (Matt, 7 Dec) — who the pickup emails go to from now on. */
+  setSiteContact: (id: string, contact: JobSiteContactUpdate) => Promise<void>;
   /**
    * M2.11 / M8.6 · W50, W102 — post to one of the job's three threads.
    *

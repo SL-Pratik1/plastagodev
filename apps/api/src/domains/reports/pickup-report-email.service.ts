@@ -192,7 +192,7 @@ export const pickupReportEmailService = {
                   status: 'skipped',
                   recipients: [],
                   pickups: 0,
-                  note: 'Nobody to send it to — no address typed and no Accounts contact email',
+                  note: 'Nobody to send it to — no address typed and nobody ticked Invoices',
                 }
               : await deliver(account, month, setting.freightItemIds, recipients);
         }
@@ -346,7 +346,7 @@ async function view(account: Account): Promise<PickupReportEmail> {
 }
 
 const NOBODY_MESSAGE =
-  'Add an email address here, or an Accounts contact email on the customer (Edit details)';
+  'Add an email address here, or tick Invoices on a contact with an email (Contacts tab)';
 
 /** The typed addresses, or the Accounts contact's when there are none. */
 function recipientsFor(emails: readonly string[], account: Pick<Account, 'contacts'>): string[] {
@@ -355,7 +355,8 @@ function recipientsFor(emails: readonly string[], account: Pick<Account, 'contac
 
 function accountsContactEmails(account: Pick<Account, 'contacts'>): string[] {
   const found = account.contacts
-    .filter((contact) => contact.role === 'accounts' && contact.email)
+    // The contacts ticked "Invoices" (8 Dec) — before the ticks, the accounts contact.
+    .filter((contact) => contact.receivesInvoices && contact.email)
     .map((contact) => (contact.email ?? '').toLowerCase());
   return [...new Set(found)];
 }

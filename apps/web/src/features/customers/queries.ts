@@ -3,6 +3,7 @@ import type {
   AccountDraft,
   AccountType,
   AccountUpdate,
+  ContactDraft,
 } from '@plastago/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { queryKeys } from '@/lib/query-keys';
@@ -212,4 +213,34 @@ export function useCustomerInvoices(id: string | undefined, query: ListQuery, en
     enabled: Boolean(id) && enabled,
     placeholderData: (previous) => previous,
   });
+}
+
+/**
+ * The customer's contacts (Matt, 7 Dec: "editable recipients"). Each answer is
+ * the whole list, but the account query is refetched rather than patched: the
+ * Contacts tab badge, the invoice page's "nobody ticked" note and the monthly
+ * report card all read the account.
+ */
+export function useContactMutations(accountId: string) {
+  const { customers } = useServices();
+  const queryClient = useQueryClient();
+  const onSuccess = () => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.customers.all });
+  };
+
+  return {
+    add: useMutation({
+      mutationFn: (draft: ContactDraft) => customers.addContact(accountId, draft),
+      onSuccess,
+    }),
+    update: useMutation({
+      mutationFn: ({ contactId, draft }: { contactId: string; draft: ContactDraft }) =>
+        customers.updateContact(accountId, contactId, draft),
+      onSuccess,
+    }),
+    remove: useMutation({
+      mutationFn: (contactId: string) => customers.removeContact(accountId, contactId),
+      onSuccess,
+    }),
+  };
 }

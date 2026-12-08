@@ -13,6 +13,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 interface SendRequest {
   event: string;
+  subjectKey: string;
+  sms?: unknown;
   recipient: {
     email: string | null;
     mobile: string | null;
@@ -23,7 +25,10 @@ interface SendRequest {
 
 let sent: SendRequest[] = [];
 let contacts: Array<{
+  id?: string;
   role: string;
+  receivesInvoices: boolean;
+  receivesPickupEmails: boolean;
   email: string | null;
   mobile: string | null;
   notifyByEmail?: boolean;
@@ -91,8 +96,8 @@ beforeEach(() => {
   audiences = [];
   accountReadFails = false;
   contacts = [
-    { role: 'accounts', email: 'accounts@allcastle.com.au', mobile: null },
-    { role: 'site', email: 'site@allcastle.com.au', mobile: '0430942011' },
+    { id: 'c-acc', role: 'accounts', receivesInvoices: true, receivesPickupEmails: false, email: 'accounts@allcastle.com.au', mobile: null },
+    { id: 'c-site', role: 'site', receivesInvoices: false, receivesPickupEmails: true, email: 'site@allcastle.com.au', mobile: '0430942011' },
   ];
 });
 
@@ -120,12 +125,17 @@ describe('who a pickup notice reaches', () => {
     expect(sent[0]?.recipient.email).not.toBe('accounts@allcastle.com.au');
   });
 
-  it('falls back to any reachable contact when there is no site one', async () => {
-    contacts = [{ role: 'accounts', email: 'accounts@allcastle.com.au', mobile: null }];
+  /*
+   * Matt, 7 Dec: the wrong place stops him using the system. This used to fall
+   * back to ANY contact, so the accounts person got the pickup emails.
+   */
+  it('never falls back to a contact ticked only for invoices', async () => {
+    contacts = [{ role: 'accounts', receivesInvoices: true, receivesPickupEmails: false, email: 'accounts@allcastle.com.au', mobile: null }];
 
     await jobNotices.booked(job());
 
-    expect(sent[0]?.recipient.email).toBe('accounts@allcastle.com.au');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.recipient).toEqual({ email: null, mobile: null });
   });
 
   /* Nothing reachable is still a real answer — it must not throw. */
@@ -148,7 +158,9 @@ describe("a contact's notification switches", () => {
   it('carries them with the fallback contact, so "off" is honoured', async () => {
     contacts = [
       {
-        role: 'accounts',
+        role: 'site',
+        receivesInvoices: false,
+        receivesPickupEmails: true,
         email: 'accounts@allcastle.com.au',
         mobile: null,
         notifyByEmail: false,
@@ -167,18 +179,20 @@ describe("a contact's notification switches", () => {
 
   it('passes over a contact who switched everything off for one who did not', async () => {
     contacts = [
-      { role: 'site', email: 'quiet@allcastle.com.au', mobile: null, notifyByEmail: false, notifyBySms: false },
-      { role: 'accounts', email: 'accounts@allcastle.com.au', mobile: null, notifyByEmail: true, notifyBySms: false },
+      { id: 'c-quiet', role: 'site', receivesInvoices: false, receivesPickupEmails: true, email: 'quiet@allcastle.com.au', mobile: null, notifyByEmail: false, notifyBySms: false },
+      { id: 'c-pm', role: 'site', receivesInvoices: false, receivesPickupEmails: true, email: 'pm@allcastle.com.au', mobile: null, notifyByEmail: true, notifyBySms: false },
     ];
 
     await jobNotices.booked(job());
 
-    expect(sent[0]?.recipient.email).toBe('accounts@allcastle.com.au');
+    expect(sent[0]?.recipient.email).toBe('pm@allcastle.com.au');
+    // And the one who switched email off gets no copy either.
+    expect(sent).toHaveLength(1);
   });
 
   it("applies a contact's email switch when the job names the same address", async () => {
     contacts = [
-      { role: 'accounts', email: 'Boss@ThisSite.com.au', mobile: null, notifyByEmail: false, notifyBySms: false },
+      { role: 'accounts', receivesInvoices: true, receivesPickupEmails: false, email: 'Boss@ThisSite.com.au', mobile: null, notifyByEmail: false, notifyBySms: false },
     ];
 
     await jobNotices.booked(job({ siteContactEmail: 'boss@thissite.com.au' }));
@@ -192,7 +206,7 @@ describe("a contact's notification switches", () => {
    */
   it('does not let an SMS switch silence a mobile the contact never gave', async () => {
     contacts = [
-      { role: 'accounts', email: 'accounts@allcastle.com.au', mobile: null, notifyByEmail: true, notifyBySms: false },
+      { role: 'accounts', receivesInvoices: true, receivesPickupEmails: false, email: 'accounts@allcastle.com.au', mobile: null, notifyByEmail: true, notifyBySms: false },
     ];
 
     await jobNotices.booked(
@@ -213,7 +227,7 @@ describe("a contact's notification switches", () => {
 
   it('matches a mobile however it was typed', async () => {
     contacts = [
-      { role: 'site', email: null, mobile: '0430942011', notifyByEmail: false, notifyBySms: false },
+      { role: 'site', receivesInvoices: false, receivesPickupEmails: true, email: null, mobile: '0430942011', notifyByEmail: false, notifyBySms: false },
     ];
 
     await jobNotices.booked(job({ siteContactMobile: '+61 430 942 011' }));
@@ -230,6 +244,57 @@ describe("a contact's notification switches", () => {
  * them. They now go to the pickup's audience: its administrators and the
  * supervisor who booked it.
  */
+describe('copies to contacts ticked "Pickup emails" (Matt, 7 Dec)', () => {
+  it('sends the site contact its email, then an email copy to each ticked contact', async () => {
+    await jobNotices.booked(job({ siteContactEmail: 'boss@thissite.com.au' }));
+
+    expect(sent.map((request) => [request.subjectKey, request.recipient.email])).toEqual([
+      ['job-booked:job1', 'boss@thissite.com.au'],
+      ['job-booked:job1:copy:c-site', 'site@allcastle.com.au'],
+    ]);
+    // A copy is an email only — never a second text to someone's phone.
+    expect(sent[1]?.recipient.mobile).toBeNull();
+    expect(sent[1]?.sms).toBeUndefined();
+  });
+
+  it('sends nobody two copies: the site contact on the job is not copied again', async () => {
+    await jobNotices.booked(job({ siteContactEmail: 'SITE@allcastle.com.au' }));
+
+    expect(sent).toHaveLength(1);
+  });
+
+  it('copies every pickup email, not just the booking', async () => {
+    await jobNotices.booked(job({ siteContactEmail: 'boss@thissite.com.au' }));
+    const keys = sent.map((request) => request.subjectKey);
+
+    expect(keys).toContain('job-booked:job1:copy:c-site');
+    expect(keys).not.toContain('job-booked:job1:copy:c-acc');
+  });
+
+  it('does not copy "Ready for tomorrow?" — that question is for the site', async () => {
+    await jobNotices.readinessReminder({
+      ...job({ siteContactEmail: 'boss@thissite.com.au' }),
+      runDate: '2026-09-24',
+    });
+
+    expect(sent.map((request) => request.recipient.email)).toEqual(['boss@thissite.com.au']);
+  });
+
+  it('with no site contact on the job, the first ticked contact takes its place and the rest are copied', async () => {
+    contacts = [
+      ...contacts,
+      { id: 'c-pm', role: 'site', receivesInvoices: false, receivesPickupEmails: true, email: 'pm@allcastle.com.au', mobile: null },
+    ];
+
+    await jobNotices.booked(job());
+
+    expect(sent.map((request) => [request.subjectKey, request.recipient.email])).toEqual([
+      ['job-booked:job1', 'site@allcastle.com.au'],
+      ['job-booked:job1:copy:c-pm', 'pm@allcastle.com.au'],
+    ]);
+  });
+});
+
 describe('who sees a pickup notice in the portal', () => {
   it('names the supervisor who booked it on "Pickup booked"', async () => {
     await jobNotices.booked(job({ bookedByUserId: 'usr0000000000000000000s1' }));

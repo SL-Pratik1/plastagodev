@@ -18,6 +18,7 @@ import {
   type JobCommentDraft,
   type JobDraft,
   type JobListItem,
+  type JobSiteContactUpdate,
   type JobStatus,
   type LocationSource,
   type Money,
@@ -95,6 +96,7 @@ import {
   pricingInputsFor,
   replaceQuote,
   type JobScope,
+  type JobSiteContact,
   type ListJobsQuery,
 } from './job.repository.js';
 import {
@@ -1629,6 +1631,52 @@ export const jobService = {
     await jobNotices.moved(id);
 
     log.info({ jobId: id, jobNumber: job.jobNumber, readyDate, targetDate }, 'job rescheduled');
+  },
+
+  /**
+   * "Edit site contact" on the office job page (Matt, 7 Dec: editable
+   * recipients). The supervisor changes after booking; every pickup email from
+   * now on goes to the new person. Nothing already sent is sent again.
+   *
+   * The office only, allocators included — it moves no money. Refused on a
+   * cancelled job, which nobody is emailed about any more. A finished job is
+   * allowed: a contamination charge can still be emailed after completion.
+   */
+  async setSiteContact(id: string, input: JobSiteContactUpdate, caller: Caller): Promise<void> {
+    if (!caller.roles.some((role) => OFFICE_ROLES.has(role))) {
+      throw AppError.forbidden('Only the office can change a job’s site contact');
+    }
+
+    const job = await jobRepository.findSummary(id, scopeFor(caller));
+    if (!job) throw AppError.notFound('No such job');
+
+    if (job.status === 'cancelled') {
+      throw AppError.conflict('That job is cancelled, so nobody is emailed about it any more');
+    }
+
+    const next: JobSiteContact = {
+      siteContactName: input.siteContactName.trim() || null,
+      siteContactMobile: input.siteContactMobile.trim() || null,
+      siteContactEmail: input.siteContactEmail.trim() || null,
+    };
+
+    const previous = await jobRepository.setSiteContact(id, next);
+    if (!previous) throw AppError.notFound('No such job');
+
+    const describe = (contact: JobSiteContact) =>
+      [contact.siteContactName, contact.siteContactMobile, contact.siteContactEmail]
+        .filter(Boolean)
+        .join(' · ') || 'none';
+
+    await jobRepository.appendEvent({
+      jobId: id,
+      label: 'Site contact changed',
+      actor: caller.name,
+      status: null,
+      detail: `${describe(previous)} → ${describe(next)}`,
+    });
+
+    log.info({ jobId: id, jobNumber: job.jobNumber, by: caller.name }, 'job site contact changed');
   },
 
   /**
