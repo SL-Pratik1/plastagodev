@@ -595,6 +595,57 @@ function saveOpenRuns(ids: ReadonlySet<string>): void {
   }
 }
 
+/**
+ * Opens a run's weighbridge docket photo in a new tab.
+ *
+ * Shown on the run card AND the run sheet: a run leaves the Runs tab once
+ * every stop is finished, which is usually before the driver tips off, so the
+ * sheet is the only place the office can reach most dockets.
+ *
+ * The link is signed at the click — the one the board or sheet carries may
+ * have expired while the screen sat open. Not printed with the run sheet.
+ */
+function ViewDocketButton({ runId }: { runId: string }) {
+  const toast = useToast();
+  const openTab = useDocumentTab();
+  const freshDocketUrl = useFreshDocketUrl();
+  const [opening, setOpening] = useState(false);
+
+  const viewDocket = async () => {
+    // Reserved before the await — see `useDocumentTab`.
+    const deliver = openTab();
+    setOpening(true);
+    try {
+      const url = await freshDocketUrl(runId);
+      if (url) {
+        deliver(url);
+      } else {
+        deliver.cancel();
+        toast.error('No docket photo', 'This run’s tip-off no longer has a docket photo.');
+      }
+    } catch (caught) {
+      deliver.cancel();
+      const described = describeError(caught);
+      toast.error('Could not open the docket', described.detail ?? described.title);
+    } finally {
+      setOpening(false);
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={() => void viewDocket()}
+      disabled={opening}
+      className="focus-ring inline-flex items-center gap-1 rounded-md text-sm font-medium text-primary underline-offset-4 hover:underline disabled:opacity-60 print:hidden"
+      title="Opens the weighbridge docket photo in a new tab"
+    >
+      <ExternalLinkIcon aria-hidden className="size-3.5" />
+      View docket
+    </button>
+  );
+}
+
 function RunCard({
   run,
   board,
@@ -618,31 +669,6 @@ function RunCard({
   const optimise = useOptimiseRun();
   const reorder = useReorderRun();
   const [datingOpen, setDatingOpen] = useState(false);
-  const openTab = useDocumentTab();
-  const freshDocketUrl = useFreshDocketUrl();
-  const [openingDocket, setOpeningDocket] = useState(false);
-
-  /** The docket photo, from a link signed at the click — the board's may have expired. */
-  const viewDocket = async () => {
-    // Reserved before the await — see `useDocumentTab`.
-    const deliver = openTab();
-    setOpeningDocket(true);
-    try {
-      const url = await freshDocketUrl(run.id);
-      if (url) {
-        deliver(url);
-      } else {
-        deliver.cancel();
-        toast.error('No docket photo', 'This run’s tip-off no longer has a docket photo.');
-      }
-    } catch (caught) {
-      deliver.cancel();
-      const described = describeError(caught);
-      toast.error('Could not open the docket', described.detail ?? described.title);
-    } finally {
-      setOpeningDocket(false);
-    }
-  };
 
   /*
    * Hand ordering (Matt, 21 Oct): *"the route optimization's great, but also
@@ -968,18 +994,7 @@ function RunCard({
             </Badge>
           )}
           {/* The weighbridge docket photo, when the driver took one. */}
-          {run.tipOff?.docketPhotoUrl && (
-            <button
-              type="button"
-              onClick={() => void viewDocket()}
-              disabled={openingDocket}
-              className="focus-ring inline-flex items-center gap-1 rounded-md text-sm font-medium text-primary underline-offset-4 hover:underline disabled:opacity-60"
-              title="Opens the weighbridge docket photo in a new tab"
-            >
-              <ExternalLinkIcon aria-hidden className="size-3.5" />
-              View docket
-            </button>
-          )}
+          {run.tipOff?.docketPhotoUrl && <ViewDocketButton runId={run.id} />}
         </div>
       </CardHeader>
 
@@ -1534,6 +1549,19 @@ function RunSheetCard({ runSheet }: { runSheet: RunSheet }) {
             <Badge variant="secondary">{runSheet.totalBags} bags</Badge>
           </span>
         </CardTitle>
+        {/*
+          A finished run has left the Runs tab, but its sheet is still here —
+          so this is where the office finds the tip-off and its docket.
+        */}
+        {runSheet.tipOff !== null && (
+          <div className="flex flex-wrap items-center gap-3 text-sm">
+            <Badge variant="success">
+              Tipped off {runSheet.tipOff.netKg.toLocaleString('en-AU')} kg
+              {runSheet.tipOff.vehicleRego !== null && ` · ${runSheet.tipOff.vehicleRego}`}
+            </Badge>
+            {runSheet.tipOff.docketPhotoUrl && <ViewDocketButton runId={runSheet.runId} />}
+          </div>
+        )}
       </CardHeader>
 
       <CardContent>
