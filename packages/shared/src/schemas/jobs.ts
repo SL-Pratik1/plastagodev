@@ -433,11 +433,30 @@ export const JobEventSchema = z
   })
   .meta({ id: 'JobEvent' });
 
+/**
+ * What a photo is evidence OF: the pickup itself, or one of the two exception
+ * reports. The full story, and the one function that decides it, is
+ * `photoPurpose` in `driver.ts`; the list lives here only because `JobPhoto`
+ * below carries it and `driver.ts` already imports from this file.
+ */
+export const PHOTO_PURPOSES = ['job', 'futile', 'contamination'] as const;
+export type PhotoPurpose = (typeof PHOTO_PURPOSES)[number];
+
 export const JobPhotoSchema = z
   .object({
     id: ObjectIdSchema,
     /** Their protocol: front of site · pile before · pile after · site closed · cars on site. */
     caption: NonEmptyStringSchema,
+    /**
+     * Whether the photo is evidence for a contamination or could-not-collect
+     * report, or an ordinary job photo — so the job card can say so on the
+     * tile. The caption cannot: a phone may caption an evidence shot "Site
+     * photo".
+     *
+     * Defaults to `job` when absent, so a screen built against this contract
+     * still parses an API that has not been released with it yet.
+     */
+    purpose: z.enum(PHOTO_PURPOSES).default('job'),
     takenAt: IsoDateTimeSchema,
     takenBy: z.string(),
     latitude: z.number().nullable(),

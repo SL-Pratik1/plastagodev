@@ -303,9 +303,15 @@ interface JobFilter {
   serviceLevel?: ServiceLevel;
   readyDate?: { $gte?: string; $lte?: string };
   targetDate?: { $lt: string };
-  /** An exact job-number search. See the note in `buildFilter`. */
-  jobNumber?: number;
-  $text?: { $search: string };
+  /**
+   * The search box. See the note in `buildFilter`: a job number exactly, or a
+   * text search — each OR part of the customer's PO.
+   */
+  $or?: Array<
+    | { jobNumber: number }
+    | { $text: { $search: string } }
+    | { poNumber: { $regex: string; $options: 'i' } }
+  >;
 }
 
 export const jobRepository = {
@@ -338,7 +344,7 @@ export const jobRepository = {
      * `$text` query is an error — so keying this off `query.q` would make every
      * search-by-job-number fail outright.
      */
-    const relevance = '$text' in filter;
+    const relevance = filter.$or?.some((clause) => '$text' in clause) ?? false;
 
     const sort: Record<string, 1 | -1 | { $meta: 'textScore' }> = sortField
       ? { [sortField]: direction }
@@ -1964,6 +1970,14 @@ function applyScope(filter: JobFilter, scope: JobScope): void {
   }
 }
 
+/** The most of a search term matched against a PO — longer than any real one. */
+const SEARCH_TERM_MAX = 60;
+
+/** A typed term as literal text in a pattern: "PO (2)" finds "PO (2)", not a group. */
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function buildFilter(query: ListJobsQuery, scope: JobScope): JobFilter {
   const filter: JobFilter = {};
 
@@ -1980,14 +1994,34 @@ function buildFilter(query: ListJobsQuery, scope: JobScope): JobFilter {
    * Digits are therefore matched EXACTLY against the number, using its unique
    * index. A `#` prefix is stripped because people type the number the way it
    * is printed.
+   *
+   * ⚠️ And PART of the customer's PO, either way (Matt's Sortd ticket, Dec):
+   * the text index only matches whole words, so "4500123" never found
+   * "PO-4500123", and a number-only PO was never searched at all. The PO is
+   * matched anywhere in it, case-insensitive, with the typed term escaped so
+   * "(" or "." is a character and not a pattern. Mongo only takes `$text`
+   * inside an `$or` when every other branch has an index, which is what
+   * `job_po_number` in `job.model.ts` is for.
    */
   if (query.q) {
     const term = query.q.trim().replace(/^#/, '');
+    // Nothing left after the "#" matches no PO — an empty pattern would match them all.
+    const po =
+      term === ''
+        ? []
+        : [
+            {
+              poNumber: {
+                $regex: escapeRegex(term.slice(0, SEARCH_TERM_MAX)),
+                $options: 'i' as const,
+              },
+            },
+          ];
 
     if (/^\d+$/.test(term)) {
-      filter.jobNumber = Number(term);
+      filter.$or = [{ jobNumber: Number(term) }, ...po];
     } else {
-      filter.$text = { $search: query.q };
+      filter.$or = [{ $text: { $search: query.q } }, ...po];
     }
   }
   if (query.status) filter.status = query.status;

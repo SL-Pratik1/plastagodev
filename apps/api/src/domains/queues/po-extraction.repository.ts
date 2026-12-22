@@ -10,6 +10,7 @@ import type {
 import mongoose from 'mongoose';
 import { fromDecimal128, toDecimal128 } from '../../lib/money.js';
 import { PoExtractionModel, PurchaseOrderModel } from './purchase-order.model.js';
+import { tidySiteAddress } from './site-address.js';
 
 /**
  * Repository layer — the ONLY file in this domain that touches Mongoose
@@ -129,7 +130,9 @@ function toItem(row: RawExtraction): PoExtractionItem {
     amountExGst: row.amountExGst ? fromDecimal128(row.amountExGst) : null,
     extractedAreaM2: row.extractedAreaM2,
     extractedBagAllowance: row.extractedBagAllowance,
-    extractedSiteAddress: row.extractedSiteAddress,
+    // Tidied on read as well, so an order that arrived before the rule did not
+    // prefill the review form with "(#37) Fifth Street".
+    extractedSiteAddress: tidySiteAddress(row.extractedSiteAddress),
     // Absent on rows ingested before these were kept.
     extractedSuburb: row.extractedSuburb ?? null,
     extractedPostcode: row.extractedPostcode ?? null,

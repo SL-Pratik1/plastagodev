@@ -41,6 +41,25 @@ export function useRunSheet(runId: string | null) {
   });
 }
 
+/**
+ * A run's weighbridge docket photo, as a link signed NOW (Matt's Sortd ticket,
+ * Dec). The board's own copy of the link expires a quarter of an hour after
+ * it was signed, and a board left open over lunch would hand out a dead one —
+ * so the run is read again at the moment of the click. Null: no photo.
+ */
+export function useFreshDocketUrl() {
+  const { dispatch } = useServices();
+  const queryClient = useQueryClient();
+  return async (runId: string): Promise<string | null> => {
+    const sheet = await queryClient.fetchQuery({
+      queryKey: queryKeys.dispatch.runSheet(runId),
+      queryFn: () => dispatch.runSheet(runId),
+      staleTime: 0,
+    });
+    return sheet.tipOff?.docketPhotoUrl ?? null;
+  };
+}
+
 export function useMapPins(date: string) {
   const { dispatch } = useServices();
   return useQuery({

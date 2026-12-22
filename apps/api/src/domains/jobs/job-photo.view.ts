@@ -1,4 +1,4 @@
-import type { JobPhoto } from '@plastago/shared';
+import { photoPurpose, type JobPhoto } from '@plastago/shared';
 import { getStorage } from '../../integrations/storage.js';
 import { logger } from '../../lib/logger.js';
 
@@ -32,6 +32,8 @@ const log = logger.child({ module: 'job-photo-view' });
  */
 export interface JobPhotoRow {
   _id: { toHexString: () => string };
+  /** Which shot it is — read with the caption to say what the photo is evidence of. */
+  slot?: string | null;
   caption: string;
   takenAt: Date;
   takenBy?: string | null;
@@ -60,6 +62,7 @@ export async function toJobPhotoViews(rows: readonly JobPhotoRow[]): Promise<Job
       return {
         id: photo._id.toHexString(),
         caption: photo.caption,
+        purpose: photoPurpose(photo),
         takenAt: photo.takenAt.toISOString(),
         takenBy: photo.takenBy ?? '',
         latitude: photo.latitude ?? null,

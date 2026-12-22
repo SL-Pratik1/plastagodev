@@ -485,7 +485,10 @@ export function buildOpenApiDocument(): ReturnType<typeof createDocument> {
             '`contentLength` is declared up front and signed in, so a phone that asks for a ' +
             '4 MB slot cannot then push 2 GB. `slot` matches a `RequiredPhoto.key`, or is ' +
             'null for a free-form extra. For a slot in a `oneOfGroup`, one photo in any slot ' +
-            'of the group covers the group — send the slot the driver actually took.',
+            'of the group covers the group — send the slot the driver actually took.\n\n' +
+            'Evidence for a report goes under `contamination` or `futile`. A photo sent with ' +
+            'a null slot and then listed in the report’s `photoIds` is filed under the ' +
+            'report’s slot when the report arrives; a checklist shot keeps its own slot.',
           security: signedIn,
           requestParams: { path: JobIdPathSchema },
           requestBody: jsonBody(PresignPhotoSchema),

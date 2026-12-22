@@ -747,6 +747,10 @@ export const driverService = {
      * Now the phone's retry completes whatever is missing and duplicates
      * nothing.
      */
+
+    // The photos this report names are its evidence — see `fileEvidencePhotos`.
+    await driverRepository.fileEvidencePhotos(jobId, input.photoIds, 'futile');
+
     await raiseChargeOnce({
       jobId,
       code: FUTILE_CODE,
@@ -871,6 +875,13 @@ export const driverService = {
       );
     }
     const typeLabel = await requireListOption('contaminationTypes', input.type, 'type');
+
+    /*
+     * The photos this report names ARE its evidence, whatever the phone filed
+     * them as — see `fileEvidencePhotos`. Done before the one-report check, so
+     * a replay that finishes a half-saved report still files them.
+     */
+    await driverRepository.fileEvidencePhotos(jobId, input.photoIds, 'contamination');
 
     /*
      * ⚠️ ONE report per job.

@@ -27,6 +27,46 @@ export function distanceKm(a: LatLng, b: LatLng): number {
   return 2 * EARTH_RADIUS_KM * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
+/** The initial bearing from `a` towards `b`, in degrees clockwise from north. */
+export function bearingDeg(a: LatLng, b: LatLng): number {
+  const lat1 = toRadians(a.latitude);
+  const lat2 = toRadians(b.latitude);
+  const dLon = toRadians(b.longitude - a.longitude);
+
+  const y = Math.sin(dLon) * Math.cos(lat2);
+  const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon);
+
+  return (toDegrees(Math.atan2(y, x)) + 360) % 360;
+}
+
+/** The point `km` from `origin` along a great circle leaving it on `bearing` degrees. */
+export function destinationPoint(origin: LatLng, bearing: number, km: number): LatLng {
+  const angular = km / EARTH_RADIUS_KM;
+  const heading = toRadians(bearing);
+  const lat1 = toRadians(origin.latitude);
+  const lon1 = toRadians(origin.longitude);
+
+  const lat2 = Math.asin(
+    Math.sin(lat1) * Math.cos(angular) + Math.cos(lat1) * Math.sin(angular) * Math.cos(heading),
+  );
+  const lon2 =
+    lon1 +
+    Math.atan2(
+      Math.sin(heading) * Math.sin(angular) * Math.cos(lat1),
+      Math.cos(angular) - Math.sin(lat1) * Math.sin(lat2),
+    );
+
+  return {
+    latitude: toDegrees(lat2),
+    // Normalised to -180..180, so a point near the antimeridian stays valid.
+    longitude: ((toDegrees(lon2) + 540) % 360) - 180,
+  };
+}
+
 function toRadians(degrees: number): number {
   return (degrees * Math.PI) / 180;
+}
+
+function toDegrees(radians: number): number {
+  return (radians * 180) / Math.PI;
 }

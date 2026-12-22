@@ -156,7 +156,13 @@ vi.mock('../src/domains/invoices/invoice.repository.js', () => ({
     },
     findById: () => Promise.resolve(fullInvoice),
     xeroCodesForLines: () => Promise.resolve(new Map()),
+    serviceFeeSitesForLines: () => Promise.resolve(new Map()),
   },
+}));
+
+// The invoice-number prefix (Dec) — pinned in xero.service.test.ts.
+vi.mock('../src/domains/brands/brand.repository.js', () => ({
+  brandRepository: { findLetterhead: () => Promise.resolve({ invoicePrefix: 'PGE' }) },
 }));
 
 vi.mock('../src/integrations/xero.js', async () => {
@@ -316,6 +322,7 @@ function montanaInvoice(extra: Record<string, unknown> = {}): void {
   pushable = {
     id: 'inv-1',
     invoiceNumber: 104_300,
+    brandId: 'brand-1',
     accountId: MONTANA,
     status: 'sent',
     poNumber: 'PO-9',

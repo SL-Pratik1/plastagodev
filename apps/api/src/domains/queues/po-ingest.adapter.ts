@@ -5,6 +5,7 @@ import { accountRepository } from '../accounts/account.repository.js';
 import { placeRepository } from '../places/place.repository.js';
 import type { IngestExtractionInput } from './po-extraction.repository.js';
 import { purchaseOrderRepository } from './purchase-order.repository.js';
+import { tidySiteAddress } from './site-address.js';
 import { storeOriginal } from './stored-original.js';
 
 /**
@@ -136,7 +137,8 @@ export async function adaptExtraction(
   const poNumber = readString(data, FIELD_KEYS.poNumber, 60);
   const builderName = readString(data, FIELD_KEYS.builderName, 120);
   const lotNumber = readString(data, FIELD_KEYS.lotNumber, 30);
-  const siteAddress = readString(data, FIELD_KEYS.siteAddress, 200);
+  // "(#37) Fifth Street" as "37 Fifth Street" — see `tidySiteAddress`.
+  const siteAddress = tidySiteAddress(readString(data, FIELD_KEYS.siteAddress, 200));
   const suburbText = readString(data, FIELD_KEYS.suburb, 80);
   const postcodeText = readString(data, FIELD_KEYS.postcode, 10);
   const supervisorName = readString(data, FIELD_KEYS.supervisorName, 80);

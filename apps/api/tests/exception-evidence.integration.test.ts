@@ -441,6 +441,66 @@ describe('the contamination report, against a real database', () => {
     expect(found).toMatchObject({ legacy: true, type: 'timber', extent: 'heavy' });
     expect(found?.reportedAt.toISOString()).toBe('2026-09-23T15:57:43.000Z');
   });
+
+  /*
+   * ⚠️ REGRESSION (Matthew, 16 Dec). The phone filed its contamination shot as
+   * a plain "Site photo" with no slot and named it in the report, and the
+   * approval screen said "No photos attached". Filing the named photo is what
+   * puts it on that screen, labelled.
+   */
+  it('files the photos a report names, so the approval screen shows them', async ({ skip }) => {
+    if (!reachable) skip();
+    const account = await seedAccount('not-required');
+    const jobId = await seedJob({ accountId: account, jobNumber: 61_660, status: 'completed' });
+    const otherJob = await seedJob({ accountId: account, jobNumber: 61_661, status: 'completed' });
+    const charge = await seedCharge({ jobId, code: 'contamination', amount: '90.00' });
+
+    const at = new Date();
+    const [checklist, named, unnamed, elsewhere] = await JobPhotoModel.create([
+      { jobId, slot: 'pile-after', caption: 'Pile after', takenAt: at, uploadedAt: at },
+      { jobId, slot: null, caption: 'Site photo', takenAt: at, uploadedAt: at },
+      { jobId, slot: null, caption: 'Site photo', takenAt: at, uploadedAt: at },
+      { jobId: otherJob, slot: null, caption: 'Site photo', takenAt: at, uploadedAt: at },
+    ]);
+    if (!checklist || !named || !unnamed || !elsewhere) throw new Error('seed failed');
+
+    // Before: nothing on the job says the shot is evidence.
+    expect(
+      (await queueRepository.approvalGet(charge.toHexString()))?.photos.map((p) => p.id),
+    ).toEqual([]);
+
+    const filed = await driverRepository.fileEvidencePhotos(
+      jobId.toHexString(),
+      [
+        named._id.toHexString(),
+        checklist._id.toHexString(),
+        elsewhere._id.toHexString(),
+        'not-an-id',
+      ],
+      'contamination',
+    );
+
+    expect(filed).toBe(1);
+    const detail = await queueRepository.approvalGet(charge.toHexString());
+    expect(detail?.photos.map((p) => [p.id, p.purpose])).toEqual([
+      [named._id.toHexString(), 'contamination'],
+    ]);
+    // The checklist shot and the other job's photo are untouched.
+    const rows = await JobPhotoModel.find({}, { slot: 1 }).lean();
+    const slotOf = new Map(rows.map((row) => [row._id.toHexString(), row.slot]));
+    expect(slotOf.get(checklist._id.toHexString())).toBe('pile-after');
+    expect(slotOf.get(unnamed._id.toHexString())).toBeNull();
+    expect(slotOf.get(elsewhere._id.toHexString())).toBeNull();
+
+    // A replay files nothing twice.
+    expect(
+      await driverRepository.fileEvidencePhotos(
+        jobId.toHexString(),
+        [named._id.toHexString()],
+        'contamination',
+      ),
+    ).toBe(0);
+  });
 });
 
 /* ── The billing writes ──────────────────────────────────────────────────── */

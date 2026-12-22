@@ -18,6 +18,7 @@ import { FreightItemModel } from '../freight-items/freight-item.model.js';
 import { JobChargeModel, JobModel } from '../jobs/job.model.js';
 import { AdditionalServiceModel } from '../settings/settings.model.js';
 import { invoiceNumberClauses } from './invoice-search.js';
+import type { ServiceFeeSite } from '../xero/xero-invoice-text.js';
 
 /** A line's Xero codes (16 Nov). Null: sent without one. */
 export interface XeroLineCodes {
@@ -306,6 +307,74 @@ export const invoiceRepository = {
         accountCode: service.xeroAccountCode ?? null,
         itemCode: service.xeroItemCode ?? null,
       });
+    }
+
+    return result;
+  },
+
+  /**
+   * The invoice's service-fee lines, by line id, each with the site of the
+   * job its charge was raised on — or null when that job can no longer be
+   * read. Found the same way as `xeroCodesForLines`: through the charge the
+   * line was billed from, never by matching the line's text, which an edit
+   * could change.
+   *
+   * Read when the invoice is SENT to Xero, so the Xero line names the site
+   * (Matt's Sortd ticket, Dec) while the stored line and the PDF stay as
+   * they are.
+   */
+  async serviceFeeSitesForLines(invoiceId: string): Promise<Map<string, ServiceFeeSite | null>> {
+    const result = new Map<string, ServiceFeeSite | null>();
+    if (!mongoose.isValidObjectId(invoiceId)) return result;
+
+    const lines = await InvoiceLineModel.find(
+      { invoiceId: new mongoose.Types.ObjectId(invoiceId), sourceChargeId: { $type: 'objectId' } },
+      { _id: 1, sourceChargeId: 1 },
+    ).lean<Array<{ _id: mongoose.Types.ObjectId; sourceChargeId: mongoose.Types.ObjectId }>>();
+    if (lines.length === 0) return result;
+
+    const charges = await JobChargeModel.find(
+      {
+        _id: { $in: lines.map((line) => line.sourceChargeId) },
+        code: { $in: [...SERVICE_CHARGE_CODES] },
+      },
+      { jobId: 1 },
+    ).lean<Array<{ _id: mongoose.Types.ObjectId; jobId: mongoose.Types.ObjectId }>>();
+    if (charges.length === 0) return result;
+    const jobOfCharge = new Map(
+      charges.map((charge) => [charge._id.toHexString(), charge.jobId.toHexString()]),
+    );
+
+    const jobs = await JobModel.find(
+      {
+        _id: {
+          $in: [...new Set(jobOfCharge.values())].map((id) => new mongoose.Types.ObjectId(id)),
+        },
+      },
+      { lotNumber: 1, addressLine: 1, suburb: 1 },
+    ).lean<
+      Array<{
+        _id: mongoose.Types.ObjectId;
+        lotNumber?: string | null;
+        addressLine?: string | null;
+        suburb?: string | null;
+      }>
+    >();
+    const siteOfJob = new Map(
+      jobs.map((job): [string, ServiceFeeSite] => [
+        job._id.toHexString(),
+        {
+          lotNumber: job.lotNumber ?? null,
+          addressLine: job.addressLine ?? null,
+          suburb: job.suburb ?? null,
+        },
+      ]),
+    );
+
+    for (const line of lines) {
+      const jobId = jobOfCharge.get(line.sourceChargeId.toHexString());
+      if (jobId === undefined) continue;
+      result.set(line._id.toHexString(), siteOfJob.get(jobId) ?? null);
     }
 
     return result;

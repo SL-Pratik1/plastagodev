@@ -15,6 +15,7 @@ import {
   LocationSourceSchema,
   SraDocumentSchema,
   SraUploadStateSchema,
+  type PhotoPurpose,
 } from './jobs.js';
 
 /**
@@ -154,9 +155,10 @@ export const DriverPhotoSchema = z
  * Each screen now asks this function, and so does the API when it picks the
  * photos an office decision rests on, so the phone and the console cannot
  * disagree about which picture belongs to which report.
+ *
+ * The list itself (`PHOTO_PURPOSES`) is in `jobs.ts`, because `JobPhoto`
+ * carries the purpose to the job card and this file imports from that one.
  */
-export const PHOTO_PURPOSES = ['job', 'futile', 'contamination'] as const;
-export type PhotoPurpose = (typeof PHOTO_PURPOSES)[number];
 
 /** The `slot` an exception screen files its evidence under. */
 export const EVIDENCE_PHOTO_SLOTS = {

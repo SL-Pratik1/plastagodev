@@ -538,6 +538,17 @@ jobSchema.index(
   { name: 'job_search' },
 );
 
+/**
+ * Part of a PO, typed into the jobs search (Matt's Sortd ticket, Dec).
+ *
+ * ⚠️ Load-bearing for more than speed: the search puts `$text` and this PO
+ * match in one `$or`, and Mongo refuses `$text` inside an `$or` unless every
+ * other branch can use an index. Without this, every word search fails.
+ * Built at boot with the others; registered in `authRepository.createIndexes`
+ * too, so the API waits for it.
+ */
+jobSchema.index({ poNumber: 1 }, { name: 'job_po_number' });
+
 export const JobModel = model('Job', jobSchema);
 
 /**

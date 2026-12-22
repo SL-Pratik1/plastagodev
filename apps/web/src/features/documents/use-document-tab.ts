@@ -20,7 +20,10 @@
  *   deliver(url);
  */
 
-export type DeliverDocument = (url: string) => void;
+export type DeliverDocument = ((url: string) => void) & {
+  /** Closes the reserved tab when there turns out to be nothing to show in it. */
+  cancel: () => void;
+};
 
 export function useDocumentTab(): () => DeliverDocument {
   return () => {
@@ -35,7 +38,7 @@ export function useDocumentTab(): () => DeliverDocument {
      */
     const reserved = window.open('', '_blank');
 
-    return (url: string) => {
+    const deliver = (url: string) => {
       if (!reserved) {
         // A blocked popup degrades to navigating here rather than to silence.
         window.location.href = url;
@@ -50,5 +53,11 @@ export function useDocumentTab(): () => DeliverDocument {
       reserved.opener = null;
       reserved.location.href = url;
     };
+
+    return Object.assign(deliver, {
+      cancel: () => {
+        reserved?.close();
+      },
+    });
   };
 }

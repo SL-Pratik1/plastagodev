@@ -53,6 +53,11 @@ export interface SaveConnectionInput {
 export interface PushableInvoice {
   id: string;
   invoiceNumber: number;
+  /**
+   * Whose prefix goes in front of the number in Xero, as on the PDF. Null only
+   * on a row written without one (the schema requires it) — the bare number.
+   */
+  brandId: string | null;
   accountId: string;
   status: string;
   poNumber: string | null;
@@ -606,6 +611,7 @@ export const xeroRepository = {
 interface RawPushable {
   _id: mongoose.Types.ObjectId;
   invoiceNumber: number;
+  brandId?: mongoose.Types.ObjectId | null;
   accountId: mongoose.Types.ObjectId;
   status: string;
   poNumber?: string | null;
@@ -619,6 +625,7 @@ function toPushable(row: RawPushable): PushableInvoice {
   return {
     id: row._id.toHexString(),
     invoiceNumber: row.invoiceNumber,
+    brandId: row.brandId ? row.brandId.toHexString() : null,
     accountId: row.accountId.toHexString(),
     status: row.status,
     poNumber: row.poNumber ?? null,

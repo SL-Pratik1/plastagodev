@@ -156,6 +156,22 @@ vi.mock('../src/domains/invoices/invoice.repository.js', () => ({
     },
     findById: () => Promise.resolve(fullInvoice),
     xeroCodesForLines: () => Promise.resolve(lineCodes),
+    serviceFeeSitesForLines: () => Promise.resolve(serviceFeeSites),
+  },
+}));
+
+/** The brand's invoice prefix (Dec) — "PGE" unless a test says. */
+let brandPrefix: string | null = 'PGE';
+/** The invoice's service-fee lines and their job's site, by line id (Dec). None unless a test says. */
+let serviceFeeSites = new Map<
+  string,
+  { lotNumber: string | null; addressLine: string | null; suburb: string | null } | null
+>();
+
+vi.mock('../src/domains/brands/brand.repository.js', () => ({
+  brandRepository: {
+    findLetterhead: () =>
+      Promise.resolve(brandPrefix === null ? null : { invoicePrefix: brandPrefix }),
   },
 }));
 
@@ -256,6 +272,8 @@ function liveConnection(): StoredConnection {
 
 beforeEach(() => {
   lineCodes = new Map();
+  brandPrefix = 'PGE';
+  serviceFeeSites = new Map();
   setting = null;
   connection = null;
   states = new Map();
@@ -282,6 +300,7 @@ beforeEach(() => {
   pushableInvoice = {
     id: 'inv1',
     invoiceNumber: 104_101,
+    brandId: 'brand1',
     accountId: 'acc1',
     status: 'sent',
     poNumber: 'PO-77',
@@ -519,6 +538,85 @@ describe('pushing an invoice', () => {
     expect(lines[0]).toMatchObject({ accountCode: '200', itemCode: 'PG-SVC' });
     expect(lines[1]).not.toHaveProperty('accountCode');
     expect(lines[1]).not.toHaveProperty('itemCode');
+  });
+
+  /* Matt's Sortd ticket (Dec): the number in Xero is the number on the PDF. */
+  it('sends the invoice number with the brand prefix, as the PDF prints it', async () => {
+    connection = liveConnection();
+
+    await xeroService.pushInvoice('inv1');
+
+    expect(lastUpsertPayload).toMatchObject({ invoiceNumber: 'PGE-104101' });
+  });
+
+  it('sends the bare number for a brand with no prefix', async () => {
+    connection = liveConnection();
+    brandPrefix = '';
+
+    await xeroService.pushInvoice('inv1');
+
+    expect(lastUpsertPayload).toMatchObject({ invoiceNumber: '104101' });
+  });
+
+  it('prefixes a re-send too — it updates the same Xero invoice by its id', async () => {
+    connection = liveConnection();
+    pushableInvoice = {
+      ...(pushableInvoice as Record<string, unknown>),
+      xeroInvoiceId: 'x-existing',
+    };
+
+    await xeroService.pushInvoice('inv1');
+
+    expect(lastUpsertPayload).toMatchObject({
+      xeroInvoiceId: 'x-existing',
+      invoiceNumber: 'PGE-104101',
+    });
+  });
+
+  /* Matt's Sortd ticket (Dec): the service-fee line names the site, in Xero only. */
+  it('names the site on the service-fee line, and leaves every other line as stored', async () => {
+    connection = liveConnection();
+    fullInvoice = {
+      accountName: 'Big Builder Pty Ltd',
+      lines: [
+        { id: 'line1', description: 'Service fee — Sydney', quantity: 1, unitRate: '220.00' },
+        { id: 'line2', description: 'Weight charge — Sydney', quantity: 1, unitRate: '6.40' },
+        { id: 'line3', description: 'Service fee — Sydney', quantity: 1, unitRate: '10.00' },
+      ],
+    };
+    // line3 reads like a service fee but was typed in — no service-fee charge behind it.
+    serviceFeeSites = new Map([
+      ['line1', { lotNumber: '111', addressLine: '1 Dulwich Place', suburb: 'Camberwell' }],
+    ]);
+
+    await xeroService.pushInvoice('inv1');
+
+    const lines = (lastUpsertPayload?.lines ?? []) as Array<{ description: string }>;
+    expect(lines.map((line) => line.description)).toEqual([
+      'Service Charge - Sydney - Lot 111, 1 Dulwich Place, Camberwell',
+      'Weight charge — Sydney',
+      'Service fee — Sydney',
+    ]);
+    // The stored line is untouched: what the PDF prints is read from it.
+    expect((fullInvoice?.lines as Array<{ description: string }>)[0]?.description).toBe(
+      'Service fee — Sydney',
+    );
+  });
+
+  it('still renames the service-fee line when its job can no longer be read', async () => {
+    connection = liveConnection();
+    fullInvoice = {
+      accountName: 'Big Builder Pty Ltd',
+      lines: [
+        { id: 'line1', description: 'Service fee — Sydney', quantity: 1, unitRate: '220.00' },
+      ],
+    };
+    serviceFeeSites = new Map([['line1', null]]);
+
+    await xeroService.pushInvoice('inv1');
+
+    const lines = (lastUpsertPayload?.lines ?? []) as Array<{ description: string }>;
+    expect(lines[0]?.description).toBe('Service Charge - Sydney');
   });
 
   it('records a rejection on the invoice rather than throwing at the batch', async () => {
@@ -777,6 +875,27 @@ describe('pushing with the Draft / Approved setting', () => {
     const recorded = invoiceResults.at(-1) as { sentAs: { status: string; reason: string } };
     expect(recorded.sentAs.status).toBe('DRAFT');
     expect(recorded.sentAs.reason).toContain('“Recycling bags”');
+  });
+
+  it('names an uncoded service-fee line as PlastaGo shows it, not as Xero does', async () => {
+    connection = liveConnection();
+    setting = { invoiceStatus: 'AUTHORISED', updatedByName: null, updatedAt: new Date() };
+    fullInvoice = {
+      accountName: 'Big Builder Pty Ltd',
+      lines: [
+        { id: 'line1', description: 'Service fee — Sydney', quantity: 1, unitRate: '220.00' },
+      ],
+    };
+    serviceFeeSites = new Map([
+      ['line1', { lotNumber: '111', addressLine: '1 Dulwich Place', suburb: 'Camberwell' }],
+    ]);
+
+    await xeroService.pushInvoice('inv1');
+
+    expect(lastUpsertPayload).toMatchObject({ status: 'DRAFT' });
+    const recorded = invoiceResults.at(-1) as { sentAs: { status: string; reason: string } };
+    expect(recorded.sentAs.reason).toContain('“Service fee — Sydney”');
+    expect(recorded.sentAs.reason).not.toContain('Service Charge');
   });
 
   it('records what Xero says it became, if that differs from what was asked', async () => {

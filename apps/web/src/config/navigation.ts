@@ -158,7 +158,6 @@ export const ADMIN_NAV: readonly NavGroup[] = [
         icon: CalendarSyncIcon,
         capability: 'queues:action',
         scope: 'M5.4 — reschedules and cancellations asked for from the portal',
-        hidden: true,
       },
       {
         to: '/admin/queues/call-up-review',

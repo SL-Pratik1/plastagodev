@@ -1,5 +1,5 @@
-import type { JobPhoto } from '@plastago/shared';
-import { EmptyState } from '@plastago/ui';
+import type { JobPhoto, PhotoPurpose } from '@plastago/shared';
+import { Badge, EmptyState } from '@plastago/ui';
 import { ImageIcon, MapPinIcon } from 'lucide-react';
 import { useState } from 'react';
 import { formatTime } from '@/lib/format';
@@ -26,6 +26,12 @@ import { useStaleUrlRefresh } from '@/lib/use-stale-url-refresh';
  * billable. If `url` is ever null here again, suspect the projection before the
  * component — see `toJobPhotoViews` on the API side.
  */
+
+/** The tag on an evidence shot, in the office's words. */
+const EVIDENCE_LABELS: Record<Exclude<PhotoPurpose, 'job'>, string> = {
+  contamination: 'Contamination photo',
+  futile: 'Could not collect photo',
+};
 
 /**
  * One tile's photograph, and what to show when there is not one.
@@ -142,6 +148,16 @@ export function EvidenceGrid({
         <li key={photo.id} className="overflow-hidden rounded-lg border border-border bg-muted/40">
           <EvidenceImage key={photo.url ?? photo.id} photo={photo} onStale={requestFreshUrls} />
           <div className="space-y-0.5 p-2">
+            {/*
+              Says what the shot is evidence of. The caption cannot: a phone may
+              caption a contamination shot "Site photo", and on the job card it
+              then read as one more pickup photo (Matthew, 16 Dec).
+            */}
+            {photo.purpose !== 'job' && (
+              <Badge variant="warning" className="mb-1">
+                {EVIDENCE_LABELS[photo.purpose]}
+              </Badge>
+            )}
             <p className="truncate text-xs font-medium">{photo.caption}</p>
             <p className="text-[11px] text-muted-foreground tabular-nums">
               {formatTime(photo.takenAt)} · {photo.takenBy}

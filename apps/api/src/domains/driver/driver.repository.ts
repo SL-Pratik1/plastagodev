@@ -1,4 +1,5 @@
 import {
+  EVIDENCE_PHOTO_SLOTS,
   photoPurpose,
   type ChargeCode,
   type ContaminationExtent,
@@ -34,6 +35,12 @@ import { ContaminationReportModel } from './contamination-report.model.js';
 import { VehicleDefectModel } from './defect.model.js';
 import type { ReconciliationStop } from './tipoff.js';
 import { craneReadingOf, isChargedPerKg } from './weight-readings.js';
+
+/**
+ * A real ObjectId, written as one. Stricter than `isValidObjectId`, which also
+ * accepts any 12-character string — and the phone's `photoIds` are plain strings.
+ */
+const OBJECT_ID_HEX = /^[0-9a-f]{24}$/i;
 
 /** Collected, so its load is in the truck and on the docket. */
 const COLLECTED_STATUSES: ReadonlySet<JobStatus> = new Set<JobStatus>([
@@ -624,6 +631,43 @@ export const driverRepository = {
 
   async countPhotos(jobId: string): Promise<number> {
     return JobPhotoModel.countDocuments({ jobId: new mongoose.Types.ObjectId(jobId) });
+  },
+
+  /**
+   * Files the photos a report names as that report's evidence.
+   *
+   * ── Why ───────────────────────────────────────────────────────────────────
+   * The driver web app takes its evidence under the report's own slot. A phone
+   * that registers the shot as a plain photo — no slot, its own caption — and
+   * then lists it in the report's `photoIds` left nothing on the photo saying
+   * what it was. The office picks a charge's evidence by that slot (see
+   * `photoPurpose`), so the approval screen said "No photos attached" for a
+   * charge the driver HAD photographed, and the job card showed the shot as an
+   * ordinary site photo (Matthew, 16 Dec).
+   *
+   * Only this job's slot-less photos are filed. A checklist shot keeps its slot,
+   * because the five-shot checklist is what completing the job rests on.
+   * Idempotent, so a replayed report files nothing twice.
+   */
+  async fileEvidencePhotos(
+    jobId: string,
+    photoIds: readonly string[],
+    purpose: Exclude<PhotoPurpose, 'job'>,
+  ): Promise<number> {
+    if (!OBJECT_ID_HEX.test(jobId)) return 0;
+
+    const ids = photoIds
+      .filter((id) => OBJECT_ID_HEX.test(id))
+      .map((id) => new mongoose.Types.ObjectId(id));
+    if (ids.length === 0) return 0;
+
+    const result = await JobPhotoModel.updateMany(
+      // `slot: null` also matches a row older than the field.
+      { jobId: new mongoose.Types.ObjectId(jobId), _id: { $in: ids }, slot: null },
+      { $set: { slot: EVIDENCE_PHOTO_SLOTS[purpose] } },
+    );
+
+    return result.modifiedCount;
   },
 
   /**

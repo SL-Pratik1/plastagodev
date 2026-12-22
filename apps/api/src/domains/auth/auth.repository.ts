@@ -15,6 +15,7 @@ import {
   RateCardServicePriceModel,
 } from '../settings/settings.model.js';
 import { InvoiceChangeModel } from '../invoices/invoice.model.js';
+import { JobModel } from '../jobs/job.model.js';
 import {
   PickupReportSendModel,
   PickupReportSettingModel,
@@ -494,6 +495,8 @@ export const authRepository = {
       { name: 'driverlocations', model: DriverLocationModel },
       // One Xero contact link per customer (27 Nov) — the unique index is load-bearing.
       { name: 'xerocontactlinks', model: XeroContactLinkModel },
+      // The PO index the jobs search's `$or` needs before any word search works (Dec).
+      { name: 'jobs', model: JobModel },
     ] as const;
 
     for (const { name, model } of models) {

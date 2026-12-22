@@ -40,6 +40,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   ChevronUpIcon,
+  ExternalLinkIcon,
   GripVerticalIcon,
   MapIcon,
   MapPinIcon,
@@ -64,6 +65,7 @@ import {
   useAssignRun,
   useCreateRun,
   useDeleteRun,
+  useFreshDocketUrl,
   useMapPins,
   useOptimiseRun,
   useRemoveJobFromRun,
@@ -72,6 +74,7 @@ import {
   useSetRunDate,
   useUnassignRun,
 } from '@/features/dispatch/queries';
+import { useDocumentTab } from '@/features/documents/use-document-tab';
 import { todayInSydney } from '@/lib/business-day';
 import { GOOGLE_MAPS_ENABLED } from '@/lib/google-maps';
 import { describeError } from '@/lib/error-message';
@@ -615,6 +618,31 @@ function RunCard({
   const optimise = useOptimiseRun();
   const reorder = useReorderRun();
   const [datingOpen, setDatingOpen] = useState(false);
+  const openTab = useDocumentTab();
+  const freshDocketUrl = useFreshDocketUrl();
+  const [openingDocket, setOpeningDocket] = useState(false);
+
+  /** The docket photo, from a link signed at the click — the board's may have expired. */
+  const viewDocket = async () => {
+    // Reserved before the await — see `useDocumentTab`.
+    const deliver = openTab();
+    setOpeningDocket(true);
+    try {
+      const url = await freshDocketUrl(run.id);
+      if (url) {
+        deliver(url);
+      } else {
+        deliver.cancel();
+        toast.error('No docket photo', 'This run’s tip-off no longer has a docket photo.');
+      }
+    } catch (caught) {
+      deliver.cancel();
+      const described = describeError(caught);
+      toast.error('Could not open the docket', described.detail ?? described.title);
+    } finally {
+      setOpeningDocket(false);
+    }
+  };
 
   /*
    * Hand ordering (Matt, 21 Oct): *"the route optimization's great, but also
@@ -938,6 +966,19 @@ function RunCard({
               Tipped off {run.tipOff.netKg.toLocaleString('en-AU')} kg
               {run.tipOff.vehicleRego !== null && ` · ${run.tipOff.vehicleRego}`}
             </Badge>
+          )}
+          {/* The weighbridge docket photo, when the driver took one. */}
+          {run.tipOff?.docketPhotoUrl && (
+            <button
+              type="button"
+              onClick={() => void viewDocket()}
+              disabled={openingDocket}
+              className="focus-ring inline-flex items-center gap-1 rounded-md text-sm font-medium text-primary underline-offset-4 hover:underline disabled:opacity-60"
+              title="Opens the weighbridge docket photo in a new tab"
+            >
+              <ExternalLinkIcon aria-hidden className="size-3.5" />
+              View docket
+            </button>
           )}
         </div>
       </CardHeader>

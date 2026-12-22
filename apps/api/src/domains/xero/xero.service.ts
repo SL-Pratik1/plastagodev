@@ -20,7 +20,9 @@ import {
 import { AppError } from '../../lib/app-error.js';
 import { logger } from '../../lib/logger.js';
 import { open, seal } from '../../lib/secret-box.js';
+import { brandRepository } from '../brands/brand.repository.js';
 import { invoiceRepository } from '../invoices/invoice.repository.js';
+import { serviceChargeDescription, xeroInvoiceNumber } from './xero-invoice-text.js';
 import {
   linkStateOf,
   xeroRepository,
@@ -652,14 +654,24 @@ export const xeroService = {
      * after a failed send is the one the retry carries. A line with no code
      * goes without one, as before.
      */
-    const [codes, setting] = await Promise.all([
+    const [codes, setting, serviceFeeSites, letterhead] = await Promise.all([
       invoiceRepository.xeroCodesForLines(invoiceId),
       xeroRepository.findSetting(),
+      invoiceRepository.serviceFeeSitesForLines(invoiceId),
+      invoice.brandId ? brandRepository.findLetterhead(invoice.brandId) : Promise.resolve(null),
     ]);
     const lines: XeroInvoiceLine[] = full.lines.map((line) => {
       const { accountCode, itemCode } = codes.get(line.id) ?? { accountCode: null, itemCode: null };
       return {
-        description: line.description,
+        /*
+         * The service-fee line names the job's site in Xero (Matt's Sortd
+         * ticket, Dec): "Service Charge - Sydney - Lot 111, 1 Dulwich Place,
+         * Camberwell". Xero only — the stored line and the PDF keep
+         * "Service fee — Sydney".
+         */
+        description: serviceFeeSites.has(line.id)
+          ? serviceChargeDescription(line.description, serviceFeeSites.get(line.id) ?? null)
+          : line.description,
         quantity: line.quantity,
         // Already a decimal STRING (§6A.10 #1). Never converted to a float —
         // that is how a cent goes missing on a hundred-line invoice.
@@ -682,8 +694,9 @@ export const xeroService = {
     const decision = chooseInvoiceStatus({
       setting: setting?.invoiceStatus ?? env.XERO_INVOICE_STATUS,
       previouslySentAs: invoice.xeroSentAs,
-      lines: lines.map((line) => ({
-        description: line.description,
+      // Named as the office sees the line in PlastaGo, not as Xero will show it.
+      lines: lines.map((line, index) => ({
+        description: full.lines[index]?.description ?? line.description,
         accountCode: line.accountCode ?? null,
       })),
     });
@@ -692,7 +705,13 @@ export const xeroService = {
       status: decision.status,
       ...(invoice.xeroInvoiceId ? { xeroInvoiceId: invoice.xeroInvoiceId } : {}),
       contactId: contact.value.contactId,
-      invoiceNumber: String(invoice.invoiceNumber),
+      /*
+       * As the PDF prints it — "PGE-104123", or the bare number for a brand
+       * with no prefix — so the accountant finds the number on the customer's
+       * copy. A re-send updates by InvoiceID, so an invoice sent before this
+       * takes the prefixed number too.
+       */
+      invoiceNumber: xeroInvoiceNumber(letterhead?.invoicePrefix, invoice.invoiceNumber),
       // Already `YYYY-MM-DD`. Falling back to today rather than sending null:
       // Xero requires a date, and the invoice was issued whether or not the
       // field was stamped.

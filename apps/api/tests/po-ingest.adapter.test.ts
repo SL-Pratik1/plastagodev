@@ -307,6 +307,25 @@ describe('keeping what the page said', () => {
     expect(input.extractedPostcode).toBe('2285');
   });
 
+  /*
+   * Builders print an unbuilt house's street number in brackets, and "(#10)
+   * Broadmeadow way" became the job's address line (Matthew, 16 Dec). The
+   * number is kept; the brackets and hash are not.
+   */
+  it('reads "(#10) Broadmeadow way" as the street address "10 Broadmeadow way"', async () => {
+    const { input } = await adaptExtraction(extraction(DOMAINE), context);
+
+    expect(input.extractedSiteAddress).toBe('10 Broadmeadow way');
+    const address = input.fields.find((field) => field.key === 'siteAddress');
+    expect(address?.value).toMatch(/^10 Broadmeadow way/);
+  });
+
+  it('leaves an address with no bracketed number exactly as read', async () => {
+    const { input } = await adaptExtraction(extraction(WISDOM), context);
+
+    expect(input.extractedSiteAddress).toBe('Somervaille Dr');
+  });
+
   it('does not keep a postcode that is not four digits', async () => {
     const { input } = await adaptExtraction(
       extraction({ ...DOMAINE, postcode: 'NSW' }),

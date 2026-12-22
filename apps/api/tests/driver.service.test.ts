@@ -2739,3 +2739,112 @@ describe('the editable driver lists (Matt, 21 Oct)', () => {
     );
   });
 });
+
+/*
+ * ⚠️ REGRESSION (Matthew, 16 Dec). A phone that registered its evidence shot as
+ * a plain photo — no slot, captioned "Site photo" — and named it in the
+ * report's `photoIds` left the approval screen saying "No photos attached" for
+ * a charge the driver had photographed, and the job card showing the shot as
+ * an ordinary site photo. The report now files the photos it names.
+ */
+describe('exception reports file the photos they name as evidence', () => {
+  async function photo(jobId: string, slot: string | null, caption = 'Site photo') {
+    const { photoId } = await driverService.presignPhoto(
+      jobId,
+      {
+        caption,
+        slot,
+        contentType: 'image/jpeg',
+        contentLength: 1000,
+        takenAt: '2026-09-10T08:05:00.000Z',
+        position: null,
+      },
+      CALLER,
+    );
+    return photoId;
+  }
+
+  async function slots(jobId: string) {
+    const job = await driverService.job(jobId, CALLER);
+    return new Map(job.photos.map((p) => [p.id, p.slot]));
+  }
+
+  it('files an unslotted photo named by a contamination report as its evidence', async () => {
+    const stop = driver.addStop({ jobNumber: 61660, status: 'arrived' });
+    const named = await photo(stop.id, null);
+    const checklist = await photo(stop.id, 'pile-after', 'Pile after');
+    const unnamed = await photo(stop.id, null, 'Damaged fence');
+
+    await driverService.markContaminated(
+      stop.id,
+      {
+        ...envelope(),
+        type: 'timber',
+        extent: 'moderate',
+        note: '',
+        photoIds: [named, checklist],
+      },
+      CALLER,
+    );
+
+    const after = await slots(stop.id);
+    expect(after.get(named)).toBe('contamination');
+    // A checklist shot keeps its slot: completing the job rests on it.
+    expect(after.get(checklist)).toBe('pile-after');
+    // A photo the report did not name is not evidence.
+    expect(after.get(unnamed)).toBeNull();
+  });
+
+  it('files the photos named by a could-not-collect report as its evidence', async () => {
+    const stop = driver.addStop({ jobNumber: 61661, status: 'arrived' });
+    const named = await photo(stop.id, null, 'Gate locked');
+
+    await driverService.markFutile(
+      stop.id,
+      { ...envelope(), reason: 'site-not-ready', note: '', photoIds: [named] },
+      CALLER,
+    );
+
+    expect((await slots(stop.id)).get(named)).toBe('futile');
+  });
+
+  it("never files another job's photo, and ignores ids that are not photos", async () => {
+    const stop = driver.addStop({ jobNumber: 61662, status: 'arrived' });
+    const other = driver.addStop({ jobNumber: 61663, status: 'arrived' });
+    const elsewhere = await photo(other.id, null);
+    const own = await photo(stop.id, null);
+
+    await driverService.markContaminated(
+      stop.id,
+      {
+        ...envelope(),
+        type: 'timber',
+        extent: 'light',
+        note: '',
+        photoIds: [elsewhere, own, 'not-a-photo'],
+      },
+      CALLER,
+    );
+
+    expect((await slots(other.id)).get(elsewhere)).toBeNull();
+    expect((await slots(stop.id)).get(own)).toBe('contamination');
+  });
+
+  it('files the photos again when a half-saved report is replayed', async () => {
+    const stop = driver.addStop({ jobNumber: 61664, status: 'arrived' });
+    const first = await photo(stop.id, null);
+    const report = {
+      ...envelope(),
+      type: 'timber' as const,
+      extent: 'heavy' as const,
+      note: '',
+      photoIds: [first],
+    };
+
+    await driverService.markContaminated(stop.id, report, CALLER);
+    await driverService.markContaminated(stop.id, report, CALLER);
+
+    expect((await slots(stop.id)).get(first)).toBe('contamination');
+    expect(driver.charges.filter((charge) => charge.code === 'contamination')).toHaveLength(1);
+  });
+});

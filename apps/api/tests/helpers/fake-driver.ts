@@ -1,4 +1,5 @@
 import {
+  EVIDENCE_PHOTO_SLOTS,
   photoPurpose,
   type ContaminationExtent,
   type ContaminationType,
@@ -637,6 +638,22 @@ export function createFakeDriverRepository(driverId: string) {
 
       countPhotos(jobId: string) {
         return Promise.resolve([...photos.values()].filter((p) => p.jobId === jobId).length);
+      },
+
+      // Same rule as the real one: this job's slot-less photos only.
+      fileEvidencePhotos(
+        jobId: string,
+        photoIds: readonly string[],
+        purpose: Exclude<PhotoPurpose, 'job'>,
+      ) {
+        let filed = 0;
+        for (const id of photoIds) {
+          const photo = photos.get(id);
+          if (!photo || photo.jobId !== jobId || photo.slot !== null) continue;
+          photo.slot = EVIDENCE_PHOTO_SLOTS[purpose];
+          filed += 1;
+        }
+        return Promise.resolve(filed);
       },
 
       raiseCharge(input: {
